@@ -10,7 +10,7 @@ pkg_v1.Package(
             ("tests.hirsel", "tests"),
             ("example.hirsel", "example"),
         ],
-        limit: 67108864,
+        root_limit: Some(67108864),
         grants: [Foreign("hirsel.ai/sqlite@1/sqlite/Sqlite"), Tasks, Stdout, Dir(".")],
         runs: [],
     )),
