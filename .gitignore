@@ -1,0 +1,4 @@
+*.hpkg
+__pycache__/
+
+.hirsel-core/

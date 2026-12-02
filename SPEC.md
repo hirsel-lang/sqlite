@@ -1,0 +1,279 @@
+# SQLite package specification
+
+The package `hirsel.ai/sqlite@1` is the acceptance consumer for Hirsel native archives. Its foreign
+module `native` binds an **adapter**. This is the C file `hirsel_sqlite.c`, with its OS layer
+(the mutexes and the memory VFS) in `hirsel_sqlite_os.c` and `hirsel_sqlite_os.h`, compiled
+together with the SQLite amalgamation into one static archive per target. The adapter is the audited
+code: it calls the SQLite API and gives each call the FFI-5 shape. The interface is
+`pub opaque type Sqlite {}` in module `sqlite`, and the kinds are `DbHandle` and `StmtHandle`
+there. Its archive rows are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and
+`aarch64-apple-darwin`.
+
+The [SQLite build script](build.sh) owns the archive recipe.
+The [native laws](native_laws.c) check the adapter.
+
+`SQLITE_THREADSAFE=1` (serialized) is chosen because tasks move between threads, helpers are
+threads, and a statement and its connection are separate handles that two tasks may use at
+once. Under `SQLITE_OS_OTHER=1` that setting alone selects SQLite's no-op mutex, so the adapter
+supplies real ones. Once per process, with `pthread_once`, it calls
+`sqlite3_config(SQLITE_CONFIG_MUTEX, &m)`, where `m` implements the `sqlite3_mutex_methods`
+over `pthread_mutex_t`, with `PTHREAD_MUTEX_RECURSIVE` for `SQLITE_MUTEX_RECURSIVE` and the
+static mutexes allocated once, and then `sqlite3_initialize()`. It keeps the first result
+that is not `SQLITE_OK`, or `SQLITE_OK`, in a process global, and every open returns that code
+without opening when it is not `SQLITE_OK`. SQLite then serializes any two calls on one
+connection. Because a call on one connection may wait for another on that mutex, every
+public function that passes a handle is `waits` (below), so no scheduler thread waits on it.
+When the adapter reads an error message after a call on a live connection, it holds
+`sqlite3_db_mutex` across the failing call and `sqlite3_errmsg`, so another call on the same
+connection cannot replace the message in between. It never holds that mutex across a call
+that can free the connection.
+
+**OS layer and ambient state.** With `SQLITE_OS_OTHER` the adapter supplies `sqlite3_os_init`
+and `sqlite3_os_end`, and it registers its VFSes itself. SQLite gets no ambient input:
+
+- `xRandomness` fills its buffer with zero bytes. SQLite's PRNG then always starts from the
+  same seed, so SQL `random()` and `randomblob()` are a fixed sequence, not a source of
+  randomness. A program that needs random bytes binds bytes from `Random`.
+- `xCurrentTime` and `xCurrentTimeInt64` return `SQLITE_ERROR`, so `'now'` in a date
+  function gives `NULL`. `SQLITE_OMIT_LOCALTIME` removes the `localtime` and `utc` modifiers,
+  which would read the host's time zone through libc, so they give `NULL` too. A program that
+  needs the time binds a value from `Clock`.
+- No busy handler is installed, so a busy database returns `SQLITE_BUSY` at once. The memory
+  VFS's `xSleep` returns at once, having slept 0 microseconds. The Directory VFS's `xSleep`
+  sleeps the requested microseconds with `nanosleep` and returns them: SQLite calls it during its finite WAL read retry before returning
+  `SQLITE_PROTOCOL`, and it runs on the call's helper thread, never a scheduler
+  thread. File locks stay nonblocking.
+- `xDlOpen` and the other loader hooks are null.
+- **The authorizer.** Right after a connection opens, the adapter installs, with
+  `sqlite3_set_authorizer`, an authorizer that returns `SQLITE_DENY` for `SQLITE_ATTACH` and
+  `SQLITE_DETACH` whatever their arguments, and for `SQLITE_PRAGMA` whose name is, in any
+  case, `temp_store_directory`, `data_store_directory`, `soft_heap_limit` or
+  `hard_heap_limit`, the pragmas that read or change process globals, and for
+  `busy_timeout` with a value, which would install a sleeping busy handler (reading it is
+  allowed); it allows everything else. If installing it fails, the open closes the connection and fails with that code. A
+  computed attach name is denied too. `VACUUM` and `VACUUM INTO` attach a database internally
+  through the same authorizer, so both fail with `SQLITE_AUTH` (23) when they are stepped. The
+  null-name files SQLite opens are the adapter's in-memory files and never read
+  `sqlite3_temp_directory`.
+- **Untrusted schema.** Every open, in memory or in a `Dir`, then sets
+  `SQLITE_DBCONFIG_TRUSTED_SCHEMA` to 0 and reads it back; if the call fails or the value is
+  not 0, the open closes the connection and fails, so a database file's schema cannot run
+  functions or virtual tables that are not marked innocuous.
+
+**The control record.** A `DbHandle`'s pointer is the adapter's control record, not the
+`sqlite3 *`: it holds the connection, a reference count and, the connection's VFS
+context. A `StmtHandle`'s pointer is a statement record holding the `sqlite3_stmt *`, a
+pointer to its connection's control record, the statement's column count and its **row
+state**. A connection's count is one for its `DbHandle` and one for each statement prepared on
+it. `close` drops the `DbHandle`'s count, and `finalize` calls `sqlite3_finalize`, reads
+its code, and then drops the statement's count. When a count reaches zero, the adapter calls
+`sqlite3_close` on the connection, which has no statement left, so it is never busy, and
+frees the record. So a statement may outlive its connection's `close`: the connection stays
+open, every later call on the statement is a valid C call on a live connection, and no
+SQLite zombie connection is ever made. A release reports only a code. The message for it
+comes from `sqlite3_errstr(code)`, which reads no connection, through the native function
+`errstr` below.
+
+## In-memory databases
+
+The only VFS is `hirsel-none`. Its `xOpen` refuses every name with `SQLITE_CANTOPEN`, its
+`xAccess` reports every name as absent, and its `xDelete` returns `SQLITE_IOERR_DELETE`. A
+connection is opened with `sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE |
+SQLITE_OPEN_CREATE | SQLITE_OPEN_EXRESCODE, "hirsel-none")`, with no URI flag. When it fails
+with a non-null `db`, the adapter copies `sqlite3_errmsg(db)` into the error buffer and then
+calls `sqlite3_close(db)` once. Temporary storage is in memory (`SQLITE_TEMP_STORE=3`).
+
+The public API, in module `sqlite`:
+
+The foreign module `native`, prefix `hsq_`, has exactly these functions. Every one is `waits`
+except `errstr`, and every `e` is an error buffer:
+
+- **Contract.** Every public function that passes a handle is `waits`, `bind_` and `column_`
+  included: under the serialized mutex a bind can wait for a long query on another statement
+  of its connection, and a wait on a helper parks only the task. `Db` and `Stmt` are `send`,
+  so two tasks may each hold a statement of one connection; their calls are serialized by
+  SQLite, and neither blocks a scheduler thread. A statement call passes the statement's
+  handle only, and the adapter reaches the connection through the statement record.
+- **SQL text.** `exec` and `prepare` pass `sql` as an immutable loan of exactly its bytes, and
+  the adapter never calls a SQLite routine that reads to a terminator (`sqlite3_exec`
+  included). Before C runs, the wrapper refuses a `sql` that holds a zero byte with
+  `SqliteError(code: 1, message: "sqlite: SQL holds a zero byte")` and one longer than
+  the [SQLite signed C length field](https://www.sqlite.org/c3ref/prepare.html) can represent with
+  `SqliteError(code: 18, message: "sqlite: SQL is too long")`
+  (`SQLITE_TOOBIG`); the adapter makes the same two checks and returns the same codes. `exec`
+  loops `sqlite3_prepare_v3(db, p, n, 0, &st, &tail)` over the remaining bytes: it steps each
+  statement to `SQLITE_DONE`, finalizes it, and goes on from `tail` until no bytes remain; a
+  null statement, from whitespace or comments, is skipped. The first error ends the loop with
+  its code. `prepare` prepares the first statement the same way, but with
+  `SQLITE_PREPARE_PERSISTENT`, since the statement it returns is held and reused, and then
+  prepares the rest:
+  if the rest is not empty of statements, it finalizes both and fails with
+  `SqliteError(code: 1, message: "sqlite: prepare takes one statement")`. A `sql` with no
+  statement at all fails with `SqliteError(code: 1, message: "sqlite: no statement")`, so
+  `prepare` never returns a statement record over a null `sqlite3_stmt *`.
+- **Indexes and lengths.** A parameter index is 1 or more and a column index is less than the
+  statement's column count. The wrapper checks both before C runs: a bind index of 0 or above
+  the [SQLite signed C index](https://www.sqlite.org/c3ref/bind_blob.html) can represent gives
+  `SqliteError(code: 25, message: "sqlite: parameter index out of range")`
+  (`SQLITE_RANGE`). Bytes and text are bound with `sqlite3_bind_blob64` and
+  `sqlite3_bind_text64` with the `uint64_t` length and `SQLITE_TRANSIENT`, so SQLite copies
+  them before the bind returns and keeps no loaned pointer, and a length SQLite does not take
+  comes back as its own `SQLITE_TOOBIG`. No length or index is cast to `int` without a check.
+- **Row state.** The statement record's row state is `none` after `prepare`, `reset` and a step
+  that does not return `SQLITE_ROW`, and `row` after a step that does. The wrapper's `Stmt`
+  mirrors it in a private field, with the column count from `column_count` at `prepare`. A
+  `column_` call with no current row fails before C with `fail("sqlite: no current row")`, and
+  one whose index is not below the column count fails with
+  `fail("sqlite: column index out of range")`, so SQLite's undefined column reads are never
+  reached. The adapter checks both again.
+- **Column values.** `column_kind` reads `sqlite3_column_type` before any conversion, so the
+  kind is the stored one. `column_bytes` appends the column's bytes to `out`: `column_len`
+  takes the kind first, then calls `sqlite3_column_blob` (or `_text` for text) and then
+  `sqlite3_column_bytes`. When the pointer is null for a non-empty value, or the conversion
+  ran out of memory (`sqlite3_errcode` is `SQLITE_NOMEM` under the connection's mutex),
+  `column_len` returns −1 with the error in `e`, and `column_bytes` returns that error. The
+  wrapper then grows `out` by the length with `list.fill`, and `column_copy` writes exactly
+  `len(out) − start` bytes at `start`, from the same value, and returns 0, or
+  `SQLITE_MISUSE` (21) when the column's length differs. Both run while the task
+  holds `mut s`, so no other call on the statement runs between them. An empty blob and `NULL`
+  are told apart by `column_kind`.
+- **Errors.** `SqliteError` carries the extended result code and the message.
+  The adapter truncates the message at a UTF-8 character boundary within
+  `sqlite_error_text_max_bytes`. It reports `"sqlite: error text is not UTF-8"`
+  for invalid UTF-8 and `"sqlite: no error text"` for an empty message. A release
+  with a nonzero result uses `sqlite3_errstr` for its message after release.
+
+  Except for releases, a fallible adapter function takes an error buffer `mut e: Bytes`.
+  It requires room for a little-endian `i32` followed by `sqlite_error_text_max_bytes`
+  message bytes. The wrapper supplies a zero-filled buffer. On failure the adapter
+  writes the code and message, leaving the unused suffix zero. It writes nothing if the
+  buffer is too short. An `i32` return carries the code directly. When `open_memory` or
+  `prepare` returns `None`, the wrapper reads the code from the buffer. It reads the
+  message through the first zero byte or the end of the buffer.
+- **Release.** `close` and `finalize` release through the control record (above). Each
+  consumes its handle whatever it returns (FFI-6). The public `close` and `finalize` end their
+  resource by a whole destructure, so its finalizer does not run
+  ([FAIL-11](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/failure.md#fail-11-resources)), and then issue the release as their next call, with
+  nothing fallible in between; the error buffer comes after:
+
+  ```hirsel unbuilt
+  pub fn close(take db: Db) -> Result[(), SqliteError] waits {
+    let Db(f: f, p: p) = take db          // db ends without its finalizer
+    let rc = native.close(f, p)            // a release: not cancelled, allocates nothing
+    if rc == 0 { Ok(()) } else { Error(release_error(f, rc)) }
+  }
+  ```
+
+  A `Db` or `Stmt` dropped without these is released by its finalizer, and the result is
+  discarded. A finalizer that fails or is abandoned leaves the release to the run (FFI-6).
+- **A refused admission.** A function that receives a new handle builds its resource as its
+  next step, with nothing fallible in between. When a `Db` or `Stmt` literal returns
+  `Error((c, (f, p, ...)))`, the wrapper releases `p` with `native.close` or `native.finalize`.
+  It then returns `Error(SqliteError(code: 7, message: "sqlite: no capacity for the handle"))`,
+  where 7 is `SQLITE_NOMEM`.
+- **Native bounds.** A query's native time and SQLite's heap are not charged (FFI-7).
+
+## Databases in a granted directory
+
+Persistent databases use a granted `Dir`. Every file that SQLite opens, deletes
+or checks for the database goes through that directory: the database, its rollback journal,
+its WAL and its `-shm`. Temporary files never reach a directory.
+
+- **Directory ABI.** A foreign parameter `d: Dir` passes to C two parameters,
+  `int d_fd, uint32_t d_flags`; its ABI text is `dir`. `d_fd` is a new `O_RDONLY |
+  O_DIRECTORY | O_CLOEXEC` descriptor for the directory, which can be synced, and which the
+  callee owns from then on and must close exactly once. Bit 0 of `d_flags` is set when the
+  `Dir` permits writing. This is the one descriptor transfer in the ABI. A `Dir` made by
+  virtual construction, or by the model world, has no descriptor, and the call fails in
+  FFI-6's preflight with `Fail("foreign call needs a host Dir")`, before any handle is marked.
+  The run makes the descriptor at the call's issue. A failure to make it, such as the
+  descriptor table being full, is delivered as `d_fd = -1`, and the callee returns its own
+  error.
+- **API.** `pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError]
+  waits`, over `native.open(f, d, name: Bytes, mut e) -> Option[foreign.Ptr[DbHandle]] waits`.
+  `name` is nonempty and at most `sqlite_leaf_max_bytes` bytes. It uses only
+  `A`–`Z`, `a`–`z`, `0`–`9`, `.`, `_` and `-`. It does not start
+  with `.`, and it does not end with `-journal`, `-wal` or `-shm`. Any other name gives
+  `SqliteError(code: 14, message: "sqlite: name is not one leaf in the directory")`
+  (`SQLITE_CANTOPEN`) before C runs. A read-only `Dir` opens with `SQLITE_OPEN_READONLY`.
+- **One VFS per connection.** For each `open`, the adapter makes a **VFS context** holding the
+  root descriptor, whether it may write, and the database's leaf name, and registers a VFS of
+  its own, named `hirsel-dir-<n>` with `n` a process counter, whose `pAppData` is that context.
+  It passes that name to `sqlite3_open_v2`. Every method finds the root, its rights and the
+  database through `pAppData`, never through a pathname, so two opens with one leaf under two
+  grants can never use each other's root. `xFullPathname` returns `/` and the leaf. The context
+  belongs to the control record: after the connection's `sqlite3_close` returns, the adapter
+  unregisters the VFS and closes the root descriptor, once, whether or not any file ever
+  opened. If the open fails, it does the same right after its `sqlite3_close`.
+- **Names.** A name SQLite passes to `xOpen`, `xAccess` or `xDelete` is admitted only when it is
+  `/` and exactly the context's leaf, or that leaf followed by exactly `-journal`, `-wal` or
+  `-shm`, and its open flags' file kind matches: `SQLITE_OPEN_MAIN_DB` for the leaf,
+  `MAIN_JOURNAL` for `-journal` and `WAL` for `-wal`. Every other name and kind gives
+  `SQLITE_CANTOPEN` (`SQLITE_IOERR_DELETE` for a delete, absent for an access), a
+  super-journal open (`SQLITE_OPEN_SUPER_JOURNAL`) and every name read from a journal on disk
+  included, so recovery that names any other file fails and never escapes the directory.
+  `xOpen` acts through `openat2(root, leaf, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+  RESOLVE_NO_MAGICLINKS)`, `xAccess` through the same `openat2` with `O_PATH` and an `fstat`,
+  never `faccessat`, and `xDelete` through `unlinkat` on the root. Only regular files are
+  opened, and the main database is refused with `SQLITE_CANTOPEN` when its link count is not 1,
+  because SQLite finds a database's journal by its name and two names of one file would have
+  two journals. A null-name open, which SQLite makes for temporary and sort files that
+  `SQLITE_TEMP_STORE=3` did not keep in memory, gets an in-memory file of the adapter, never a
+  host file. A rename of the directory while it is open does not move the descriptor.
+- **Read-only.** In a context that may not write, every `xOpen` that asks for
+  `SQLITE_OPEN_READWRITE` or `SQLITE_OPEN_CREATE` gives `SQLITE_CANTOPEN` before any system
+  call, with no read-only retry (SQLite's own Unix VFS retries; this one does not); files are
+  opened `O_RDONLY`; `xDelete` gives `SQLITE_IOERR_DELETE`; and `xShmMap` gives
+  `SQLITE_IOERR_SHMOPEN`. SQLite opens a WAL only with `SQLITE_OPEN_READWRITE |
+  SQLITE_OPEN_CREATE`, so a WAL database cannot be read through a read-only `Dir`: its
+  first statement fails with `SQLITE_CANTOPEN`, and `open` itself succeeds, because SQLite
+  reads nothing until then. A rollback database can be read.
+- **File methods.** Offset reads that zero-fill short reads, writes, `ftruncate`, `fsync` for
+  `xSync`, and `SQLITE_NOTFOUND` for unhandled file controls. After creating or deleting a
+  journal or WAL, the adapter calls `fsync` on the root descriptor, and an error of any
+  `fsync` is returned as `SQLITE_IOERR_FSYNC` or `SQLITE_IOERR_DIR_FSYNC`, never dropped. On a
+  failed open `pMethods` stays null after the partial state is cleaned.
+- **Locks.** The five lock levels use open file description locks (`F_OFD_SETLK` with
+  `F_RDLCK`, `F_WRLCK` and `F_UNLCK` over SQLite's own byte ranges: the pending byte, the
+  reserved byte and the shared range), never `F_SETLK` and never a waiting form. An OFD lock
+  belongs to its own open file, so two connections in one process exclude each other exactly
+  as two processes do, and closing one connection's descriptor never releases another's
+  locks. A lock that is held elsewhere gives `SQLITE_BUSY` at once.
+- **WAL index.** Each connection opens the `-shm` of its leaf under the same root through
+  `openat2`, maps each region it is asked for with `MAP_SHARED`, and locks with `F_OFD_SETLK`
+  on its own descriptor over SQLite's shm lock slots, so two connections, in one process or
+  two, see one WAL index and exclude each other. An opener first queries the dead-man byte
+  (offset 128 of the `-shm` file, as in the
+  [SQLite Unix VFS](https://sqlite.org/src/file?name=src/os_unix.c)) with `F_OFD_GETLK`, as SQLite's
+  `unixLockSharedMemory` does. If another descriptor holds it shared, the opener is admitted
+  without truncating. If one holds it exclusive, the open gives `SQLITE_BUSY`, because that
+  first opener may have died before its truncation finished, and SQLite retries. If it is
+  free, the opener takes it exclusive (`SQLITE_BUSY` if it loses that race) and truncates the
+  file to zero, so a stale index from a crash is never read. Every admitted opener then holds
+  the byte shared. To extend the file for a new region, the adapter writes the last byte of
+  each new `sqlite_shm_allocation_page_bytes`-byte allocation unit before mapping, so the file's size
+  never runs ahead of the pages written: a full disk gives `SQLITE_IOERR_SHMSIZE` there, before
+  the region is mapped, rather than `SIGBUS` on a later store. Like SQLite's, this does not
+  make every later fault of the mapping impossible. `xDeviceCharacteristics` reports 0, so
+  `SQLITE_IOCAP_POWERSAFE_OVERWRITE` stays clear for an arbitrary granted directory. `xShmBarrier` is a sequentially
+  consistent fence. `xShmUnmap` unmaps, closes, and with its delete flag, which SQLite passes
+  only when this connection is the last one, removes the `-shm` with `unlinkat` on the root.
+- **Durability.** A commit is durable as SQLite's own contract makes it, over `xSync` that
+  really syncs and the directory syncs above. The sync barriers are SQLite's, not
+  `host.sync`'s, and a SQLite database is not the store's durability contract
+  ([CAP-9](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/capabilities.md#cap-9-recording-is-outside-the-program)). It holds for a database
+  opened always by one leaf name, from any number of connections and processes.
+- **Refused selection.** URI filenames are off globally (`SQLITE_USE_URI=0`, no
+  `SQLITE_CONFIG_URI`) and in every open, so `file:` and `vfs=` have no meaning and name a
+  leaf, which the leaf rule refuses. The authorizer denies `ATTACH` and `DETACH`, so `VACUUM`
+  and `VACUUM INTO` fail with `SQLITE_AUTH`.
+
+## Settings
+
+| Setting | Default | Owner |
+|---|---|---|
+| `sqlite_leaf_max_bytes` | 200 bytes | SQLite directory API |
+| `sqlite_error_text_max_bytes` | 256 bytes | SQLite adapter |
+| `sqlite_shm_allocation_page_bytes` | 4096 bytes | SQLite WAL index |
+
+SQLite cancellation via `sqlite3_interrupt`, progress-handler budgets and a heap limit are deferred.

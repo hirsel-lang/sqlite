@@ -1,0 +1,70 @@
+fn expect_code(take r: Result[(), sqlite.SqliteError], expected: i32) {
+    match r {
+        Error(e) => if e.code != expected {
+            fail("unexpected SQLite error code")
+        },
+        Ok(()) => fail("expected a SQLite error"),
+    }
+}
+
+fn read_row(mut db: sqlite.Db) waits {
+    let mut statement = result.unwrap(sqlite.prepare(mut db, "select x from t"))
+    match result.unwrap(sqlite.step(mut statement)) {
+        Row => if sqlite.column_i64(mut statement, 0) != 19 {
+            fail("database row changed")
+        },
+        _ => fail("database row is missing"),
+    }
+    result.unwrap(sqlite.finalize(take statement))
+}
+
+pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, args_: Args, input: Stdin, output: Stdout) -> Result[
+    (), Exit] waits {
+    let mode = option.unwrap(args.get(args_, 0))
+    if mode == "hard-link" {
+        match sqlite.open(f, d, "a.db") {
+            Error(e) => if e.code != 14 {
+                fail("expected SQLITE_CANTOPEN")
+            },
+            Ok(db) => {
+                result.unwrap(sqlite.close(take db));
+                fail("hard-linked database opened")
+            },
+        }
+        return Ok(())
+    }
+    let dir = if mode == "read-only" {
+        host.read_only(d)
+    } else {
+        d
+    }
+    let mut db = result.unwrap(sqlite.open(f, dir, "a.db"))
+    if mode == "init" {
+        result.unwrap(sqlite.exec(mut db, "create table t(x); insert into t values(19)"))
+    } else if mode == "holder" || mode == "wal-holder" {
+        if mode == "wal-holder" {
+            result.unwrap(sqlite.exec(mut db,
+                "create table wal_witness(x); insert into wal_witness values(1)"))
+        }
+        result.unwrap(sqlite.exec(mut db, "begin immediate"))
+        result.unwrap(stdout.write(output, "locked\n"))
+        let mut scratch: Bytes = list.with_capacity(1)
+        let _ = result.unwrap(stdin.read(input, mut scratch, Never))
+        result.unwrap(sqlite.exec(mut db, "rollback"))
+    } else if mode == "compete" {
+        expect_code(sqlite.exec(mut db, "begin immediate"), 5)
+    } else if mode == "read-only" {
+        read_row(mut db)
+        expect_code(sqlite.exec(mut db, "insert into t values(23)"), 8)
+    } else if mode == "hot-journal" {
+        expect_code(sqlite.exec(mut db, "select x from t"), 14)
+    } else if mode == "wal" {
+        result.unwrap(sqlite.exec(mut db, "pragma journal_mode=wal"))
+    } else if mode == "sync" {
+        expect_code(sqlite.exec(mut db, "insert into t values(23)"), 1290)
+    } else {
+        read_row(mut db)
+    }
+    result.unwrap(sqlite.close(take db))
+    Ok(())
+}

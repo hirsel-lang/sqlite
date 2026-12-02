@@ -1,0 +1,8 @@
+# hirsel.lock: written by hirsel; do not edit.
+version = 2
+
+[[package]]
+id = "hirsel.ai/sqlite@1"
+version = "1.0.0"
+source = "member:."
+edges = []

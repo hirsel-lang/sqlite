@@ -13,7 +13,7 @@ test_dir=
 trap 'rm -rf "$stage" ${test_dir:+"$test_dir"}' EXIT
 "$compiler" inspect . --foreign-header hirsel.ai/sqlite@1/native "$@" > "$stage/native.h"
 # The laws need only sqlite3.h. SQLITE_HEADER names a pinned copy of 3.54.1's
-# (Buck's //tools/buck2:sqlite-header); without it the amalgamation is fetched.
+# Without it the amalgamation is fetched.
 if [ -n "$test_root" ] && [ -n "${SQLITE_HEADER:-}" ]; then
     cp "$SQLITE_HEADER" "$stage/sqlite3.h"
 else (
@@ -47,10 +47,8 @@ sysroot=${HIRSEL_AARCH64_SYSROOT:?set HIRSEL_AARCH64_SYSROOT to the pinned Arm s
 # The Darwin row reads the pinned Zig's Darwin headers: lib/libc/include/any-darwin-any
 # at Zig commit bff490a23889750de7096d9057c0a432efc929a8, the link kit's pin.
 darwin=${ZIG_DARWIN_INCLUDE:?set ZIG_DARWIN_INCLUDE to the pinned Zig Darwin headers}
-darwin_record=$(python3 ../../../tools/buck2/apple_records.py macos llvm_triple triple)
-read -r darwin_llvm_triple darwin_triple <<EOF
-$darwin_record
-EOF
+darwin_llvm_triple=arm64-apple-macos26.0
+darwin_triple=aarch64-apple-darwin
 (
     cd "$stage"
     for file in sqlite3 hirsel_sqlite hirsel_sqlite_os; do

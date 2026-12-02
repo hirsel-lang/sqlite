@@ -1,0 +1,87 @@
+name: Package laws
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  HIRSEL_VERSION: v0.4.2-pre
+
+jobs:
+  laws:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            sha256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            sha256: 8ef8badb87fcbd9a9ce2cd600b29cd62647de96be5b6a88982ff2080cb35c188
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Hirsel toolchain
+        env:
+          TARGET: ${{ matrix.target }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -eu
+          asset="hirsel-$HIRSEL_VERSION-$TARGET.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/hirsel-lang/hirsel/releases/download/$HIRSEL_VERSION/$asset" \
+            -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$SHA256" "$RUNNER_TEMP/$asset" | shasum -a 256 -c -
+          prefix="$RUNNER_TEMP/hirsel"
+          mkdir "$prefix"
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$prefix"
+          test -x "$prefix/hirsel"
+          echo "$prefix" >> "$GITHUB_PATH"
+      - name: Check formatting, package and authority
+        run: |
+          hirsel fmt --check .
+          hirsel check . --frozen
+          hirsel audit . --frozen
+      - name: Run package laws
+        run: |
+          for backend in cranelift llvm; do
+            hirsel test . --locked --rerun --test-timeout 300 --backend "$backend" -j 2 \
+              --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite
+          done
+      - name: Install Linux adapter test tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+      - name: Check directory recovery, locking and sync
+        run: python3 tests/recovery.py
+      - name: Run C adapter laws
+        if: runner.os == 'Linux'
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            https://static.crates.io/crates/libsqlite3-sys/0.40.0/download -o "$RUNNER_TEMP/sqlite.tar.gz"
+          printf '%s  %s\n' b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215 \
+            "$RUNNER_TEMP/sqlite.tar.gz" | sha256sum --check --strict -
+          tar -xOzf "$RUNNER_TEMP/sqlite.tar.gz" libsqlite3-sys-0.40.0/sqlite3/sqlite3.h > "$RUNNER_TEMP/sqlite3.h"
+          test_root="$RUNNER_TEMP/sqlite-native"
+          mkdir "$test_root"
+          sudo mount -t tmpfs -o size=64K,mode=1777 tmpfs "$test_root"
+          trap 'sudo umount "$test_root"' EXIT
+          LLVM_SYS_231_PREFIX=/usr SQLITE_HEADER="$RUNNER_TEMP/sqlite3.h" sh build.sh --test "$test_root"
+      - name: Pack content
+        run: hirsel pack . --frozen -o "$RUNNER_TEMP/sqlite.hpkg"
