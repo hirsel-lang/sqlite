@@ -14,8 +14,13 @@ parameter. See the [package specification](SPEC.md) and
 
 The checked-in archives target Linux x86_64, Linux aarch64 and macOS arm64.
 [build.sh](build.sh) regenerates them using SQLite 3.54.1, the pinned LLVM
-toolchain, an Arm Linux sysroot and the Zig Darwin headers. The manifest
+toolchain, pinned Linux sysroots and the Zig Darwin headers. The manifest
 pins each archive by SHA-256.
+
+To rebuild only the Linux x86_64 archive, set `HIRSEL_X86_64_SYSROOT` to the
+`//tools/buck2/native-toolchain:glibc-x86_64-sysroot` build output from a
+prepared Hirsel checkout, set `LLVM_SYS_231_PREFIX` to the pinned LLVM tree,
+and run `sh build.sh --x86-64`. This uses Debian's glibc 2.28 headers.
 
 ```sh
 hirsel test . --locked --backend cranelift -j 2 \
