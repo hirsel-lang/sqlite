@@ -285,8 +285,8 @@ fn valid_leaf(name: Bytes) -> bool {
 pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError] waits {
     let leaf = string.as_bytes(name)
     if !valid_leaf(leaf) {
-        return Error(SqliteError(code: 14,
-            message: "sqlite: name is not one leaf in the directory"))
+        return Error(
+            SqliteError(code: 14, message: "sqlite: name is not one leaf in the directory"))
     }
     let mut e = error_buffer()
     match native.open(f, d, leaf, mut e) {
