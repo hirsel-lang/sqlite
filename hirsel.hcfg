@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/sqlite",
-    version: "1.0.0",
-    min_hirsel: "0.4.4",
+    version: "1.0.1",
+    min_hirsel: "0.5.0",
     description: Some("SQLite bindings for in-memory and directory-backed databases."),
     charge: ChargeV1,
     sources: [("sqlite.hirsel", "sqlite"), ("native.hirsel", "native")],
@@ -17,25 +17,28 @@ pkg_v1.Package(
         runs: [],
     )),
     foreign: Some([
-        ("native", Native(
-            symbols: "hsq_",
-            archives: [
-                ArchiveFile(
-                    target: "x86_64-unknown-linux-gnu",
-                    file: "libhirsel_sqlite.a",
-                    sha256: "c97c768ac50cc6bfe01d72dc150a5ce8c952a888d07942ef9f09e09308ddc83d",
-                ),
-                ArchiveFile(
-                    target: "aarch64-unknown-linux-gnu",
-                    file: "libhirsel_sqlite-aarch64-unknown-linux-gnu.a",
-                    sha256: "c486f43c48b9fcfd1426c9dd587c4b3a7304e46fb9a7d078fc3184e72d03e7d3",
-                ),
-                ArchiveFile(
-                    target: "aarch64-apple-darwin",
-                    file: "libhirsel_sqlite-aarch64-apple-darwin.a",
-                    sha256: "213919bbf5b9c8fc243011d9c6fb6e7ab6f6db65fe738713ae82d95ce1876b9f",
-                ),
-            ],
-        )),
+        (
+            "native",
+            Native(
+                symbols: "hsq_",
+                archives: [
+                    ArchiveFile(
+                        target: "x86_64-unknown-linux-gnu",
+                        file: "libhirsel_sqlite.a",
+                        sha256: "c97c768ac50cc6bfe01d72dc150a5ce8c952a888d07942ef9f09e09308ddc83d",
+                    ),
+                    ArchiveFile(
+                        target: "aarch64-unknown-linux-gnu",
+                        file: "libhirsel_sqlite-aarch64-unknown-linux-gnu.a",
+                        sha256: "c486f43c48b9fcfd1426c9dd587c4b3a7304e46fb9a7d078fc3184e72d03e7d3",
+                    ),
+                    ArchiveFile(
+                        target: "aarch64-apple-darwin",
+                        file: "libhirsel_sqlite-aarch64-apple-darwin.a",
+                        sha256: "213919bbf5b9c8fc243011d9c6fb6e7ab6f6db65fe738713ae82d95ce1876b9f",
+                    ),
+                ],
+            ),
+        ),
     ]),
 )

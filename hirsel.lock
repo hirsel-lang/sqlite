@@ -3,7 +3,7 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/sqlite@1", LockRow(
             kind: Member(
-                version: "1.0.0",
+                version: "1.0.1",
                 dir: ".",
             ),
             edges: [],
