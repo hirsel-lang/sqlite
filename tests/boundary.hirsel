@@ -18,8 +18,13 @@ fn read_row(mut db: sqlite.Db) waits {
     result.unwrap(sqlite.finalize(take statement))
 }
 
-pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, args_: Args, input: Stdin, output: Stdout) -> Result[
-    (), Exit] waits {
+pub fn main(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    args_: Args,
+    input: Stdin,
+    output: Stdout,
+) -> Result[(), Exit] waits {
     let mode = option.unwrap(args.get(args_, 0))
     if mode == "hard-link" {
         match sqlite.open(f, d, "a.db") {
@@ -43,8 +48,11 @@ pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, args_: Args, input: Stdin, output
         result.unwrap(sqlite.exec(mut db, "create table t(x); insert into t values(19)"))
     } else if mode == "holder" || mode == "wal-holder" {
         if mode == "wal-holder" {
-            result.unwrap(sqlite.exec(mut db,
-                "create table wal_witness(x); insert into wal_witness values(1)"))
+            result
+                .unwrap(sqlite.exec(
+                mut db,
+                "create table wal_witness(x); insert into wal_witness values(1)",
+            ))
         }
         result.unwrap(sqlite.exec(mut db, "begin immediate"))
         result.unwrap(stdout.write(output, "locked\n"))

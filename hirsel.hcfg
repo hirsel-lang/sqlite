@@ -1,8 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/sqlite",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.5.0",
     description: Some("SQLite bindings for in-memory and directory-backed databases."),
+    topics: Some(["sqlite", "database", "sql", "storage", "embedded"]),
     charge: ChargeV1,
     sources: [("sqlite.hirsel", "sqlite"), ("native.hirsel", "native")],
     dependencies: [],

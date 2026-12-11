@@ -1,3 +1,5 @@
+//! In-memory and directory-backed SQLite database, statement, and parameter API.
+
 pub opaque type Sqlite {}
 
 pub opaque type DbHandle {}
@@ -278,15 +280,18 @@ fn valid_leaf(name: Bytes) -> bool {
             return false
         }
     }
-    !leaf_ends_with(name, b"-journal") && !leaf_ends_with(name, b"-wal") && !leaf_ends_with(name,
-        b"-shm")
+    !leaf_ends_with(name, b"-journal")
+        && !leaf_ends_with(name, b"-wal")
+        && !leaf_ends_with(name, b"-shm")
 }
 
 pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError] waits {
     let leaf = string.as_bytes(name)
     if !valid_leaf(leaf) {
-        return Error(
-            SqliteError(code: 14, message: "sqlite: name is not one leaf in the directory"))
+        return Error(SqliteError(
+            code: 14,
+            message: "sqlite: name is not one leaf in the directory",
+        ))
     }
     let mut e = error_buffer()
     match native.open(f, d, leaf, mut e) {

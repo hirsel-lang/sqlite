@@ -122,8 +122,10 @@ fn denied(take r: Result[(), sqlite.SqliteError]) {
 @test
 fn fl10_ambient_authority(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
     let mut db = sqlite.open_memory(f)?
-    let mut s = sqlite.prepare(mut db,
-        "select date('now'), datetime(0, 'localtime'), datetime(0, 'utc')")?
+    let mut s = sqlite.prepare(
+        mut db,
+        "select date('now'), datetime(0, 'localtime'), datetime(0, 'utc')",
+    )?
     expect_row(sqlite.step(mut s)?)
     for i in 0u32 .. 3u32 {
         match sqlite.column_kind(mut s, i) {
@@ -203,8 +205,10 @@ fn expect_failure(take outcome: Result[i64, JoinError], expected: String) {
 }
 
 @test
-fn fl19_column_checks(f: Foreign[sqlite.Sqlite], tasks: Tasks) -> Result[(),
-    sqlite.SqliteError] waits {
+fn fl19_column_checks(
+    f: Foreign[sqlite.Sqlite],
+    tasks: Tasks,
+) -> Result[(), sqlite.SqliteError] waits {
     let mut db = sqlite.open_memory(f)?
     let before = sqlite.prepare(mut db, "select 7")?
     let child = task.spawn(tasks, bytes 65536, take before, read_without_row)
@@ -298,18 +302,26 @@ fn unrelated(take done: Sender[u8]) waits {
 }
 
 @test
-fn fl21_contention(f: Foreign[sqlite.Sqlite], tasks: Tasks) -> Result[(),
-    sqlite.SqliteError] waits {
+fn fl21_contention(
+    f: Foreign[sqlite.Sqlite],
+    tasks: Tasks,
+) -> Result[(), sqlite.SqliteError] waits {
     let mut db = sqlite.open_memory(f)?
     sqlite.exec(mut db, "create table u(x unique); insert into u values(1)")?
-    let count = sqlite.prepare(mut db,
-        "with recursive c(x) as (select 1 union all select x+1 from c where x < 1000000) select count(*) from c")?
+    let count = sqlite.prepare(
+        mut db,
+        "with recursive c(x) as (select 1 union all select x+1 from c where x < 1000000) select count(*) from c",
+    )?
     let bound_stmt = sqlite.prepare(mut db, "select ?1")?
     let dup = sqlite.prepare(mut db, "insert into u values (1)")?
     let (done, completed): (Sender[u8], Receiver[u8]) = channel.new(2)
     let (ready, started): (Sender[()], Receiver[()]) = channel.new(1)
-    let counter = task.spawn(tasks, bytes 65536, (take count, channel.sender(done), take ready),
-        count_rows)
+    let counter = task.spawn(
+        tasks,
+        bytes 65536,
+        (take count, channel.sender(done), take ready),
+        count_rows,
+    )
     result.unwrap(channel.receive(started))
     let binder = task.spawn(tasks, bytes 65536, take bound_stmt, bind_repeatedly)
     let conflicting = task.spawn(tasks, bytes 65536, take dup, duplicates)
@@ -364,8 +376,10 @@ fn expect_cantopen(take opened: Result[sqlite.Db, sqlite.SqliteError]) {
 }
 
 @test
-fn fl11_directory_confinement(f: Foreign[sqlite.Sqlite], workspace: Dir) -> Result[(),
-    sqlite.SqliteError] waits {
+fn fl11_directory_confinement(
+    f: Foreign[sqlite.Sqlite],
+    workspace: Dir,
+) -> Result[(), sqlite.SqliteError] waits {
     result.unwrap(host.mkdir(workspace, "sentinel"))
     result.unwrap(host.mkdir(workspace, "left"))
     result.unwrap(host.mkdir(workspace, "right"))
@@ -392,17 +406,22 @@ fn fl11_directory_confinement(f: Foreign[sqlite.Sqlite], workspace: Dir) -> Resu
     if file_count(left) != 3 {
         fail("unexpected WAL files")
     }
-    if one_int(mut a,
-        "with recursive c(x) as (select 1 union all select x+1 from c where x < 1000000) select x from c order by x desc")? !=
-        1000000 || file_count(left) != 3 {
+    if one_int(
+        mut a,
+        "with recursive c(x) as (select 1 union all select x+1 from c where x < 1000000) select x from c order by x desc",
+    )?
+        != 1000000
+        || file_count(left) != 3 {
         fail("SQLite sort changed files")
     }
     sqlite.close(take a2)?
     sqlite.close(take a)?
     sqlite.close(take b)?
     let mut rollback = sqlite.open(f, left, "a.db")?
-    sqlite.exec(mut rollback,
-        "pragma journal_mode=delete; begin immediate; insert into t values(41)")?
+    sqlite.exec(
+        mut rollback,
+        "pragma journal_mode=delete; begin immediate; insert into t values(41)",
+    )?
     let _ = result.unwrap(host.stat(left, "a.db-journal"))
     if file_count(left) != 2 {
         fail("unexpected rollback files")
@@ -432,8 +451,10 @@ fn expect_code(take outcome: Result[(), sqlite.SqliteError], code: i32) {
 }
 
 @test
-fn fl22_locks_and_read_only(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(),
-    sqlite.SqliteError] waits {
+fn fl22_locks_and_read_only(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+) -> Result[(), sqlite.SqliteError] waits {
     let mut a = sqlite.open(f, d, "a.db")?
     sqlite.exec(mut a, "create table t(x); insert into t values(19)")?
     let mut b = sqlite.open(f, d, "a.db")?
