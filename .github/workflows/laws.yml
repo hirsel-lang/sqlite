@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@e22b60b17c9d9f87b8e65a702a1e545fd1431be2
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@4c1aaa178ef5ca2d752575631d38dc0d44d7dcda
     with:
       tests: . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite
       allow: '{".":"Foreign"}'
