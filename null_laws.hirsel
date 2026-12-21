@@ -1,0 +1,315 @@
+// SQLite 3.49.1 test/null.test at 3cd92ce875fd4e5601e535c35fef33494a6684e3.
+// The author disclaims copyright to this source code. In place of
+// a legal notice, here is a blessing:
+// May you do good and not evil.
+// May you find forgiveness for yourself and forgive others.
+// May you share freely, never taking more than you give.
+
+type Cell = Missing | Whole(i64) | Real(f64) | Word(String)
+
+fn rows(
+    mut db: sqlite.Db,
+    id: String,
+    sql: String,
+    width: u32,
+    expected: List[Cell],
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut s = sqlite.prepare(mut db, sql)?
+    let mut at = 0u64
+    while at < list.len(expected) {
+        match sqlite.step(mut s)? {
+            Row => {},
+            Done => fail(string.from(id)),
+        }
+        for col in 0u32 .. width {
+            match (expected[at], sqlite.column_kind(mut s, col)) {
+                (Missing, Null) => {},
+                (Whole(n), Integer) => if sqlite.column_i64(mut s, col) != n {
+                    fail(string.from(id))
+                },
+                (Real(n), Float) => if !float.eq(sqlite.column_f64(mut s, col), n) {
+                    fail(string.from(id))
+                },
+                (Word(w), Text) => {
+                    let mut out: Bytes = list.new()
+                    sqlite.column_bytes(mut s, col, mut out)?
+                    if out != string.as_bytes(w) {
+                        fail(string.from(id))
+                    }
+                },
+                _ => fail(string.from(id)),
+            }
+            at += 1
+        }
+    }
+    match sqlite.step(mut s)? {
+        Done => {},
+        Row => fail(string.from(id)),
+    }
+    sqlite.finalize(take s)
+}
+
+@test
+fn upstream_null_semantics(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open_memory(f)?
+    // null-1.0
+    sqlite.exec(
+        mut db,
+        "begin; create table t1(a,b,c); insert into t1 values(1,0,0); insert into t1 values(2,0,1); insert into t1 values(3,1,0); insert into t1 values(4,1,1); insert into t1 values(5,null,0); insert into t1 values(6,null,1); insert into t1 values(7,null,null); commit;",
+    )?
+    rows(
+        mut db,
+        "null-1.0",
+        "select * from t1",
+        3,
+        [
+            Whole(1),
+            Whole(0),
+            Whole(0),
+            Whole(2),
+            Whole(0),
+            Whole(1),
+            Whole(3),
+            Whole(1),
+            Whole(0),
+            Whole(4),
+            Whole(1),
+            Whole(1),
+            Whole(5),
+            Missing,
+            Whole(0),
+            Whole(6),
+            Missing,
+            Whole(1),
+            Whole(7),
+            Missing,
+            Missing,
+        ],
+    )?
+    rows(
+        mut db,
+        "null-1.1",
+        "select ifnull(a+b,99) from t1",
+        1,
+        [Whole(1), Whole(2), Whole(4), Whole(5), Whole(99), Whole(99), Whole(99)],
+    )?
+    rows(
+        mut db,
+        "null-1.2",
+        "select ifnull(b*c,99) from t1",
+        1,
+        [Whole(0), Whole(0), Whole(0), Whole(1), Whole(99), Whole(99), Whole(99)],
+    )?
+    rows(
+        mut db,
+        "null-2.1",
+        "select ifnull(case when b<>0 then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(0), Whole(0), Whole(1), Whole(1), Whole(0), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.2",
+        "select ifnull(case when not b<>0 then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(1), Whole(1), Whole(0), Whole(0), Whole(0), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.3",
+        "select ifnull(case when b<>0 and c<>0 then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(0), Whole(0), Whole(0), Whole(1), Whole(0), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.4",
+        "select ifnull(case when not (b<>0 and c<>0) then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(1), Whole(1), Whole(1), Whole(0), Whole(1), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.5",
+        "select ifnull(case when b<>0 or c<>0 then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(0), Whole(1), Whole(1), Whole(1), Whole(0), Whole(1), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.6",
+        "select ifnull(case when not (b<>0 or c<>0) then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(1), Whole(0), Whole(0), Whole(0), Whole(0), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.7",
+        "select ifnull(case b when c then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(1), Whole(0), Whole(0), Whole(1), Whole(0), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-2.8",
+        "select ifnull(case c when b then 1 else 0 end, 99) from t1",
+        1,
+        [Whole(1), Whole(0), Whole(0), Whole(1), Whole(0), Whole(0), Whole(0)],
+    )?
+    rows(
+        mut db,
+        "null-3.1",
+        "select count(*), count(b), count(c), sum(b), sum(c), avg(b), avg(c), min(b), max(b) from t1",
+        9,
+        [
+            Whole(7),
+            Whole(4),
+            Whole(6),
+            Whole(2),
+            Whole(3),
+            Real(0.5),
+            Real(0.5),
+            Whole(0),
+            Whole(1),
+        ],
+    )?
+    rows(mut db, "null-3.2", "SELECT sum(b), total(b) FROM t1 WHERE b<0", 2, [Missing, Real(0.0)])?
+    rows(
+        mut db,
+        "null-4.1",
+        "select a from t1 where b<10",
+        1,
+        [Whole(1), Whole(2), Whole(3), Whole(4)],
+    )?
+    rows(
+        mut db,
+        "null-4.2",
+        "select a from t1 where not b>10",
+        1,
+        [Whole(1), Whole(2), Whole(3), Whole(4)],
+    )?
+    rows(
+        mut db,
+        "null-4.3",
+        "select a from t1 where b<10 or c=1",
+        1,
+        [Whole(1), Whole(2), Whole(3), Whole(4), Whole(6)],
+    )?
+    rows(mut db, "null-4.4", "select a from t1 where b<10 and c=1", 1, [Whole(2), Whole(4)])?
+    rows(
+        mut db,
+        "null-4.5",
+        "select a from t1 where not (b<10 and c=1)",
+        1,
+        [Whole(1), Whole(3), Whole(5)],
+    )?
+    rows(
+        mut db,
+        "null-5.1",
+        "select distinct b from t1 order by b",
+        1,
+        [Missing, Whole(0), Whole(1)],
+    )?
+    rows(
+        mut db,
+        "null-6.1",
+        "select b from t1 union select c from t1 order by b",
+        1,
+        [Missing, Whole(0), Whole(1)],
+    )?
+    rows(
+        mut db,
+        "null-6.2",
+        "select b from t1 union select c from t1 order by 1",
+        1,
+        [Missing, Whole(0), Whole(1)],
+    )?
+    rows(
+        mut db,
+        "null-6.3",
+        "select b from t1 union select c from t1 order by t1.b",
+        1,
+        [Missing, Whole(0), Whole(1)],
+    )?
+    rows(
+        mut db,
+        "null-6.4",
+        "select b from t1 union select c from t1 order by main.t1.b",
+        1,
+        [Missing, Whole(0), Whole(1)],
+    )?
+    // null-6.5
+    match sqlite.prepare(mut db, "select b from t1 union select c from t1 order by t1.a") {
+        Error(
+            e,
+        ) => if e.code != 1
+            || e.message != "1st ORDER BY term does not match any column in the result set" {
+            fail("null-6.5")
+        },
+        Ok(_) => fail("null-6.5"),
+    }
+    // null-6.6
+    match sqlite.prepare(mut db, "select b from t1 union select c from t1 order by main.t1.a") {
+        Error(
+            e,
+        ) => if e.code != 1
+            || e.message != "1st ORDER BY term does not match any column in the result set" {
+            fail("null-6.6")
+        },
+        Ok(_) => fail("null-6.6"),
+    }
+    // null-7.1
+    sqlite.exec(
+        mut db,
+        "create table t2(a, b unique on conflict ignore); insert into t2 values(1,1); insert into t2 values(2,null); insert into t2 values(3,null); insert into t2 values(4,1);",
+    )?
+    rows(mut db, "null-7.1", "select a from t2", 1, [Whole(1), Whole(2), Whole(3)])?
+    // null-7.2
+    sqlite.exec(
+        mut db,
+        "create table t3(a, b, c, unique(b,c) on conflict ignore); insert into t3 values(1,1,1); insert into t3 values(2,null,1); insert into t3 values(3,null,1); insert into t3 values(4,1,1);",
+    )?
+    rows(mut db, "null-7.2", "select a from t3", 1, [Whole(1), Whole(2), Whole(3)])?
+    // null-8.1
+    sqlite.exec(
+        mut db,
+        "CREATE TABLE t4(x,y); INSERT INTO t4 VALUES(1,11); INSERT INTO t4 VALUES(2,NULL);",
+    )?
+    rows(mut db, "null-8.1", "SELECT x FROM t4 WHERE y=NULL", 1, [])?
+    rows(mut db, "null-8.2", "SELECT x FROM t4 WHERE y IN (33,NULL)", 1, [])?
+    rows(mut db, "null-8.3", "SELECT x FROM t4 WHERE y<33 ORDER BY x", 1, [Whole(1)])?
+    rows(mut db, "null-8.4", "SELECT x FROM t4 WHERE y>6 ORDER BY x", 1, [Whole(1)])?
+    rows(mut db, "null-8.5", "SELECT x FROM t4 WHERE y!=33 ORDER BY x", 1, [Whole(1)])?
+    // null-8.11
+    sqlite.exec(mut db, "CREATE INDEX t4i1 ON t4(y);")?
+    rows(mut db, "null-8.11", "SELECT x FROM t4 WHERE y=NULL", 1, [])?
+    rows(mut db, "null-8.12", "SELECT x FROM t4 WHERE y IN (33,NULL)", 1, [])?
+    rows(mut db, "null-8.13", "SELECT x FROM t4 WHERE y<33 ORDER BY x", 1, [Whole(1)])?
+    rows(mut db, "null-8.14", "SELECT x FROM t4 WHERE y>6 ORDER BY x", 1, [Whole(1)])?
+    rows(mut db, "null-8.15", "SELECT x FROM t4 WHERE y!=33 ORDER BY x", 1, [Whole(1)])?
+    // null-9.1
+    sqlite.exec(
+        mut db,
+        "CREATE TABLE t5(a, b, c); CREATE UNIQUE INDEX t5ab ON t5(a, b); INSERT INTO t5 VALUES(1, NULL, 'one'); INSERT INTO t5 VALUES(1, NULL, 'i'); INSERT INTO t5 VALUES(NULL, 'x', 'two'); INSERT INTO t5 VALUES(NULL, 'x', 'ii');",
+    )?
+    rows(
+        mut db,
+        "null-9.2",
+        "SELECT * FROM t5 WHERE a = 1 AND b IS NULL",
+        3,
+        [Whole(1), Missing, Word("one"), Whole(1), Missing, Word("i")],
+    )?
+    rows(
+        mut db,
+        "null-9.3",
+        "SELECT * FROM t5 WHERE a IS NULL AND b = 'x'",
+        3,
+        [Missing, Word("x"), Word("two"), Missing, Word("x"), Word("ii")],
+    )?
+    sqlite.close(take db)?
+    let mut fresh = sqlite.open_memory(f)?
+    // null-10.1
+    sqlite.exec(mut fresh, "CREATE TABLE t0(c0 PRIMARY KEY DESC); INSERT INTO t0(c0) VALUES (0);")?
+    rows(mut fresh, "null-10.1", "SELECT * FROM t0 WHERE t0.c0 > NULL", 1, [])?
+    sqlite.close(take fresh)
+}

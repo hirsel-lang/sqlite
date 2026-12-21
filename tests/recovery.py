@@ -104,12 +104,12 @@ def recovery(exe, directory, preload, env_name):
     assert not index or index[-1] == 0, "stale WAL index survived recovery"
 
 
-def fresh_random(compiler, backend):
+def fresh_random(compiler):
     output = subprocess.check_output(
-        [compiler, "test", ".", "--locked", "--rerun", "--backend", backend, "-j", "2",
+        [compiler, "test", ".", "--frozen", "--rerun", "--test-timeout", "300", "-j", "2",
          "--grant", GRANT, "--filter", "fl10_random", "--json"], cwd=ROOT, text=True,
     )
-    test, = json.loads(output)["tests"]
+    test, = json.loads(output)["result"]["tests"]
     assert test["source"] == "executed" and test["stdout"], test
     return test["stdout"]
 
@@ -127,31 +127,31 @@ def main():
         subprocess.run(
             [cc, "-shared", "-fPIC", fault, "-o", preload], check=True
         )
-        manifest = (ROOT / "hirsel.hcfg").read_text().replace(
+        manifest = (ROOT / "hirsel.hdata").read_text().replace(
             '("native.hirsel", "native")',
             '("native.hirsel", "native"), ("boundary.hirsel", "boundary")',
         )
-        (root / "hirsel.hcfg").write_text(manifest)
+        (root / "hirsel.hdata").write_text(manifest)
         shutil.copyfile(SCRIPT / "boundary.hirsel", root / "boundary.hirsel")
+        shutil.copyfile(ROOT / "hirsel.lock", root / "hirsel.lock")
         for pattern in ("*.hirsel", "*.a"):
             for source in ROOT.glob(pattern):
                 shutil.copyfile(source, root / source.name)
 
-        for backend in ("cranelift", "llvm"):
-            directory = root / backend
-            directory.mkdir()
-            exe = root / ("sqlite-llvm" if backend == "llvm" else "sqlite-cl")
-            subprocess.run(
-                [compiler, "run", ".", "--entry", "hirsel.ai/sqlite@1/boundary/main",
-                 "--backend", backend, "--cc", cc,
-                 "--set", "build.root_limit=67108864",
-                 "--grant", GRANT, "--grant", "Stdin", "--grant", "Stdout",
-                 "--dir", directory, "-o", exe, "--", "init"],
-                cwd=root, check=True,
-            )
-            recovery(exe, directory, preload, env_name)
-            assert fresh_random(compiler, backend) == fresh_random(compiler, backend)
-            print(f"{backend}: directory recovery, locking and sync passed")
+        directory = root / "direct"
+        directory.mkdir()
+        exe = root / "sqlite-direct"
+        subprocess.run(
+            [compiler, "build", ".", "--entry", "hirsel.ai/sqlite@1/boundary/main",
+             "--frozen", "--set", "build.root_limit=67108864",
+             "--grant", GRANT, "--grant", "Stdin", "--grant", "Stdout",
+             "--dir", directory, "-o", exe.name],
+            cwd=root, check=True,
+        )
+        subprocess.run([exe, "init"], cwd=root, check=True)
+        recovery(exe, directory, preload, env_name)
+        assert fresh_random(compiler) == fresh_random(compiler)
+        print("Direct directory recovery, locking and sync passed")
 
 
 if __name__ == "__main__":
