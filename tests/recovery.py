@@ -8,7 +8,6 @@ from pathlib import Path
 import selectors
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
@@ -16,27 +15,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tests"
 GRANT = "Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite"
-MAGIC = bytes.fromhex("d9d505f920a163d7")
-
-
-def hot_journal(db, super_name=None):
-    page_size, = struct.unpack_from("!H", db, 16)
-    assert page_size >= 512
-    header = MAGIC + struct.pack("!5I", 1, 0, len(db) // page_size, 512, page_size)
-    page = db[:page_size]
-    checksum = sum(page[page_size - 200:0:-200])
-    content = header.ljust(512, b"\0") + struct.pack("!I", 1) + page + struct.pack("!I", checksum)
-    if super_name:
-        content += (
-            struct.pack("!I", 0x40000000 // page_size + 1) + super_name
-            + struct.pack("!II", len(super_name), sum(super_name)) + MAGIC
-        )
-    return content
 
 
 @contextmanager
 def locked(exe, mode):
-    with subprocess.Popen([exe, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+    with subprocess.Popen([exe, mode], cwd=exe.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
@@ -61,7 +44,7 @@ def recovery(exe, directory, preload, env_name):
     alias = directory / "b.db"
 
     def run(mode, env=None):
-        subprocess.run([exe, mode], check=True, env=env, timeout=15)
+        subprocess.run([exe, mode], cwd=exe.parent, check=True, env=env, timeout=15)
 
     baseline = db.read_bytes()
     with locked(exe, "holder"):
@@ -70,10 +53,14 @@ def recovery(exe, directory, preload, env_name):
     assert db.read_bytes() == baseline
     assert list(directory.iterdir()) == [db]
 
-    journal.write_bytes(hot_journal(baseline))
+    fixtures = exe.parent / "journals"
+    fixtures.mkdir()
+    (fixtures / "baseline").write_bytes(baseline)
+    subprocess.run([exe.parent / "generate-journal"], cwd=fixtures, check=True)
+    journal.write_bytes((fixtures / "control").read_bytes())
     run("read")
     assert not journal.exists(), "control journal must be recovered"
-    refused = hot_journal(baseline, b"/tmp/evil")
+    refused = (fixtures / "refused").read_bytes()
     journal.write_bytes(refused)
     run("hot-journal")
     assert journal.read_bytes() == refused
@@ -107,7 +94,8 @@ def recovery(exe, directory, preload, env_name):
 def fresh_random(compiler):
     output = subprocess.check_output(
         [compiler, "test", ".", "--frozen", "--rerun", "--test-timeout", "300", "-j", "2",
-         "--grant", GRANT, "--filter", "fl10_random", "--json"], cwd=ROOT, text=True,
+         "--all", "--grant", GRANT, "--grant", "Tasks", "--grant", "Stdout", "--grant", "Fs",
+         "--filter", "fl10_random", "--json"], cwd=ROOT, text=True,
     )
     test, = json.loads(output)["result"]["tests"]
     assert test["source"] == "executed" and test["stdout"], test
@@ -121,32 +109,25 @@ def main():
     darwin = sys.platform == "darwin"
     env_name = "DYLD_INSERT_LIBRARIES" if darwin else "LD_PRELOAD"
     fault = SCRIPT / ("sync_fault_darwin.c" if darwin else "sync_fault_linux.c")
-    with tempfile.TemporaryDirectory(prefix="sqlite-recovery-") as work:
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix="sqlite-recovery-") as work:
         root = Path(work)
         preload = root / "sync-fault.so"
         subprocess.run(
             [cc, "-shared", "-fPIC", fault, "-o", preload], check=True
         )
-        manifest = (ROOT / "hirsel.hdata").read_text().replace(
-            '("native.hirsel", "native")',
-            '("native.hirsel", "native"), ("boundary.hirsel", "boundary")',
-        )
-        (root / "hirsel.hdata").write_text(manifest)
-        shutil.copyfile(SCRIPT / "boundary.hirsel", root / "boundary.hirsel")
-        shutil.copyfile(ROOT / "hirsel.lock", root / "hirsel.lock")
-        for pattern in ("*.hirsel", "*.a"):
-            for source in ROOT.glob(pattern):
-                shutil.copyfile(source, root / source.name)
-
         directory = root / "direct"
         directory.mkdir()
         exe = root / "sqlite-direct"
         subprocess.run(
-            [compiler, "build", ".", "--entry", "hirsel.ai/sqlite@1/boundary/main",
-             "--frozen", "--set", "build.root_limit=67108864",
+            [compiler, "build", "tests/journal", "--frozen", "--dir", ".",
+             "-o", (root / "generate-journal").relative_to(ROOT)],
+            cwd=ROOT, check=True,
+        )
+        subprocess.run(
+            [compiler, "build", "tests", "--frozen",
              "--grant", GRANT, "--grant", "Stdin", "--grant", "Stdout",
-             "--dir", directory, "-o", exe.name],
-            cwd=root, check=True,
+             "--dir", "direct", "-o", exe.relative_to(ROOT)],
+            cwd=ROOT, check=True,
         )
         subprocess.run([exe, "init"], cwd=root, check=True)
         recovery(exe, directory, preload, env_name)

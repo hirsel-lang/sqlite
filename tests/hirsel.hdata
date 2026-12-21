@@ -1,0 +1,13 @@
+pkg_v1.Package(
+    name: "local/sqlite_boundary",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("boundary.hirsel", "main")],
+    dependencies: [
+        ("sqlite", Path(package: "hirsel.ai/sqlite", major: 1, path: "..", authority: [Dir, Foreign])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    program: Some(Program()),
+    build: Some(Build(root_limit: Some(67108864))),
+)

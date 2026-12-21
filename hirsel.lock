@@ -8,5 +8,23 @@ pkg_v1.Lock(
             ),
             edges: [],
         )),
+        ("local/sqlite_boundary@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tests",
+            ),
+            edges: ["hirsel.ai/sqlite@1", "std@1"],
+        )),
+        ("local/sqlite_journal@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tests/journal",
+            ),
+            edges: ["std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
     ],
 )

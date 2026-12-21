@@ -1,0 +1,47 @@
+fn journal(db: Bytes, super_name: Bytes) -> Bytes {
+    assert(list.len(db) >= 512)
+    let size: u16 = list.word_be(db, 16)
+    let page: u64 = int.widen(size)
+    assert(page >= 512 && list.len(db) % page == 0)
+    let magic: Bytes = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
+    let mut result: Bytes = list.new()
+    list.append(mut result, magic)
+    let pages: u32 = int.narrow(list.len(db) / page)
+    for n in [1u32, 0, pages, 512, int.widen(size)] {
+        list.put_word_be(mut result, n)
+    }
+    while list.len(result) < 512 {
+        list.push(mut result, 0)
+    }
+    list.put_word_be(mut result, 1u32)
+    list.append(mut result, list.slice(db, 0, page))
+    let mut checksum = 0u32
+    let mut i = page
+    while i > 200 {
+        i -= 200
+        checksum += int.widen(db[i])
+    }
+    list.put_word_be(mut result, checksum)
+    if list.len(super_name) != 0 {
+        let marker: u32 = 0x40000000 / int.widen(size) + 1
+        list.put_word_be(mut result, marker)
+        list.append(mut result, super_name)
+        let n: u32 = int.narrow(list.len(super_name))
+        list.put_word_be(mut result, n)
+        let mut sum = 0u32
+        for b in super_name {
+            sum += int.widen(b)
+        }
+        list.put_word_be(mut result, sum)
+        list.append(mut result, magic)
+    }
+    take result
+}
+
+pub fn main(d: Dir) -> Result[(), Exit] waits {
+    let mut db: Bytes = list.new()
+    result.unwrap(std.file.read_bounded(d, mut db, "baseline", 1048576))
+    result.unwrap(std.file.write(d, "control", journal(db, b"")))
+    result.unwrap(std.file.write(d, "refused", journal(db, b"/tmp/evil")))
+    Ok(())
+}
