@@ -45,5 +45,5 @@ jobs:
         mkdir "$test_root"
         sudo mount -t tmpfs -o size=64K,mode=1777 tmpfs "$test_root"
         trap 'sudo umount "$test_root"' EXIT
-        LLVM_SYS_231_PREFIX=/usr SQLITE_HEADER="$RUNNER_TEMP/sqlite3.h" sh build.sh --test "$test_root"
+        LLVM_PREFIX=/usr SQLITE_HEADER="$RUNNER_TEMP/sqlite3.h" sh build.sh --test "$test_root"
         hirsel pack . --frozen -o sqlite.hpkg

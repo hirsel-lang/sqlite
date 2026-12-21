@@ -17,10 +17,9 @@ The checked-in archives target Linux x86_64, Linux aarch64 and macOS arm64.
 toolchain, pinned Linux sysroots and the Zig Darwin headers. The manifest
 pins each archive by SHA-256.
 
-To rebuild only the Linux x86_64 archive, set `HIRSEL_X86_64_SYSROOT` to the
-`glibc-x86_64-sysroot` build output from a
-prepared Hirsel checkout, set `LLVM_SYS_231_PREFIX` to the pinned LLVM tree,
-and run `sh build.sh --x86-64`. This uses Debian's glibc 2.28 headers.
+To rebuild only the Linux x86_64 archive, set `HIRSEL_X86_64_SYSROOT` to a
+sysroot with Debian's glibc 2.28 headers, set `LLVM_PREFIX` to the pinned LLVM
+tree, and run `sh build.sh --x86-64`.
 
 ```sh
 hirsel test . --all --frozen -j 2 \
@@ -30,5 +29,5 @@ python3 tests/recovery.py
 
 On Linux x86_64, run the C adapter laws with `sh build.sh --test PATH`,
 where `PATH` is a writable 64 KiB tmpfs mount. The laws use it to test WAL
-index allocation under disk pressure. Set `LLVM_SYS_231_PREFIX` to an LLVM
+index allocation under disk pressure. Set `LLVM_PREFIX` to an LLVM
 installation with clang and llvm-objcopy.

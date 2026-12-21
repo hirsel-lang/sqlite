@@ -11,7 +11,7 @@ elif [ "${1:-}" = --x86-64 ]; then
 fi
 cd "$(dirname "$0")"
 compiler=${HIRSEL:-hirsel}
-llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
 stage=$(mktemp -d)
 test_dir=
 trap 'rm -rf "$stage" ${test_dir:+"$test_dir"}' EXIT
@@ -47,7 +47,7 @@ fi
 cp hirsel_sqlite.c hirsel_sqlite_os.c hirsel_sqlite_os.h "$stage"
 # The ELF rows: three objects, one relocatable link, every non-hsq_ symbol
 # made local. The x86-64 row reads the pinned glibc 2.28 headers.
-x86_sysroot=${HIRSEL_X86_64_SYSROOT:?set HIRSEL_X86_64_SYSROOT to the Buck glibc-x86_64-sysroot output}
+x86_sysroot=${HIRSEL_X86_64_SYSROOT:?set HIRSEL_X86_64_SYSROOT to a glibc 2.28 x86-64 sysroot}
 (
     cd "$stage"
     for file in sqlite3 hirsel_sqlite hirsel_sqlite_os; do
