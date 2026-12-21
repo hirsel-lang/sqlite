@@ -344,10 +344,7 @@ fn fl10_random(f: Foreign[sqlite.Sqlite], out: Stdout) -> Result[(), sqlite.Sqli
     let mut s = sqlite.prepare(mut db, "select random()")?
     expect_row(sqlite.step(mut s)?)
     let bits: u64 = int.truncate(sqlite.column_i64(mut s, 0))
-    let mut text = string.with_capacity(21)
-    string.push_u64(mut text, bits)
-    string.push_char(mut text, '\n')
-    result.unwrap(stdout.write(out, text))
+    result.unwrap(stdout.write_line(out, "\(bits)"))
     sqlite.finalize(take s)?
     sqlite.close(take db)
 }
