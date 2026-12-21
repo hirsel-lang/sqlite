@@ -21,15 +21,15 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
       tests: |-
-        . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite
+        . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs
       required: |-
         hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
-      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite":18}'
+      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":18}'
       corpus: |-
-        . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
+        . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
       corpus-required: |-
         hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
-      corpus-floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics":1}'
+      corpus-floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics":1}'
       checks: |
         # Directory recovery, locking and sync.
         python3 tests/recovery.py
