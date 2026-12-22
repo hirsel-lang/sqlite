@@ -1,0 +1,35 @@
+// speedtest1 verify|time SIZE [JOURNAL-MODE]
+// `verify` prints the result hash; `time` leaves its cost out. Without a
+// journal mode the database is in memory, otherwise it is ./speedtest1.db.
+pub fn main(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    c: Clock,
+    args_: Args,
+    output: Stdout,
+) -> Result[(), Exit] waits {
+    let verify = option.unwrap(args.get(args_, 0)) == "verify"
+    let size: u32 = int
+        .narrow(result.unwrap(std.int.parse_uint(option.unwrap(args.get(args_, 1)), 10)))
+    let mut db = result.unwrap(
+        match args.get(args_, 2) {
+            None => sqlite.open_memory(f),
+            Some(_) => sqlite.open(f, d, "speedtest1.db"),
+        },
+    )
+    if let Some(mode) = args.get(args_, 2) {
+        result.unwrap(sqlite.exec(mut db, "PRAGMA journal_mode=\(mode)"))
+    }
+    let report = result.unwrap(speedtest1.main_set(mut db, c, size, verify))
+    result.unwrap(sqlite.close(take db))
+    let mut total = 0u64
+    for (id, ns) in report.times {
+        total += ns
+        result.unwrap(stdout.write(output, "\(id) \(ns / 1000) us\n"))
+    }
+    result.unwrap(stdout.write(output, "total \(total / 1000) us\n"))
+    if verify {
+        result.unwrap(stdout.write(output, "Verification Hash: \(report.hash)\n"))
+    }
+    Ok(())
+}

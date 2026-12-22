@@ -1,0 +1,721 @@
+// The "main" test set of SQLite's speedtest1.c on this package's public API:
+// the same SQL, parameters and result hash. NOTICES.md names the source.
+// Case 200, VACUUM, is left out: the package refuses it.
+
+type Bench {
+    x: u32,
+    y: u32,
+    start: u64,
+    text: Bytes,
+    result: Bytes,
+    verify: bool,
+    hashed: u64,
+    i: u8,
+    j: u8,
+    state: Inline[u8, 256],
+    times: List[(u32, u64)]
+}
+
+pub type Report {
+    /// Case number and nanoseconds, in run order.
+    times: List[(u32, u64)],
+    /// The text after upstream's "Verification Hash: ".
+    hash: String
+}
+
+fn random(mut b: Bench) -> u32 {
+    b.x = (b.x >> 1) ^ (int.wrapping_sub(0u32, b.x & 1) & 0xd0000001)
+    b.y = int.wrapping_add(int.wrapping_mul(b.y, 1103515245), 12345)
+    b.x ^ b.y
+}
+
+fn swizzle(value: u32, bound: u32) -> u32 {
+    let mut out = 0u32
+    let mut rest = value
+    let mut limit = bound
+    while limit != 0 {
+        out = (out << 1) | (rest & 1)
+        rest = rest >> 1
+        limit = limit >> 1
+    }
+    out
+}
+
+fn all_ones(limit: u32) -> u32 {
+    let mut m = 1u32
+    while m < limit {
+        m = (m << 1) + 1
+    }
+    m
+}
+
+fn square_root(x: u32) -> u32 {
+    let mut y = x / 2
+    for _ in 0u32 .. 10 {
+        if y == 0 {
+            break
+        }
+        let next = (y + x / y) / 2
+        if next == y {
+            break
+        }
+        y = next
+    }
+    y
+}
+
+const ONES: Inline[
+    String,
+    20,
+] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+]
+
+const TENS: Inline[
+    String,
+    10,
+] = ["", "ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+fn word(mut out: String, text: String) {
+    if string.byte_len(out) != 0 && !string.ends_with(out, "%") {
+        string.push(mut out, " ")
+    }
+    string.push(mut out, text)
+}
+
+fn number_name(mut out: String, number: u32) {
+    let mut n = number
+    for (
+        unit,
+        name,
+    ) in [(1000000000u32, "billion"), (1000000u32, "million"), (1000u32, "thousand")] {
+        if n >= unit {
+            number_name(mut out, n / unit)
+            word(mut out, name)
+            n = n % unit
+        }
+    }
+    if n >= 100 {
+        word(mut out, ONES[int.widen(n / 100)])
+        word(mut out, "hundred")
+        n = n % 100
+    }
+    if n >= 20 {
+        word(mut out, TENS[int.widen(n / 10)])
+        n = n % 10
+    }
+    if n > 0 || number == 0 {
+        word(mut out, ONES[int.widen(n)])
+    }
+}
+
+// Upstream writes the closing % over the name's last letter.
+fn like_name(mut out: String, n: u32) {
+    let mut name = string.new()
+    number_name(mut name, n)
+    string.push(mut out, "%")
+    string.push(mut out, string.slice(name, 0, string.byte_len(name) - 1))
+    string.push(mut out, "%")
+}
+
+fn hash(mut b: Bench, data: Bytes) {
+    let mut i = b.i
+    let mut j = b.j
+    for byte in data {
+        let t = b.state[int.widen(i)]
+        j = int.wrapping_add(j, int.wrapping_add(t, byte))
+        b.state[int.widen(i)] = b.state[int.widen(j)]
+        b.state[int.widen(j)] = t
+        i = int.wrapping_add(i, 1)
+    }
+    b.i = i
+    b.j = j
+}
+
+fn hash_value(mut b: Bench, kind: sqlite.Kind) {
+    let prefix: Bytes = match kind {
+        Integer => b"\nI",
+        Float => b"\nF",
+        Text => b"\nT",
+        Blob => b"\nB",
+        Null => b"\nN",
+    }
+    let from = if b.hashed == 0 {
+        1u64
+    } else {
+        0u64
+    }
+    hash(mut b, list.slice(prefix, from, 2))
+    b.hashed += 2
+    match kind {
+        Float => {},
+        Integer | Text | Blob | Null => {
+            let text = replace(mut b.text, list.new())
+            hash(mut b, text)
+            b.hashed += list.len(text)
+            b.text = take text
+        },
+    }
+}
+
+fn finish(mut b: Bench) -> String {
+    hash(mut b, b"\n")
+    let mut i = b.i
+    let mut j = b.j
+    let mut out = "\(b.hashed) "
+    for _ in 0u32 .. 24 {
+        i = int.wrapping_add(i, 1)
+        let t = b.state[int.widen(i)]
+        j = int.wrapping_add(j, t)
+        b.state[int.widen(i)] = b.state[int.widen(j)]
+        b.state[int.widen(j)] = t
+        let at = int.wrapping_add(t, b.state[int.widen(i)])
+        string.push_uint(mut out, int.widen(b.state[int.widen(at)]), 16, 2, '0')
+    }
+    out
+}
+
+fn run(mut b: Bench, mut s: sqlite.Stmt, columns: u32) -> Result[(), sqlite.SqliteError] waits {
+    list.clear(mut b.result)
+    loop {
+        match sqlite.step(mut s)? {
+            Row => {},
+            Done => break,
+        }
+        for column in 0u32 .. columns {
+            let kind = sqlite.column_kind(mut s, column)
+            list.clear(mut b.text)
+            match kind {
+                Null => list.append(mut b.text, b"nil"),
+                Integer | Float | Text | Blob => sqlite.column_bytes(mut s, column, mut b.text)?,
+            }
+            if b.verify {
+                hash_value(mut b, kind)
+            }
+            if list.len(b.result) + list.len(b.text) < 2998 {
+                if list.len(b.result) > 0 {
+                    list.push(mut b.result, b' ')
+                }
+                list.append(mut b.result, b.text)
+            }
+        }
+    }
+    sqlite.reset(mut s)
+}
+
+fn begin(mut b: Bench, c: Clock) {
+    b.x = 0xad131d0b
+    b.y = 0x44f9eac8
+    b.start = host.mono_ns(c)
+}
+
+fn end(mut b: Bench, c: Clock, id: u32) {
+    list.push(mut b.times, (id, host.mono_ns(c) - b.start))
+}
+
+pub fn main_set(
+    mut db: sqlite.Db,
+    c: Clock,
+    size: u32,
+    verify: bool,
+) -> Result[Report, sqlite.SqliteError] waits {
+    let mut b = Bench(
+        x: 0,
+        y: 0,
+        start: 0,
+        text: list.with_capacity(4096),
+        result: list.with_capacity(3000),
+        verify,
+        hashed: 0,
+        i: 0,
+        j: 0,
+        state: [0; 256],
+        times: list.new(),
+    )
+    for k in 0u64 .. 256 {
+        b.state[k] = int.narrow(k)
+    }
+    let mut name = string.new()
+    let sz = size * 500
+    let maxb = all_ones(sz)
+    let n: u32 = sz
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN")?
+    sqlite.exec(mut db, "CREATE TABLE z1(a INTEGER, b INTEGER, c TEXT)")?
+    {
+        let mut s = sqlite.prepare(mut db, "INSERT INTO z1 VALUES(?1,?2,?3); --  \(n) times")?
+        let columns = 0u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            string.clear(mut name)
+            number_name(mut name, x1)
+            sqlite.bind_i64(mut s, 1, int.widen(x1))?
+            sqlite.bind_i64(mut s, 2, int.widen(i))?
+            sqlite.bind_text(mut s, 3, name)?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.exec(mut db, "COMMIT")?
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 100)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN")?
+    sqlite.exec(mut db, "CREATE TABLE z2(a INTEGER UNIQUE, b INTEGER, c TEXT)")?
+    {
+        let mut s = sqlite.prepare(mut db, "INSERT INTO z2 VALUES(?1,?2,?3); --  \(n) times")?
+        let columns = 0u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            string.clear(mut name)
+            number_name(mut name, x1)
+            sqlite.bind_i64(mut s, 1, int.widen(i))?
+            sqlite.bind_i64(mut s, 2, int.widen(x1))?
+            sqlite.bind_text(mut s, 3, name)?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.exec(mut db, "COMMIT")?
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 110)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN")?
+    sqlite.exec(mut db, "CREATE TABLE t3(a INTEGER UNIQUE, b INTEGER, c TEXT)")?
+    {
+        let mut s = sqlite.prepare(mut db, "INSERT INTO t3 VALUES(?1,?2,?3); --  \(n) times")?
+        let columns = 0u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            string.clear(mut name)
+            number_name(mut name, x1)
+            sqlite.bind_i64(mut s, 1, int.widen(x1))?
+            sqlite.bind_i64(mut s, 2, int.widen(i))?
+            sqlite.bind_text(mut s, 3, name)?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.exec(mut db, "COMMIT")?
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 120)
+    {
+        let n: u32 = 25
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT count(*), avg(b), sum(length(c)), group_concat(c) FROM z1\n WHERE b BETWEEN ?1 AND ?2; -- \(n) times",
+            )?
+            let columns = 4u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % maxb
+                let x2 = random(mut b) % 10 + sz / 5000 + x1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                sqlite.bind_i64(mut s, 2, int.widen(x2))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 130)
+    }
+    {
+        let n: u32 = 10
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT count(*), avg(b), sum(length(c)), group_concat(c) FROM z1\n WHERE c LIKE ?1; -- \(n) times",
+            )?
+            let columns = 4u32
+            for i in 1u32 .. n + 1 {
+                string.clear(mut name)
+                like_name(mut name, i)
+                sqlite.bind_text(mut s, 1, name)?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 140)
+    }
+    {
+        let n: u32 = 10
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT a, b, c FROM z1 WHERE c LIKE ?1\n ORDER BY a; -- \(n) times",
+            )?
+            let columns = 3u32
+            for i in 1u32 .. n + 1 {
+                string.clear(mut name)
+                like_name(mut name, i)
+                sqlite.bind_text(mut s, 1, name)?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 142)
+    }
+    {
+        let n: u32 = 10
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT a, b, c FROM z1 WHERE c LIKE ?1\n ORDER BY a LIMIT 10; -- \(n) times",
+            )?
+            let columns = 3u32
+            for i in 1u32 .. n + 1 {
+                string.clear(mut name)
+                like_name(mut name, i)
+                sqlite.bind_text(mut s, 1, name)?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 145)
+    }
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN;")?
+    sqlite.exec(mut db, "CREATE UNIQUE INDEX t1b ON z1(b);")?
+    sqlite.exec(mut db, "CREATE INDEX t1c ON z1(c);")?
+    sqlite.exec(mut db, "CREATE UNIQUE INDEX t2b ON z2(b);")?
+    sqlite.exec(mut db, "CREATE INDEX t2c ON z2(c DESC);")?
+    sqlite.exec(mut db, "CREATE INDEX t3bc ON t3(b,c);")?
+    sqlite.exec(mut db, "COMMIT;")?
+    end(mut b, c, 150)
+    {
+        let n: u32 = sz / 5
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT count(*), avg(b), sum(length(c)), group_concat(a) FROM z1\n WHERE b BETWEEN ?1 AND ?2; -- \(n) times",
+            )?
+            let columns = 4u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % maxb
+                let x2 = random(mut b) % 10 + sz / 5000 + x1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                sqlite.bind_i64(mut s, 2, int.widen(x2))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 160)
+    }
+    {
+        let n: u32 = sz / 5
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT count(*), avg(b), sum(length(c)), group_concat(a) FROM z2\n WHERE a BETWEEN ?1 AND ?2; -- \(n) times",
+            )?
+            let columns = 4u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % maxb
+                let x2 = random(mut b) % 10 + sz / 5000 + x1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                sqlite.bind_i64(mut s, 2, int.widen(x2))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 161)
+    }
+    {
+        let n: u32 = sz / 5
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "SELECT count(*), avg(b), sum(length(c)), group_concat(a) FROM z1\n WHERE c BETWEEN ?1 AND (?1||'~'); -- \(n) times",
+            )?
+            let columns = 4u32
+            for i in 1u32 .. n + 1 {
+                let x1 = swizzle(i, maxb)
+                string.clear(mut name)
+                number_name(mut name, x1)
+                sqlite.bind_text(mut s, 1, name)?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 170)
+    }
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN")?
+    sqlite.exec(mut db, "CREATE TABLE t4(\n  a INTEGER UNIQUE,\n  b INTEGER,\n  c TEXT\n)")?
+    sqlite.exec(mut db, "CREATE INDEX t4b ON t4(b)")?
+    sqlite.exec(mut db, "CREATE INDEX t4c ON t4(c)")?
+    sqlite.exec(mut db, "INSERT INTO t4 SELECT * FROM z1")?
+    sqlite.exec(mut db, "COMMIT")?
+    end(mut b, c, 180)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "DELETE FROM z2;")?
+    sqlite.exec(mut db, "INSERT INTO z2 SELECT * FROM z1;")?
+    end(mut b, c, 190)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "ALTER TABLE z2 ADD COLUMN d INT DEFAULT 123")?
+    sqlite.exec(mut db, "SELECT sum(d) FROM z2")?
+    end(mut b, c, 210)
+    {
+        let n: u32 = sz / 5
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "UPDATE z2 SET d=b*2 WHERE b BETWEEN ?1 AND ?2; -- \(n) times",
+            )?
+            let columns = 0u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % maxb
+                let x2 = random(mut b) % 10 + sz / 5000 + x1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                sqlite.bind_i64(mut s, 2, int.widen(x2))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 230)
+    }
+    {
+        let n: u32 = sz
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(mut db, "UPDATE z2 SET d=b*3 WHERE a=?1; -- \(n) times")?
+            let columns = 0u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % sz + 1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 240)
+    }
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "UPDATE z2 SET d=b*4")?
+    end(mut b, c, 250)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "SELECT sum(d) FROM z2")?
+    end(mut b, c, 260)
+    {
+        let n: u32 = sz / 5
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db, "DELETE FROM z2 WHERE b BETWEEN ?1 AND ?2; -- \(n) times",
+            )?
+            let columns = 0u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % maxb + 1
+                let x2 = random(mut b) % 10 + sz / 5000 + x1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                sqlite.bind_i64(mut s, 2, int.widen(x2))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 270)
+    }
+    {
+        let n: u32 = sz
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(mut db, "DELETE FROM t3 WHERE a=?1; -- \(n) times")?
+            let columns = 0u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % sz + 1
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 280)
+    }
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "REPLACE INTO z2(a,b,c) SELECT a,b,c FROM z1")?
+    sqlite.exec(mut db, "REPLACE INTO t3(a,b,c) SELECT a,b,c FROM z1")?
+    end(mut b, c, 290)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "DELETE FROM z2;")?
+    sqlite.exec(mut db, "INSERT INTO z2(a,b,c)\n SELECT a,b,c FROM z1  WHERE (b&1)==(a&1);")?
+    sqlite.exec(mut db, "INSERT INTO z2(a,b,c)\n SELECT a,b,c FROM z1  WHERE (b&1)<>(a&1);")?
+    end(mut b, c, 300)
+    {
+        let n: u32 = sz / 5
+
+        begin(mut b, c)
+        sqlite.exec(mut db, "BEGIN")?
+        {
+            let mut s = sqlite.prepare(
+                mut db,
+                "SELECT z1.c FROM z1, z2, t3, t4\n WHERE t4.a BETWEEN ?1 AND ?2\n   AND t3.a=t4.b\n   AND z2.a=t3.b\n   AND z1.c=z2.c;",
+            )?
+            let columns = 1u32
+            for i in 1u32 .. n + 1 {
+                let x1 = random(mut b) % sz + 1
+                let x2 = random(mut b) % 10 + x1 + 4
+                sqlite.bind_i64(mut s, 1, int.widen(x1))?
+                sqlite.bind_i64(mut s, 2, int.widen(x2))?
+                run(mut b, mut s, columns)?
+            }
+            sqlite.exec(mut db, "COMMIT")?
+            sqlite.finalize(take s)?
+        }
+        end(mut b, c, 310)
+    }
+
+    begin(mut b, c)
+    {
+        let mut s = sqlite.prepare(
+            mut db,
+            "SELECT sum(a), max(c),\n       avg((SELECT a FROM z2 WHERE 5+z2.b=z1.b) AND rowid<?1), max(c)\n FROM z1 WHERE rowid<?1;",
+        )?
+        let columns = 4u32
+        sqlite.bind_i64(mut s, 1, int.widen(square_root(size) * 50))?
+        run(mut b, mut s, columns)?
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 320)
+
+    let n = size * 700
+    let maxb = all_ones(n / 3)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN")?
+    sqlite.exec(mut db, "CREATE TABLE t5(a INTEGER PRIMARY KEY, b );")?
+    {
+        let mut s = sqlite.prepare(mut db, "REPLACE INTO t5 VALUES(?1,?2); --  \(n) times")?
+        let columns = 0u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            string.clear(mut name)
+            number_name(mut name, i)
+            sqlite.bind_i64(mut s, 1, int.widen(x1))?
+            sqlite.bind_text(mut s, 2, name)?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.exec(mut db, "COMMIT")?
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 400)
+
+    begin(mut b, c)
+    {
+        let mut s = sqlite.prepare(mut db, "SELECT b FROM t5 WHERE a=?1; --  \(n) times")?
+        let columns = 1u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            sqlite.bind_i64(mut s, 1, int.widen(x1))?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 410)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "BEGIN")?
+    sqlite.exec(mut db, "CREATE TABLE t6(a TEXT PRIMARY KEY, b )WITHOUT ROWID;")?
+    {
+        let mut s = sqlite.prepare(mut db, "REPLACE INTO t6 VALUES(?1,?2); --  \(n) times")?
+        let columns = 0u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            string.clear(mut name)
+            number_name(mut name, x1)
+            sqlite.bind_i64(mut s, 2, int.widen(i))?
+            sqlite.bind_text(mut s, 1, name)?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.exec(mut db, "COMMIT")?
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 500)
+
+    begin(mut b, c)
+    {
+        let mut s = sqlite.prepare(mut db, "SELECT b FROM t6 WHERE a=?1; --  \(n) times")?
+        let columns = 1u32
+        for i in 1u32 .. n + 1 {
+            let x1 = swizzle(i, maxb)
+            string.clear(mut name)
+            number_name(mut name, x1)
+            sqlite.bind_text(mut s, 1, name)?
+            run(mut b, mut s, columns)?
+        }
+        sqlite.finalize(take s)?
+    }
+    end(mut b, c, 510)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "SELECT DISTINCT b FROM t5;")?
+    sqlite.exec(mut db, "SELECT DISTINCT b FROM t6;")?
+    end(mut b, c, 520)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "PRAGMA integrity_check")?
+    end(mut b, c, 980)
+
+    begin(mut b, c)
+    sqlite.exec(mut db, "ANALYZE")?
+    end(mut b, c, 990)
+
+    let hash = finish(mut b)
+    Ok(Report(times: replace(mut b.times, list.new()), hash: take hash))
+}

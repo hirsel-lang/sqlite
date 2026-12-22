@@ -1,4 +1,4 @@
-pkg_v1.Workspace(members: ["tests", "tests/journal"], root_package: Some(Package(
+pkg_v1.Workspace(members: ["tests", "tests/journal", "tests/speedtest1"], root_package: Some(Package(
     name: "hirsel.ai/sqlite",
     version: "1.0.2",
     min_hirsel: "0.5.0",

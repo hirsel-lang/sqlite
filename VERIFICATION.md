@@ -11,6 +11,17 @@
 | **FL21** SQLite contention from two tasks (`Db` and `Stmt` are `send`) | a bind or column call that blocks a scheduler thread on the connection's mutex, or an error message replaced between the failing call and its read | Two tasks each hold a statement of one connection, one stepping `with recursive c(x) as (select 1 union all select x+1 from c where x < 10⁶) select count(*) from c` and the other binding and stepping `select ?1` 1000 times; both return their expected values (10⁶, and each bound value), and a third task with no SQLite call finishes while they run on a 1-thread scheduler. With `create table u(x unique)` holding 1, a step of `insert into u values (1)` in one task while the other task's statements succeed on the same connection returns `SqliteError(code: 2067, message: "UNIQUE constraint failed: u.x")` (`SQLITE_CONSTRAINT_UNIQUE`, 19 + 8 · 256). |
 | **FL22** SQLite in a granted directory under contention (slice 2) | a lock released by a sibling's close, a second writer admitted, a stale `-shm` read, a read-only `Dir` that writes, or a sync error dropped | With `a.db` in a scratch `Dir`: two connections in one process both begin `immediate`; the second gets `SQLITE_BUSY` (5) at once. Closing a third connection to `a.db` while the first holds its write lock leaves the lock held: the second still gets 5. A second process does the same. Opening `a.db` through a read-only grant and running `insert` gives `SQLITE_READONLY` (8), and the directory's bytes are unchanged; with `a.db` in WAL mode, `open` through the read-only grant succeeds and its first `select` fails with `SQLITE_CANTOPEN` (14). A `-shm` file of 32 KiB of `0xFF` left by a killed process is truncated by the next first opener, which reads the database correctly. A hard link `b.db` to `a.db` makes `open(f, d, "a.db")` fail with code 14. |
 
+## speedtest1
+
+[tests/speedtest1](tests/speedtest1/main.hirsel) runs the `main` test set of SQLite's own
+benchmark through the public API. Its law compares the hash of every result with the C
+program's. [native.c](tests/speedtest1/native.c) builds that C program on the package's
+archive and its open path, so the difference in time is the binding's cost. Case 200,
+`VACUUM`, runs on neither side because the package refuses it. The other test sets are not
+ported: `cte`, `fp`, `parsenumber`, `json`, `star`, `orm` and `app` time SQLite's own
+functions over the same calls, `rtree` needs an extension this build lacks, and `trigger`,
+`orindex` and `debug1` add no other calls.
+
 ## Package-context examples
 
 ```hirsel signatures sqlite/native

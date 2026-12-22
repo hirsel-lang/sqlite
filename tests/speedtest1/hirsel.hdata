@@ -1,0 +1,19 @@
+pkg_v1.Package(
+    name: "local/sqlite_speedtest1",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("speedtest1.hirsel", "speedtest1"), ("main.hirsel", "main")],
+    dependencies: [
+        ("sqlite", Path(package: "hirsel.ai/sqlite", major: 1, path: "../..", authority: [Dir, Foreign])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    program: Some(Program()),
+    build: Some(Build(root_limit: Some(1073741824))),
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(268435456),
+        grants: [Foreign("hirsel.ai/sqlite@1/sqlite/Sqlite"), Clock],
+        runs: [],
+    )),
+)

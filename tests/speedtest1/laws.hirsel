@@ -1,0 +1,8 @@
+/// oracle: upstream speedtest1.c, built by native.c and run with
+/// `--testset main --size 5 --verify`.
+@test
+fn main_set_matches_upstream(f: Foreign[sqlite.Sqlite], c: Clock) waits {
+    let mut db = result.unwrap(sqlite.open_memory(f))
+    let report = result.unwrap(speedtest1.main_set(mut db, c, 5, true))
+    assert(report.hash == "826556 2ef302098d252181c4cb98b84a8a332a8e98506910393697")
+}
