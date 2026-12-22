@@ -89,11 +89,17 @@ The foreign module `native`, prefix `hsq_`, has exactly these functions. Every o
 except `errstr`, and every `e` is an error buffer:
 
 - **Contract.** Every public function that passes a handle is `waits`, `bind_` and `column_`
-  included: under the serialized mutex a bind can wait for a long query on another statement
+  included: under the serialized mutex a call can wait for a long query on another statement
   of its connection, and a wait on a helper parks only the task. `Db` and `Stmt` are `send`,
   so two tasks may each hold a statement of one connection; their calls are serialized by
   SQLite, and neither blocks a scheduler thread. A statement call passes the statement's
   handle only, and the adapter reaches the connection through the statement record.
+- **Calls into C.** Each call costs a hand-off to a helper thread, so `step` carries what
+  surrounds it: the reset and binds the statement is owed go in with it, and the row comes
+  back with it. A bind, a `reset` after `Done` and a column read served from the row make no
+  call, and so are not cancellation points; `step` always is one. A step never reads past
+  the row it returns, so a statement holds its locks no longer than SQLite does, and no
+  later row is computed before it is asked for.
 - **SQL text.** `exec` and `prepare` pass `sql` as an immutable loan of exactly its bytes, and
   the adapter never calls a SQLite routine that reads to a terminator (`sqlite3_exec`
   included). Before C runs, the wrapper refuses a `sql` that holds a zero byte with
@@ -119,24 +125,44 @@ except `errstr`, and every `e` is an error buffer:
   `sqlite3_bind_text64` with the `uint64_t` length and `SQLITE_TRANSIENT`, so SQLite copies
   them before the bind returns and keeps no loaned pointer, and a length SQLite does not take
   comes back as its own `SQLITE_TOOBIG`. No length or index is cast to `int` without a check.
+- **Queued binds.** A bind waits for the next step only when SQLite is certain to take it: the
+  statement is ready, the index is at most the parameter count from `prepare`, and the value
+  with its 16-byte head fits in 4096 bytes. When the queue would pass 4096 bytes,
+  `bind_queued` applies it first. Any other bind first applies the queue and then calls C
+  itself, so `SQLITE_RANGE`, `SQLITE_MISUSE` on a statement that is not reset and
+  `SQLITE_TOOBIG` come back from the bind that earned them. Only running out of memory while
+  copying a queued value is reported later, by the call that applies it. `step` then returns
+  that code negated without stepping, and the wrapper keeps the whole queue, so a retry
+  binds everything again.
 - **Row state.** The statement record's row state is `none` after `prepare`, `reset` and a step
   that does not return `SQLITE_ROW`, and `row` after a step that does. The wrapper's `Stmt`
-  mirrors it in a private field, with the column count from `column_count` at `prepare`. A
-  `column_` call with no current row fails before C with `fail("sqlite: no current row")`, and
-  one whose index is not below the column count fails with
-  `fail("sqlite: column index out of range")`, so SQLite's undefined column reads are never
-  reached. The adapter checks both again.
-- **Column values.** `column_kind` reads `sqlite3_column_type` before any conversion, so the
-  kind is the stored one. `column_bytes` appends the column's bytes to `out`: `column_len`
-  takes the kind first, then calls `sqlite3_column_blob` (or `_text` for text) and then
-  `sqlite3_column_bytes`. When the pointer is null for a non-empty value, or the conversion
-  ran out of memory (`sqlite3_errcode` is `SQLITE_NOMEM` under the connection's mutex),
-  `column_len` returns −1 with the error in `e`, and `column_bytes` returns that error. The
-  wrapper then grows `out` by the length with `list.fill`, and `column_copy` writes exactly
-  `len(out) − start` bytes at `start`, from the same value, and returns 0, or
-  `SQLITE_MISUSE` (21) when the column's length differs. Both run while the task
-  holds `mut s`, so no other call on the statement runs between them. An empty blob and `NULL`
-  are told apart by `column_kind`.
+  keeps its own state in a private field, with the column and parameter counts that `prepare`
+  writes to the start of `e`. After `SQLITE_DONE` SQLite has halted the statement and released
+  its locks, so `reset` only records that the next call must rewind it; after a row or an
+  error `reset` calls C. A `column_` call with no current row fails before C with
+  `fail("sqlite: no current row")`, and one whose index is not below the column count fails
+  with `fail("sqlite: column index out of range")`, so SQLite's undefined column reads are
+  never reached. The adapter checks both again.
+- **Rows.** `step` writes the row to `out`: a 24-byte little-endian cell for each column, then
+  the bytes the cells point at. A cell holds the 64 bits of an integer or a float, the offset
+  and length of the bytes, the kind, and whether the bytes are present (2), only sized (1) or
+  neither (0). Text and blobs are present when they fit in `out`. The wrapper starts with the
+  260 bytes of `prepare`'s error buffer, or the cells alone if they need more, and adds room,
+  up to 4096 bytes, when a value it had to fetch would have fit. Text that needs conversion
+  from UTF-16 is not sized. An error uses `out` as its error buffer.
+- **Column values.** The kind comes from `sqlite3_column_type` before any conversion, so it is
+  the stored one. `column_i64` of an integer, `column_f64` of a float and `column_bytes` of
+  present bytes come from the row; any other read calls C for SQLite's own conversion.
+  `column_bytes` appends the column's bytes to `out`: it adds room with `list.fill`, for the
+  length in the cell or 32 bytes when there is none, and `column_copy` takes the kind first,
+  calls `sqlite3_column_blob` (or `_text` for text) and then `sqlite3_column_bytes`, and
+  returns the length, having written the bytes at `start` if they fit. If they did not, the
+  wrapper calls again with that length. When the pointer is null for a non-empty value, or the
+  conversion ran out of memory (`sqlite3_errcode` is `SQLITE_NOMEM` under the connection's
+  mutex), `column_copy` returns −1 with the error in `e`, and `column_bytes` returns that error
+  with `out` unchanged. Once a statement has read a number as bytes, its later rows carry the
+  text of every number. All of this runs while the task holds `mut s`, so no other call on the
+  statement runs in between. An empty blob and `NULL` are told apart by `column_kind`.
 - **Errors.** `SqliteError` carries the extended result code and the message.
   The adapter truncates the message at a UTF-8 character boundary within
   `sqlite_error_text_max_bytes`. It reports `"sqlite: error text is not UTF-8"`

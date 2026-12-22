@@ -14,8 +14,9 @@ parameter. See the [package specification](SPEC.md) and
 
 The checked-in archives target Linux x86_64, Linux aarch64 and macOS arm64.
 [build.sh](build.sh) regenerates them using SQLite 3.54.1, the pinned LLVM
-toolchain, pinned Linux sysroots and the Zig Darwin headers. The manifest
-pins each archive by SHA-256.
+toolchain, Linux sysroots for both architectures with the headers of Debian's
+glibc 2.28 (`libc6-dev` 2.28-10+deb10u1 and `linux-libc-dev` 4.19.249-2) and the
+Zig Darwin headers. The manifest pins each archive by SHA-256.
 
 To rebuild only the Linux x86_64 archive, set `HIRSEL_X86_64_SYSROOT` to a
 sysroot with Debian's glibc 2.28 headers, set `LLVM_PREFIX` to the pinned LLVM

@@ -46,7 +46,7 @@ if [ -n "$test_root" ]; then
 fi
 cp hirsel_sqlite.c hirsel_sqlite_os.c hirsel_sqlite_os.h "$stage"
 # The ELF rows: three objects, one relocatable link, every non-hsq_ symbol
-# made local. The x86-64 row reads the pinned glibc 2.28 headers.
+# made local. Both read the glibc 2.28 headers README.md names.
 x86_sysroot=${HIRSEL_X86_64_SYSROOT:?set HIRSEL_X86_64_SYSROOT to a glibc 2.28 x86-64 sysroot}
 (
     cd "$stage"
@@ -67,7 +67,7 @@ if [ -n "$x86_only" ]; then
     exit
 fi
 
-sysroot=${HIRSEL_AARCH64_SYSROOT:?set HIRSEL_AARCH64_SYSROOT to the pinned Arm sysroot}
+sysroot=${HIRSEL_AARCH64_SYSROOT:?set HIRSEL_AARCH64_SYSROOT to a glibc 2.28 arm64 sysroot}
 # The Darwin row reads the pinned Zig's Darwin headers: lib/libc/include/any-darwin-any
 # at Zig commit bff490a23889750de7096d9057c0a432efc929a8, the link kit's pin.
 darwin=${ZIG_DARWIN_INCLUDE:?set ZIG_DARWIN_INCLUDE to the pinned Zig Darwin headers}

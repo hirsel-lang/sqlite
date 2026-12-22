@@ -61,6 +61,146 @@ fn fl8_blob_round_trip(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteErr
     sqlite.close(take db)
 }
 
+fn expect_same(got: Bytes, want: Bytes, what: String) {
+    if got != want {
+        fail("\(what) changed: \(list.len(got)) bytes for \(list.len(want))")
+    }
+}
+
+// Each value is read from three rows, so it arrives by a fetch and then with its row.
+fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open_memory(f)?
+    sqlite.exec(mut db, encoding)?
+    sqlite.exec(mut db, "create table t(a, b, c)")?
+    let sizes: List[u64] = [0, 1, 200, 4079, 4080, 4081, 9000, 70000]
+    let mut insert = sqlite.prepare(mut db, "insert into t values (?1, ?2, ?3)")?
+    for size in sizes {
+        let mut text = string.from("")
+        let mut blob: Bytes = list.new()
+        for i in 0u64 .. size {
+            string.push_char(
+                mut text,
+                if i % 7 == 3 {
+                    'é'
+                } else {
+                    'a'
+                },
+            )
+            list.push(mut blob, int.truncate(i * 31))
+        }
+        for _ in 0u64 .. 3u64 {
+            sqlite.bind_text(mut insert, 1, text)?
+            sqlite.bind_bytes(mut insert, 2, blob)?
+            sqlite.bind_i64(mut insert, 3, int.narrow(size))?
+            let _ = sqlite.step(mut insert)?
+            sqlite.reset(mut insert)?
+        }
+        let mut select = sqlite.prepare(mut db, "select b, a, c from t where c = ?1")?
+        sqlite.bind_i64(mut select, 1, int.narrow(size))?
+        for _ in 0u64 .. 3u64 {
+            expect_row(sqlite.step(mut select)?)
+            let mut out: Bytes = [7]
+            sqlite.column_bytes(mut select, 1, mut out)?
+            expect_same(list.slice(out, 1, list.len(out)), string.as_bytes(text), "text")
+            list.clear(mut out)
+            sqlite.column_bytes(mut select, 0, mut out)?
+            expect_same(out, blob, "blob")
+            if sqlite.column_i64(mut select, 2) != int.narrow(size) {
+                fail("integer changed")
+            }
+        }
+        sqlite.finalize(take select)?
+    }
+    sqlite.finalize(take insert)?
+    let mut numbers = sqlite.prepare(
+        mut db,
+        "with v(x) as (values (0.1), (-9223372036854775807), (1e18), (2.5e-310), ('12.5x'), (7), (1e999)) select x, cast(x as text), cast(x as integer), cast(x as real) from v",
+    )?
+    for _ in 0u64 .. 7u64 {
+        expect_row(sqlite.step(mut numbers)?)
+        if sqlite.column_i64(mut numbers, 0) != sqlite.column_i64(mut numbers, 2) {
+            fail("integer conversion changed")
+        }
+        if !float.eq(sqlite.column_f64(mut numbers, 0), sqlite.column_f64(mut numbers, 3)) {
+            fail("real conversion changed")
+        }
+        let mut got: Bytes = list.new()
+        let mut want: Bytes = list.new()
+        sqlite.column_bytes(mut numbers, 0, mut got)?
+        sqlite.column_bytes(mut numbers, 1, mut want)?
+        expect_same(got, want, "number text")
+    }
+    sqlite.finalize(take numbers)?
+    sqlite.close(take db)
+}
+
+@test
+fn fl8_every_route(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+    read_back(f, "pragma encoding = 'UTF-8'")?
+    read_back(f, "pragma encoding = 'UTF-16le'")
+}
+
+fn refused(take r: Result[(), sqlite.SqliteError], code: i32, text: String) {
+    match r {
+        Error(e) => expect_error(e, code, text),
+        _ => fail("SQLite took a bind it refuses"),
+    }
+}
+
+fn expect_value(mut s: sqlite.Stmt, want: i64) -> Result[(), sqlite.SqliteError] waits {
+    expect_row(sqlite.step(mut s)?)
+    if sqlite.column_i64(mut s, 0) != want {
+        fail("a binding changed")
+    }
+    Ok(())
+}
+
+@test
+fn fl19_bind_order(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+    let range = "column index out of range"
+    let misuse = "bad parameter or other API misuse"
+    let mut db = sqlite.open_memory(f)?
+    sqlite.exec(mut db, "create table t(x); insert into t values (1), (2)")?
+    let mut s = sqlite.prepare(mut db, "select ?1 from t")?
+    sqlite.bind_i64(mut s, 1, 7)?
+    refused(sqlite.bind_i64(mut s, 2, 9), 25, range)
+    expect_value(mut s, 7)?
+    refused(sqlite.bind_i64(mut s, 1, 8), 21, misuse)
+    sqlite.reset(mut s)?
+    expect_value(mut s, 7)?
+    expect_value(mut s, 7)?
+    let _ = sqlite.step(mut s)?
+    refused(sqlite.bind_null(mut s, 1), 21, misuse)
+    sqlite.reset(mut s)?
+    refused(sqlite.bind_null(mut s, 2), 25, range)
+    sqlite.bind_i64(mut s, 1, 8)?
+    expect_value(mut s, 8)?
+    match sqlite.exec(mut db, "drop table t") {
+        Error(e) => expect_error(e, 6, "database table is locked"),
+        _ => fail("a table was dropped under an open read"),
+    }
+    sqlite.reset(mut s)?
+    sqlite.exec(mut db, "drop table t")?
+    sqlite.finalize(take s)?
+    let mut long = string.from("")
+    for _ in 0u64 .. 5000u64 {
+        string.push_char(mut long, '1')
+    }
+    let mut last = sqlite.prepare(mut db, "select length(?1) + ?2")?
+    for i in 0i64 .. 1000i64 {
+        sqlite.bind_i64(mut last, 2, i)?
+    }
+    sqlite.bind_text(mut last, 1, long)?
+    sqlite.bind_text(mut last, 1, "abc")?
+    expect_value(mut last, 1002)?
+    sqlite.reset(mut last)?
+    sqlite.bind_text(mut last, 1, "abc")?
+    sqlite.bind_text(mut last, 1, long)?
+    expect_value(mut last, 5999)?
+    sqlite.finalize(take last)?
+    sqlite.close(take db)
+}
+
 @test
 fn fl9_finalize_then_close(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
     let mut db = sqlite.open_memory(f)?

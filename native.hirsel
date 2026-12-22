@@ -19,8 +19,6 @@ pub fn prepare(
     mut e: Bytes,
 ) -> Option[foreign.Ptr[sqlite.StmtHandle]] waits
 
-pub fn column_count(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle]) -> u32 waits
-
 pub fn bind_i64(
     f: Foreign[sqlite.Sqlite],
     s: foreign.Ptr[sqlite.StmtHandle],
@@ -60,24 +58,26 @@ pub fn bind_null(
     mut e: Bytes,
 ) -> i32 waits
 
-pub fn step(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], mut e: Bytes) -> i32 waits
-
-pub fn column_kind(
+pub fn bind_queued(
     f: Foreign[sqlite.Sqlite],
     s: foreign.Ptr[sqlite.StmtHandle],
-    i: u32,
+    rewind: u32,
+    binds: Bytes,
+    mut e: Bytes,
+) -> i32 waits
+
+pub fn step(
+    f: Foreign[sqlite.Sqlite],
+    s: foreign.Ptr[sqlite.StmtHandle],
+    rewind: u32,
+    numbers_as_text: u32,
+    binds: Bytes,
+    mut out: Bytes,
 ) -> i32 waits
 
 pub fn column_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> i64 waits
 
 pub fn column_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> f64 waits
-
-pub fn column_len(
-    f: Foreign[sqlite.Sqlite],
-    s: foreign.Ptr[sqlite.StmtHandle],
-    i: u32,
-    mut e: Bytes,
-) -> i64 waits
 
 pub fn column_copy(
     f: Foreign[sqlite.Sqlite],
@@ -86,7 +86,7 @@ pub fn column_copy(
     mut out: Bytes,
     start: u64,
     mut e: Bytes,
-) -> i32 waits
+) -> i64 waits
 
 pub fn reset(
     f: Foreign[sqlite.Sqlite],

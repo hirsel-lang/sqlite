@@ -22,11 +22,30 @@ pub opaque resource type Db: send {
     let _ = native.close(d.f, d.p)
 }
 
+// Rewound is Ready for SQLite only after the reset that the next call into it carries.
+type State = Ready | Rewound | OnRow | Finished | Failed
+
+// A row's cells and a queued bind are laid out in hirsel_sqlite.c.
+const CELL: u64 = 24
+
+const BYTES_SIZED: u32 = 1
+
+const BYTES_HERE: u32 = 2
+
+const BIND_HEAD: u64 = 16
+
+// The most a statement holds of queued binds, and of a row's text and blobs.
+const HELD: u64 = 4096
+
 pub opaque resource type Stmt: send {
     f: Foreign[Sqlite],
     p: foreign.Ptr[StmtHandle],
     columns: u32,
-    row: bool
+    parameters: u32,
+    state: State,
+    binds: Bytes,
+    row: Bytes,
+    numbers_as_text: bool
 } drop(s) {
     let _ = native.finalize(s.f, s.p)
 }
@@ -114,13 +133,20 @@ pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError] waits {
     let mut e = error_buffer()
     match native.prepare(db.f, db.p, text, mut e) {
         None => Error(read_error(e)),
-        Some(p) => match Stmt(f: db.f, p: p, columns: 0, row: false) {
-            Ok(take stmt) => {
-                let mut ready = take stmt
-                ready.columns = native.column_count(ready.f, ready.p)
-                Ok(take ready)
-            },
-            Error((_, (grant, handle, _, _))) => {
+        Some(
+            p,
+        ) => match Stmt(
+            f: db.f,
+            p: p,
+            columns: list.word_le(e, 0),
+            parameters: list.word_le(e, 4),
+            state: Ready,
+            binds: [],
+            row: take e,
+            numbers_as_text: false,
+        ) {
+            Ok(take stmt) => Ok(take stmt),
+            Error((_, (grant, handle, _, _, _, _, _, _))) => {
                 let _ = native.finalize(grant, handle)
                 Error(handle_capacity())
             },
@@ -136,66 +162,162 @@ fn check_bind(i: u32) -> Result[(), SqliteError] {
     }
 }
 
-pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits {
+fn rewound(s: Stmt) -> bool {
+    match s.state {
+        Rewound => true,
+        _ => false,
+    }
+}
+
+// Hands SQLite the reset and the binds it is owed.
+fn settle(mut s: Stmt) -> Result[(), SqliteError] waits {
+    let rewind = rewound(s)
+    if !rewind && list.len(s.binds) == 0 {
+        return Ok(())
+    }
+    let mut e = error_buffer()
+    let rc = native.bind_queued(
+        s.f,
+        s.p,
+        if rewind {
+            1
+        } else {
+            0
+        },
+        s.binds,
+        mut e,
+    )
+    status(rc, e)?
+    s.state = Ready
+    list.clear(mut s.binds)
+    Ok(())
+}
+
+// Whether a bind of size bytes can wait for the next step. Only one that SQLite
+// is certain to accept does, so a refusal comes from the bind that earned it.
+fn queue(mut s: Stmt, i: u32, size: u64) -> Result[bool, SqliteError] waits {
     check_bind(i)?
+    match s.state {
+        Ready | Rewound => {},
+        _ => return Ok(false),
+    }
+    if i > s.parameters || size > HELD - BIND_HEAD {
+        settle(mut s)?
+        return Ok(false)
+    }
+    if list.len(s.binds) + BIND_HEAD + size > HELD {
+        settle(mut s)?
+    }
+    Ok(true)
+}
+
+fn put_bind(mut s: Stmt, i: u32, kind: u32, word: u64, data: Bytes) {
+    list.reserve(mut s.binds, BIND_HEAD + list.len(data))
+    list.put_word_le(mut s.binds, i)
+    list.put_word_le(mut s.binds, kind)
+    list.put_word_le(mut s.binds, word)
+    list.append(mut s.binds, data)
+}
+
+pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits {
+    if queue(mut s, i, 0)? {
+        put_bind(mut s, i, 1, int.truncate(v), b"")
+        return Ok(())
+    }
     let mut e = error_buffer()
     let rc = native.bind_i64(s.f, s.p, i, v, mut e)
     status(rc, e)
 }
 
 pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] waits {
-    check_bind(i)?
+    if queue(mut s, i, 0)? {
+        put_bind(mut s, i, 2, float.to_bits64(v), b"")
+        return Ok(())
+    }
     let mut e = error_buffer()
     let rc = native.bind_f64(s.f, s.p, i, v, mut e)
     status(rc, e)
 }
 
 pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] waits {
-    check_bind(i)?
+    if queue(mut s, i, list.len(v))? {
+        put_bind(mut s, i, 4, list.len(v), v)
+        return Ok(())
+    }
     let mut e = error_buffer()
     let rc = native.bind_blob(s.f, s.p, i, v, mut e)
     status(rc, e)
 }
 
 pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] waits {
-    check_bind(i)?
+    let text = string.as_bytes(v)
+    if queue(mut s, i, list.len(text))? {
+        put_bind(mut s, i, 3, list.len(text), text)
+        return Ok(())
+    }
     let mut e = error_buffer()
-    let rc = native.bind_text(s.f, s.p, i, string.as_bytes(v), mut e)
+    let rc = native.bind_text(s.f, s.p, i, text, mut e)
     status(rc, e)
 }
 
 pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError] waits {
-    check_bind(i)?
+    if queue(mut s, i, 0)? {
+        put_bind(mut s, i, 5, 0, b"")
+        return Ok(())
+    }
     let mut e = error_buffer()
     let rc = native.bind_null(s.f, s.p, i, mut e)
     status(rc, e)
 }
 
 pub fn step(mut s: Stmt) -> Result[Step, SqliteError] waits {
-    let mut e = error_buffer()
-    let rc = native.step(s.f, s.p, mut e)
-    s.row = rc == 100
-    if s.row {
+    let cells = CELL * int.widen(s.columns)
+    if list.len(s.row) < cells {
+        let missing = cells - list.len(s.row)
+        list.fill(mut s.row, missing, 0)
+    }
+    let rewind = if rewound(s) {
+        1u32
+    } else {
+        0u32
+    }
+    let as_text = if s.numbers_as_text {
+        1u32
+    } else {
+        0u32
+    }
+    let rc = native.step(s.f, s.p, rewind, as_text, s.binds, mut s.row)
+    if rc < 0 {
+        return Error(read_error(s.row))
+    }
+    list.clear(mut s.binds)
+    if rc == 100 {
+        s.state = OnRow
         Ok(Row)
     } else if rc == 101 {
+        s.state = Finished
         Ok(Done)
     } else {
-        Error(read_error(e))
+        s.state = Failed
+        Error(read_error(s.row))
     }
 }
 
-fn check_column(s: Stmt, i: u32) {
-    if !s.row {
-        fail("sqlite: no current row")
+// The offset of column i's cell in the current row.
+fn cell(s: Stmt, i: u32) -> u64 {
+    match s.state {
+        OnRow => {},
+        _ => fail("sqlite: no current row"),
     }
     if i >= s.columns {
         fail("sqlite: column index out of range")
     }
+    CELL * int.widen(i)
 }
 
-pub fn column_kind(mut s: Stmt, i: u32) -> Kind waits {
-    check_column(s, i)
-    match native.column_kind(s.f, s.p, i) {
+fn kind_at(row: Bytes, at: u64) -> Kind {
+    let kind: u32 = list.word_le(row, at + 16)
+    match kind {
         1 => Integer,
         2 => Float,
         3 => Text,
@@ -204,33 +326,99 @@ pub fn column_kind(mut s: Stmt, i: u32) -> Kind waits {
     }
 }
 
+pub fn column_kind(mut s: Stmt, i: u32) -> Kind waits {
+    let at = cell(s, i)
+    kind_at(s.row, at)
+}
+
 pub fn column_i64(mut s: Stmt, i: u32) -> i64 waits {
-    check_column(s, i)
-    native.column_i64(s.f, s.p, i)
+    let at = cell(s, i)
+    match kind_at(s.row, at) {
+        Integer => list.word_le(s.row, at),
+        _ => native.column_i64(s.f, s.p, i),
+    }
 }
 
 pub fn column_f64(mut s: Stmt, i: u32) -> f64 waits {
-    check_column(s, i)
-    native.column_f64(s.f, s.p, i)
+    let at = cell(s, i)
+    match kind_at(s.row, at) {
+        Float => float.from_bits64(list.word_le(s.row, at)),
+        _ => native.column_f64(s.f, s.p, i),
+    }
 }
 
 pub fn column_bytes(mut s: Stmt, i: u32, mut out: Bytes) -> Result[(), SqliteError] waits {
-    check_column(s, i)
-    let mut e = error_buffer()
-    let count = native.column_len(s.f, s.p, i, mut e)
-    if count < 0 {
-        return Error(read_error(e))
+    let at = cell(s, i)
+    let from: u32 = list.word_le(s.row, at + 8)
+    let length: u32 = list.word_le(s.row, at + 12)
+    let known: u32 = list.word_le(s.row, at + 20)
+    if known == BYTES_HERE {
+        let first: u64 = int.widen(from)
+        list.append(mut out, list.slice(s.row, first, first + int.widen(length)))
+        return Ok(())
+    }
+    let mut room: u64 = if known == BYTES_SIZED {
+        int.widen(length)
+    } else {
+        32
     }
     let start = list.len(out)
-    list.fill(mut out, int.narrow(count), 0)
-    let rc = native.column_copy(s.f, s.p, i, mut out, start, mut e)
-    status(rc, e)
+    let mut e = error_buffer()
+    loop {
+        list.fill(mut out, room, 0)
+        let count = native.column_copy(s.f, s.p, i, mut out, start, mut e)
+        if count < 0 {
+            list.truncate(mut out, start)
+            return Error(read_error(e))
+        }
+        let size: u64 = int.narrow(count)
+        list.truncate(mut out, start + size)
+        if size <= room {
+            hold_more(mut s, at, size)
+            return Ok(())
+        }
+        list.truncate(mut out, start)
+        room = size
+    }
+}
+
+// Has later rows bring what this one had to fetch.
+fn hold_more(mut s: Stmt, at: u64, size: u64) {
+    match kind_at(s.row, at) {
+        Integer | Float => {
+            s.numbers_as_text = true
+        },
+        _ => {
+            let held = list.len(s.row) - CELL * int.widen(s.columns)
+            let more = if held > size {
+                held
+            } else {
+                size
+            }
+            let wanted = if held + more > HELD {
+                HELD
+            } else {
+                held + more
+            }
+            if size <= HELD && wanted > held {
+                list.fill(mut s.row, wanted - held, 0)
+            }
+        },
+    }
 }
 
 pub fn reset(mut s: Stmt) -> Result[(), SqliteError] waits {
+    match s.state {
+        Ready | Rewound => return Ok(()),
+        Finished => {
+            s.state = Rewound
+            return Ok(())
+        },
+        _ => {},
+    }
     let mut e = error_buffer()
     let rc = native.reset(s.f, s.p, mut e)
-    s.row = false
+    s.state = Ready
     status(rc, e)
 }
 
@@ -245,7 +433,16 @@ pub fn close(take db: Db) -> Result[(), SqliteError] waits {
 }
 
 pub fn finalize(take s: Stmt) -> Result[(), SqliteError] waits {
-    let Stmt(f: f, p: p, columns: _, row: _) = take s
+    let Stmt(
+        f: f,
+        p: p,
+        columns: _,
+        parameters: _,
+        state: _,
+        binds: _,
+        row: _,
+        numbers_as_text: _,
+    ) = take s
     let rc = native.finalize(f, p)
     if rc == 0 {
         Ok(())

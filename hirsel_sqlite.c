@@ -698,8 +698,25 @@ int32_t hsq_exec(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint6
     return rc;
 }
 
+static void put_u32(uint8_t *out, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) out[i] = (uint8_t)(value >> (8 * i));
+}
+
+static void put_u64(uint8_t *out, uint64_t value) {
+    put_u32(out, (uint32_t)value);
+    put_u32(out + 4, (uint32_t)(value >> 32));
+}
+
+static uint32_t get_u32(const uint8_t *in) {
+    return in[0] | (uint32_t)in[1] << 8 | (uint32_t)in[2] << 16 | (uint32_t)in[3] << 24;
+}
+
+static uint64_t get_u64(const uint8_t *in) {
+    return get_u32(in) | (uint64_t)get_u32(in + 4) << 32;
+}
+
 void *hsq_prepare(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint64_t e_len) {
-    if (sql_input(sql, n, e, e_len) != SQLITE_OK) return NULL;
+    if (e_len < 260 || sql_input(sql, n, e, e_len) != SQLITE_OK) return NULL;
     Connection *connection = handle;
     sqlite3 *db = connection->db;
     sqlite3_mutex *mutex = sqlite3_db_mutex(db);
@@ -738,6 +755,8 @@ void *hsq_prepare(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint
     statement->stmt = first;
     statement->columns = columns;
     statement->row = 0;
+    put_u32(e, columns);
+    put_u32(e + 4, (uint32_t)sqlite3_bind_parameter_count(first));
     atomic_fetch_add_explicit(&connection->refs, 1, memory_order_relaxed);
     first = NULL;
 finish:
@@ -745,8 +764,6 @@ finish:
     sqlite3_mutex_leave(mutex);
     return statement;
 }
-
-uint32_t hsq_column_count(void *handle) { return ((Statement *)handle)->columns; }
 
 static int bind_range(uint32_t i, uint8_t *e, uint64_t e_len) {
     if (i == 0 || i > INT_MAX)
@@ -779,36 +796,8 @@ BIND(text, (void *handle, uint32_t i, const uint8_t *v, uint64_t n, uint8_t *e, 
 BIND(null, (void *handle, uint32_t i, uint8_t *e, uint64_t e_len),
      sqlite3_bind_null(s->stmt, (int)i))
 
-int32_t hsq_step(void *handle, uint8_t *e, uint64_t e_len) {
-    Statement *s = handle;
-    sqlite3 *db = s->connection->db;
-    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
-    sqlite3_mutex_enter(mutex);
-    int rc = sqlite3_step(s->stmt);
-    if (rc == SQLITE_ROW && sqlite3_column_count(s->stmt) != (int)s->columns) {
-        rc = record_error(e, e_len, SQLITE_SCHEMA, sqlite3_errstr(SQLITE_SCHEMA));
-        s->row = 0;
-        sqlite3_mutex_leave(mutex);
-        return rc;
-    }
-    s->row = rc == SQLITE_ROW;
-    if (s->row) {
-        for (uint32_t i = 0; i < s->columns; ++i)
-            s->column_types[i] = sqlite3_column_type(s->stmt, (int)i);
-    } else if (rc != SQLITE_DONE) {
-        rc = database_error(db, e, e_len, rc);
-    }
-    sqlite3_mutex_leave(mutex);
-    return rc;
-}
-
 static int valid_column(const Statement *s, uint32_t i) {
     return s->row && i < s->columns;
-}
-
-int32_t hsq_column_kind(void *handle, uint32_t i) {
-    Statement *s = handle;
-    return valid_column(s, i) ? s->column_types[i] : SQLITE_NULL;
 }
 
 int64_t hsq_column_i64(void *handle, uint32_t i) {
@@ -833,20 +822,7 @@ static int value_bytes(Statement *s, uint32_t i, const void **bytes, int *len) {
     return SQLITE_OK;
 }
 
-int64_t hsq_column_len(void *handle, uint32_t i, uint8_t *e, uint64_t e_len) {
-    Statement *s = handle;
-    sqlite3 *db = s->connection->db;
-    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
-    sqlite3_mutex_enter(mutex);
-    const void *bytes;
-    int len;
-    int rc = value_bytes(s, i, &bytes, &len);
-    if (rc != SQLITE_OK) database_error(db, e, e_len, rc);
-    sqlite3_mutex_leave(mutex);
-    return rc == SQLITE_OK ? len : -1;
-}
-
-int32_t hsq_column_copy(void *handle, uint32_t i, uint8_t *out, uint64_t n,
+int64_t hsq_column_copy(void *handle, uint32_t i, uint8_t *out, uint64_t n,
                         uint64_t start, uint8_t *e, uint64_t e_len) {
     Statement *s = handle;
     sqlite3 *db = s->connection->db;
@@ -854,13 +830,144 @@ int32_t hsq_column_copy(void *handle, uint32_t i, uint8_t *out, uint64_t n,
     sqlite3_mutex_enter(mutex);
     const void *bytes;
     int len;
-    int rc = value_bytes(s, i, &bytes, &len);
-    if (rc == SQLITE_OK && (start > n || (uint64_t)len != n - start)) rc = SQLITE_MISUSE;
+    int rc = start > n ? SQLITE_MISUSE : value_bytes(s, i, &bytes, &len);
     if (rc != SQLITE_OK) {
-        rc = database_error(db, e, e_len, rc);
-    } else if (len) {
+        database_error(db, e, e_len, rc);
+    } else if (len && (uint64_t)len <= n - start) {
         memcpy(out + start, bytes, (size_t)len);
     }
+    sqlite3_mutex_leave(mutex);
+    return rc == SQLITE_OK ? len : -1;
+}
+
+/* A queued bind is its parameter index, its kind and its 64-bit value, or its
+   length followed by that many bytes. */
+enum { BIND_HEAD = 16 };
+
+static int bind_queued(Statement *s, int rewind, const uint8_t *p, uint64_t n) {
+    if (rewind) sqlite3_reset(s->stmt);
+    while (n) {
+        if (n < BIND_HEAD) return SQLITE_MISUSE;
+        int i = (int)get_u32(p);
+        uint32_t kind = get_u32(p + 4);
+        uint64_t word = get_u64(p + 8), length = 0;
+        p += BIND_HEAD;
+        n -= BIND_HEAD;
+        int rc = SQLITE_MISUSE;
+        double real;
+        switch (kind) {
+        case SQLITE_INTEGER:
+            rc = sqlite3_bind_int64(s->stmt, i, (int64_t)word);
+            break;
+        case SQLITE_FLOAT:
+            memcpy(&real, &word, sizeof real);
+            rc = sqlite3_bind_double(s->stmt, i, real);
+            break;
+        case SQLITE_NULL:
+            rc = sqlite3_bind_null(s->stmt, i);
+            break;
+        case SQLITE_TEXT:
+        case SQLITE_BLOB:
+            if (word > n) break;
+            length = word;
+            rc = kind == SQLITE_TEXT
+                ? sqlite3_bind_text64(s->stmt, i, (const char *)p, length, SQLITE_TRANSIENT, SQLITE_UTF8)
+                : sqlite3_bind_blob64(s->stmt, i, p, length, SQLITE_TRANSIENT);
+            break;
+        }
+        if (rc != SQLITE_OK) return rc;
+        p += length;
+        n -= length;
+    }
+    return SQLITE_OK;
+}
+
+int32_t hsq_bind_queued(void *handle, uint32_t rewind, const uint8_t *binds, uint64_t n,
+                        uint8_t *e, uint64_t e_len) {
+    Statement *s = handle;
+    sqlite3 *db = s->connection->db;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    int rc = bind_queued(s, rewind != 0, binds, n);
+    if (rc != SQLITE_OK) rc = database_error(db, e, e_len, rc);
+    sqlite3_mutex_leave(mutex);
+    return rc;
+}
+
+/* A row is one cell a column, then the bytes the cells point at. A cell is the
+   number's 64 bits, the offset and length of the bytes, the kind, and whether
+   the bytes are here, only their length is known, or neither. */
+enum { CELL = 24, BYTES_UNKNOWN = 0, BYTES_SIZED = 1, BYTES_HERE = 2 };
+
+static void write_row(Statement *s, int numbers_as_text, uint8_t *out, uint64_t n) {
+    uint64_t at = (uint64_t)CELL * s->columns;
+    for (uint32_t i = 0; i < s->columns; ++i) {
+        uint8_t *cell = out + (uint64_t)CELL * i;
+        int kind = s->column_types[i] = sqlite3_column_type(s->stmt, (int)i);
+        uint64_t word = 0;
+        uint32_t start = 0, length = 0, state = BYTES_UNKNOWN;
+        int number = kind == SQLITE_INTEGER || kind == SQLITE_FLOAT;
+        if (kind == SQLITE_INTEGER) {
+            word = (uint64_t)sqlite3_column_int64(s->stmt, (int)i);
+        } else if (kind == SQLITE_FLOAT) {
+            double real = sqlite3_column_double(s->stmt, (int)i);
+            memcpy(&word, &real, sizeof word);
+        } else if (kind == SQLITE_NULL) {
+            state = BYTES_HERE;
+        } else if (kind == SQLITE_BLOB ||
+                   sqlite3_value_encoding(sqlite3_column_value(s->stmt, (int)i)) == SQLITE_UTF8) {
+            length = (uint32_t)sqlite3_column_bytes(s->stmt, (int)i);
+            state = BYTES_SIZED;
+        }
+        const void *bytes;
+        int len;
+        if ((state == BYTES_SIZED && length <= n - at) || (number && numbers_as_text)) {
+            if (value_bytes(s, i, &bytes, &len) == SQLITE_OK) {
+                length = (uint32_t)len;
+                state = BYTES_SIZED;
+                if (length <= n - at) {
+                    if (length) memcpy(out + at, bytes, length);
+                    start = (uint32_t)at;
+                    at += length;
+                    state = BYTES_HERE;
+                }
+            } else {
+                state = BYTES_UNKNOWN;
+            }
+        }
+        put_u64(cell, word);
+        put_u32(cell + 8, start);
+        put_u32(cell + 12, length);
+        put_u32(cell + 16, (uint32_t)kind);
+        put_u32(cell + 20, state);
+    }
+}
+
+/* Returns the step's code, or a queued bind's code negated when one failed and
+   the statement did not step. */
+int32_t hsq_step(void *handle, uint32_t rewind, uint32_t numbers_as_text,
+                 const uint8_t *binds, uint64_t binds_len, uint8_t *out, uint64_t n) {
+    Statement *s = handle;
+    if (n < (uint64_t)CELL * s->columns || n > UINT32_MAX)
+        return record_error(out, n, SQLITE_MISUSE, sqlite3_errstr(SQLITE_MISUSE));
+    sqlite3 *db = s->connection->db;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    int rc = bind_queued(s, rewind != 0, binds, binds_len);
+    if (rc != SQLITE_OK) {
+        rc = -database_error(db, out, n, rc);
+        goto finish;
+    }
+    rc = sqlite3_step(s->stmt);
+    s->row = rc == SQLITE_ROW && sqlite3_column_count(s->stmt) == (int)s->columns;
+    if (s->row) {
+        write_row(s, numbers_as_text != 0, out, n);
+    } else if (rc == SQLITE_ROW) {
+        rc = record_error(out, n, SQLITE_SCHEMA, sqlite3_errstr(SQLITE_SCHEMA));
+    } else if (rc != SQLITE_DONE) {
+        rc = database_error(db, out, n, rc);
+    }
+finish:
     sqlite3_mutex_leave(mutex);
     return rc;
 }
