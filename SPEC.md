@@ -22,7 +22,7 @@ static mutexes allocated once, and then `sqlite3_initialize()`. It keeps the fir
 that is not `SQLITE_OK`, or `SQLITE_OK`, in a process global, and every open returns that code
 without opening when it is not `SQLITE_OK`. SQLite then serializes any two calls on one
 connection. Because a call on one connection may wait for another on that mutex, every
-public function that passes a handle is `waits` (below), so no scheduler thread waits on it.
+public function that passes a handle is `waits` (below), so no other task is held up by it.
 When the adapter reads an error message after a call on a live connection, it holds
 `sqlite3_db_mutex` across the failing call and `sqlite3_errmsg`, so another call on the same
 connection cannot replace the message in between. It never holds that mutex across a call
@@ -41,8 +41,8 @@ and `sqlite3_os_end`, and it registers its VFSes itself. SQLite gets no ambient 
 - No busy handler is installed, so a busy database returns `SQLITE_BUSY` at once. The memory
   VFS's `xSleep` returns at once, having slept 0 microseconds. The Directory VFS's `xSleep`
   sleeps the requested microseconds with `nanosleep` and returns them: SQLite calls it during its finite WAL read retry before returning
-  `SQLITE_PROTOCOL`, and it runs on the call's helper thread, never a scheduler
-  thread. File locks stay nonblocking.
+  `SQLITE_PROTOCOL`, and it holds up only the calling task (FFI-7). File locks stay
+  nonblocking.
 - `xDlOpen` and the other loader hooks are null.
 - **The authorizer.** Right after a connection opens, the adapter installs, with
   `sqlite3_set_authorizer`, an authorizer that returns `SQLITE_DENY` for `SQLITE_ATTACH` and
@@ -90,11 +90,13 @@ except `errstr`, and every `e` is an error buffer:
 
 - **Contract.** Every public function that passes a handle is `waits`, `bind_` and `column_`
   included: under the serialized mutex a call can wait for a long query on another statement
-  of its connection, and a wait on a helper parks only the task. `Db` and `Stmt` are `send`,
+  of its connection, and a `waits` call holds up only its own task. `Db` and `Stmt` are `send`,
   so two tasks may each hold a statement of one connection; their calls are serialized by
-  SQLite, and neither blocks a scheduler thread. A statement call passes the statement's
+  SQLite, and neither holds up a third task. A statement call passes the statement's
   handle only, and the adapter reaches the connection through the statement record.
-- **Calls into C.** Each call costs a hand-off to a helper thread, so `step` carries what
+- **Calls into C.** A call made while the run has another task costs a hand-off to a helper
+  thread. A program whose root is its only task makes the call on its own thread, which is far
+  cheaper; FFI-7 gives the exact conditions. For the first case, `step` carries what
   surrounds it: the reset and binds the statement is owed go in with it, and the row comes
   back with it. A bind, a `reset` after `Done` and a column read served from the row make no
   call, and so are not cancellation points; `step` always is one. A step never reads past
