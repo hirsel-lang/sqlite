@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@529a9462df14d78bc92195d66c00209a7693e635
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@6eb7c7e284ce5b0409ceb2230f0654edc8355db8
     with:
       tests: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs
