@@ -8,7 +8,15 @@ pkg_v1.Package(
         ("sqlite", Path(package: "hirsel.ai/sqlite", major: 1, path: "../..", authority: [Dir, Foreign])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
     ],
-    program: Some(Program()),
+    program: Some(Program(
+        grants: Some([
+            Foreign("hirsel.ai/sqlite@1/sqlite/Sqlite"),
+            Dir("."),
+            Clock,
+            Args,
+            Stdout,
+        ]),
+    )),
     build: Some(Build(root_limit: Some(1073741824))),
     tests: Some(Tests(
         sources: [("laws.hirsel", "laws")],
