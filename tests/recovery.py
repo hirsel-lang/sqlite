@@ -132,7 +132,7 @@ def main():
         subprocess.run([exe, "init"], cwd=root, check=True)
         recovery(exe, directory, preload, env_name)
         assert fresh_random(compiler) == fresh_random(compiler)
-        print("Direct directory recovery, locking and sync passed")
+        print("Directory recovery, locking and sync passed")
 
 
 if __name__ == "__main__":
