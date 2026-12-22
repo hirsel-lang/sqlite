@@ -7,7 +7,8 @@ fn journal(db: Bytes, super_name: Bytes) -> Bytes {
     let mut result: Bytes = list.new()
     list.append(mut result, magic)
     let pages: u32 = int.narrow(list.len(db) / page)
-    for n in [1u32, 0, pages, 512, int.widen(size)] {
+    let page_size: u32 = int.widen(size)
+    for n in [1u32, 0u32, pages, 512u32, page_size] {
         list.put_word_be(mut result, n)
     }
     while list.len(result) < 512 {
