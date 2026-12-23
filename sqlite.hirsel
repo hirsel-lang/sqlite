@@ -37,6 +37,16 @@ const BIND_HEAD: u64 = 16
 // The most a statement holds of queued binds, and of a row's text and blobs.
 const HELD: u64 = 4096
 
+// The size of one value of a collected result, laid out in hirsel_sqlite.c.
+const VALUE: u64 = 16
+
+/// Every row of a result, as collect read them. Reuse one to reuse its memory.
+pub opaque type Rows: send {
+    count: u64,
+    columns: u32,
+    data: Bytes
+}
+
 pub opaque resource type Stmt: send {
     f: Foreign[Sqlite],
     p: foreign.Ptr[StmtHandle],
@@ -45,7 +55,8 @@ pub opaque resource type Stmt: send {
     state: State,
     binds: Bytes,
     row: Bytes,
-    numbers_as_text: bool
+    numbers_as_text: bool,
+    result_room: u64
 } drop(s) {
     let _ = native.finalize(s.f, s.p)
 }
@@ -144,9 +155,10 @@ pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError] waits {
             binds: [],
             row: take e,
             numbers_as_text: false,
+            result_room: HELD,
         ) {
             Ok(take stmt) => Ok(take stmt),
-            Error((_, (grant, handle, _, _, _, _, _, _))) => {
+            Error((_, (grant, handle, _, _, _, _, _, _, _))) => {
                 let _ = native.finalize(grant, handle)
                 Error(handle_capacity())
             },
@@ -303,6 +315,117 @@ pub fn step(mut s: Stmt) -> Result[Step, SqliteError] waits {
     }
 }
 
+/// A result with no rows, for collect to fill.
+pub fn rows() -> Rows {
+    Rows(count: 0, columns: 0, data: [])
+}
+
+/// Runs s from its start to its end in one call into SQLite, puts every row in
+/// out, and resets s. The result may take max_bytes: 16 for each value, and the
+/// bytes of its text and blobs. A larger one is SqliteError code 18. After an
+/// error out has no rows.
+pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteError] waits {
+    out.count = 0
+    out.columns = s.columns
+    match s.state {
+        OnRow => reset(mut s)?,
+        _ => {},
+    }
+    let rewind = match s.state {
+        Ready => 0u32,
+        _ => 1u32,
+    }
+    let room = if s.columns == 0 {
+        0
+    } else if s.result_room < max_bytes {
+        s.result_room
+    } else {
+        max_bytes
+    }
+    if list.len(out.data) < room {
+        let missing = room - list.len(out.data)
+        list.fill(mut out.data, missing, 0)
+    }
+    let rc = native.collect(s.f, s.p, rewind, s.binds, max_bytes, mut out.data, mut s.row)
+    if rc < 0 {
+        return Error(read_error(s.row))
+    }
+    list.clear(mut s.binds)
+    s.state = Ready
+    if rc != 100 && rc != 101 {
+        return Error(read_error(s.row))
+    }
+    let count: u64 = list.word_le(s.row, 0)
+    let size: u64 = list.word_le(s.row, 8)
+    if rc == 100 {
+        let missing = size - list.len(out.data)
+        list.fill(mut out.data, missing, 0)
+        let taken = native.take_result(s.f, s.p, mut out.data)
+        if taken != 0 {
+            return Error(release_error(s.f, taken))
+        }
+    }
+    // Later results of the statement are likely to be about as large.
+    let likely = size + size / 4
+    s.result_room = if likely < HELD {
+        HELD
+    } else {
+        likely
+    }
+    out.count = count
+    Ok(())
+}
+
+pub fn row_count(r: Rows) -> u64 {
+    r.count
+}
+
+fn value(r: Rows, row: u64, column: u32) -> u64 {
+    if row >= r.count {
+        fail("sqlite: row index out of range")
+    }
+    if column >= r.columns {
+        fail("sqlite: column index out of range")
+    }
+    VALUE * (row * int.widen(r.columns) + int.widen(column))
+}
+
+pub fn row_kind(r: Rows, row: u64, column: u32) -> Kind {
+    kind_of(list.word_le(r.data, value(r, row, column) + 12))
+}
+
+/// The integer, or None for a value of another kind.
+pub fn row_i64(r: Rows, row: u64, column: u32) -> Option[i64] {
+    let at = value(r, row, column)
+    match kind_of(list.word_le(r.data, at + 12)) {
+        Integer => Some(list.word_le(r.data, at)),
+        _ => None,
+    }
+}
+
+/// The float, or None for a value of another kind.
+pub fn row_f64(r: Rows, row: u64, column: u32) -> Option[f64] {
+    let at = value(r, row, column)
+    match kind_of(list.word_le(r.data, at + 12)) {
+        Float => Some(float.from_bits64(list.word_le(r.data, at))),
+        _ => None,
+    }
+}
+
+/// The bytes of a text or a blob, or None for a value of another kind.
+pub fn row_bytes(r: Rows, row: u64, column: u32) -> Option[View[Bytes]] in r {
+    let at = value(r, row, column)
+    match kind_of(list.word_le(r.data, at + 12)) {
+        Text | Blob => {
+            let from_end: u64 = list.word_le(r.data, at)
+            let length: u32 = list.word_le(r.data, at + 8)
+            let first = list.len(r.data) - from_end
+            Some(list.slice(r.data, first, first + int.widen(length)))
+        },
+        _ => None,
+    }
+}
+
 // The offset of column i's cell in the current row.
 fn cell(s: Stmt, i: u32) -> u64 {
     match s.state {
@@ -316,8 +439,11 @@ fn cell(s: Stmt, i: u32) -> u64 {
 }
 
 fn kind_at(row: Bytes, at: u64) -> Kind {
-    let kind: u32 = list.word_le(row, at + 16)
-    match kind {
+    kind_of(list.word_le(row, at + 16))
+}
+
+fn kind_of(code: u32) -> Kind {
+    match code {
         1 => Integer,
         2 => Float,
         3 => Text,
@@ -442,6 +568,7 @@ pub fn finalize(take s: Stmt) -> Result[(), SqliteError] waits {
         binds: _,
         row: _,
         numbers_as_text: _,
+        result_room: _,
     ) = take s
     let rc = native.finalize(f, p)
     if rc == 0 {

@@ -74,6 +74,7 @@ fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.S
     sqlite.exec(mut db, "create table t(a, b, c)")?
     let sizes: List[u64] = [0, 1, 200, 4079, 4080, 4081, 9000, 70000]
     let mut insert = sqlite.prepare(mut db, "insert into t values (?1, ?2, ?3)")?
+    let mut collected = sqlite.rows()
     for size in sizes {
         let mut text = string.from("")
         let mut blob: Bytes = list.new()
@@ -109,6 +110,27 @@ fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.S
                 fail("integer changed")
             }
         }
+        // A result in fresh memory, then one in the memory of the size before it.
+        for reuse in [false, true] {
+            if !reuse {
+                collected = sqlite.rows()
+            }
+            sqlite.collect(mut select, mut collected, 1048576)?
+            if sqlite.row_count(collected) != 3 {
+                fail("a collected row went missing")
+            }
+            for row in 0u64 .. 3u64 {
+                expect_same(option.unwrap(sqlite.row_bytes(collected, row, 0)), blob, "blob")
+                expect_same(
+                    option.unwrap(sqlite.row_bytes(collected, row, 1)),
+                    string.as_bytes(text),
+                    "text",
+                )
+                if option.unwrap(sqlite.row_i64(collected, row, 2)) != int.narrow(size) {
+                    fail("integer changed")
+                }
+            }
+        }
         sqlite.finalize(take select)?
     }
     sqlite.finalize(take insert)?
@@ -129,6 +151,22 @@ fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.S
         sqlite.column_bytes(mut numbers, 0, mut got)?
         sqlite.column_bytes(mut numbers, 1, mut want)?
         expect_same(got, want, "number text")
+    }
+    let _ = sqlite.step(mut numbers)?
+    sqlite.collect(mut numbers, mut collected, 1048576)?
+    for row in 0u64 .. 7u64 {
+        expect_row(sqlite.step(mut numbers)?)
+        let whole = sqlite.row_i64(collected, row, 0)
+        let real = sqlite.row_f64(collected, row, 0)
+        let held = option.is_some(sqlite.row_bytes(collected, row, 0))
+        let same = match sqlite.column_kind(mut numbers, 0) {
+            Integer => option.unwrap(whole) == sqlite.column_i64(mut numbers, 0) && !held,
+            Float => float.eq(option.unwrap(real), sqlite.column_f64(mut numbers, 0)) && !held,
+            _ => held && option.is_none(whole) && option.is_none(real),
+        }
+        if !same {
+            fail("a collected number changed")
+        }
     }
     sqlite.finalize(take numbers)?
     sqlite.close(take db)
@@ -198,6 +236,80 @@ fn fl19_bind_order(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] 
     sqlite.bind_text(mut last, 1, long)?
     expect_value(mut last, 5999)?
     sqlite.finalize(take last)?
+    sqlite.close(take db)
+}
+
+fn expect_no_rows(take r: Result[(), sqlite.SqliteError], rows: sqlite.Rows, code: i32) {
+    expect_code(take r, code)
+    if sqlite.row_count(rows) != 0 {
+        fail("a failed collect left rows")
+    }
+}
+
+// Three rows of an integer and "abc" are 6 values of 16 bytes and 9 bytes.
+const THREE_ROWS: u64 = 105
+
+@test
+fn fl19_collect(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open(f, d, "a.db")?
+    let mut other = sqlite.open(f, d, "a.db")?
+    sqlite.exec(
+        mut db,
+        "create table t(x, y); insert into t values (1, 'abc'), (2, 'abc'), (3, 'abc')",
+    )?
+    let mut rows = sqlite.rows()
+    let mut s = sqlite.prepare(mut db, "select x, y from t where x >= ?1 order by x")?
+    sqlite.bind_i64(mut s, 1, 1)?
+    // Neither the limit nor what is left of a row being read may show in a result.
+    expect_no_rows(sqlite.collect(mut s, mut rows, THREE_ROWS - 1), rows, 18)
+    sqlite.collect(mut s, mut rows, THREE_ROWS)?
+    expect_no_rows(sqlite.collect(mut s, mut rows, 0), rows, 18)
+    expect_value(mut s, 1)?
+    sqlite.collect(mut s, mut rows, THREE_ROWS)?
+    for row in 0u64 .. 3u64 {
+        if option.unwrap(sqlite.row_i64(rows, row, 0)) != 1 + int.narrow(row) {
+            fail("a collected row changed")
+        }
+    }
+    // The lock is gone, later writes show, and binds go to the next run.
+    sqlite.exec(mut other, "update t set x = 20 where x = 2")?
+    sqlite.bind_i64(mut s, 1, 3)?
+    sqlite.collect(mut s, mut rows, THREE_ROWS)?
+    if sqlite.row_count(rows) != 2 || option.unwrap(sqlite.row_i64(rows, 1, 0)) != 20 {
+        fail("a collected result missed a write or a bind")
+    }
+    sqlite.bind_i64(mut s, 1, 21)?
+    sqlite.collect(mut s, mut rows, 0)?
+    if sqlite.row_count(rows) != 0 {
+        fail("an empty result has rows")
+    }
+    sqlite.finalize(take s)?
+    // An error after two rows gives no rows and no lock.
+    sqlite.exec(mut db, "insert into t values (-9223372036854775807 - 1, '')")?
+    let mut bad = sqlite.prepare(mut db, "select abs(x) from t order by rowid")?
+    expect_no_rows(sqlite.collect(mut bad, mut rows, 1024), rows, 1)
+    sqlite.exec(mut other, "delete from t where x < 0")?
+    sqlite.collect(mut bad, mut rows, 1024)?
+    if sqlite.row_count(rows) != 3 {
+        fail("a statement did not recover from its error")
+    }
+    sqlite.finalize(take bad)?
+    // A busy database is an error, and a statement ended by the limit keeps its writes.
+    let mut insert = sqlite.prepare(mut db, "insert into t values (?1, 'abc') returning x")?
+    sqlite.bind_i64(mut insert, 1, 40)?
+    sqlite.exec(mut other, "begin immediate")?
+    expect_no_rows(sqlite.collect(mut insert, mut rows, 1024), rows, 5)
+    sqlite.exec(mut other, "rollback")?
+    sqlite.collect(mut insert, mut rows, 1024)?
+    if option.unwrap(sqlite.row_i64(rows, 0, 0)) != 40 {
+        fail("a returned value changed")
+    }
+    expect_no_rows(sqlite.collect(mut insert, mut rows, 15), rows, 18)
+    if one_int(mut other, "select count(*) from t where x = 40")? != 2 {
+        fail("an insert did not commit")
+    }
+    sqlite.finalize(take insert)?
+    sqlite.close(take other)?
     sqlite.close(take db)
 }
 

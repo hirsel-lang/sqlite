@@ -34,6 +34,7 @@ jobs:
         hirsel.ai/sqlite@1/tests/fl11_directory_confinement
         hirsel.ai/sqlite@1/tests/fl11_virtual_dir_refused
         hirsel.ai/sqlite@1/tests/fl19_bind_order
+        hirsel.ai/sqlite@1/tests/fl19_collect
         hirsel.ai/sqlite@1/tests/fl19_column_checks
         hirsel.ai/sqlite@1/tests/fl19_sql_validation
         hirsel.ai/sqlite@1/tests/fl20_short_utf8_boundary
@@ -47,7 +48,7 @@ jobs:
         hirsel.ai/sqlite@1/tests/fl9_final_release_error
         hirsel.ai/sqlite@1/tests/fl9_finalize_then_close
         local/sqlite_speedtest1@1/laws/main_set_matches_upstream
-      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":20,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1}'
+      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":21,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1}'
       corpus: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
       corpus-required: |-

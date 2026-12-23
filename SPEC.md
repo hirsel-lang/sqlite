@@ -102,6 +102,9 @@ except `errstr`, and every `e` is an error buffer:
   call, and so are not cancellation points; `step` always is one. A step never reads past
   the row it returns, so a statement holds its locks no longer than SQLite does, and no
   later row is computed before it is asked for.
+  `collect` makes one call for a whole result, or two when the result is larger than the room
+  that the wrapper gave it, so beside other tasks a result of N rows costs one or two
+  hand-offs, not N + 1.
 - **SQL text.** `exec` and `prepare` pass `sql` as an immutable loan of exactly its bytes, and
   the adapter never calls a SQLite routine that reads to a terminator (`sqlite3_exec`
   included). Before C runs, the wrapper refuses a `sql` that holds a zero byte with
@@ -152,6 +155,31 @@ except `errstr`, and every `e` is an error buffer:
   260 bytes of `prepare`'s error buffer, or the cells alone if they need more, and adds room,
   up to 4096 bytes, when a value it had to fetch would have fit. Text that needs conversion
   from UTF-16 is not sized. An error uses `out` as its error buffer.
+- **Collected results.** `collect` runs a statement from its start to its end while C holds the
+  connection's mutex, and then resets it. No row is handed out before the last one is computed
+  and the statement's locks are released, so a write made after `collect` is never missing
+  from, or mixed into, rows still to be read. A statement on a row is reset by its own call
+  first. Queued binds behave as they do in `step`.
+
+  `Rows` holds one buffer: a 16-byte little-endian value for each column of each row from the
+  front, and the text and blobs from the back. A value holds the 64 bits of an integer or a
+  float, or how far before the end of the buffer its bytes start, then the length and the
+  kind. `max_bytes` limits the bytes used from both ends together. A result that needs more
+  gives `SqliteError` with code 18 (`SQLITE_TOOBIG`). No result is ever cut short. As with
+  `reset`, ending a statement at the limit keeps the changes it made, and an error of that
+  commit takes the place of code 18. After any error, `Rows` holds no rows and the statement is
+  reset; only a queued bind that failed leaves the statement as it was.
+
+  The wrapper gives C the room `Rows` already has, and at least 4096 bytes or a quarter more
+  than the statement's last result, within `max_bytes`. When that is too small, C goes on in an
+  allocation of its own, no larger than `max_bytes`, and returns 100. The wrapper then adds
+  exactly the missing room, which is charged as any `Bytes` is, and `take_result` copies the
+  result and frees the allocation. The next `collect` or the statement's release frees one
+  that was not taken.
+
+  `row_kind`, `row_i64`, `row_f64` and `row_bytes` read `Rows` without a call into C. They
+  convert nothing: a value of another kind is `None`. A row or column out of range fails with
+  `fail("sqlite: row index out of range")` or `fail("sqlite: column index out of range")`.
 - **Column values.** The kind comes from `sqlite3_column_type` before any conversion, so it is
   the stored one. `column_i64` of an integer, `column_f64` of a float and `column_bytes` of
   present bytes come from the row; any other read calls C for SQLite's own conversion.

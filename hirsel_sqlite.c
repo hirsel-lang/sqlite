@@ -515,9 +515,16 @@ typedef struct {
     _Atomic size_t refs;
 } Connection;
 
+/* The buffer of a result and how many of its bytes are used from each end. */
+typedef struct {
+    uint8_t *data;
+    uint64_t size, front, back;
+} Result;
+
 typedef struct {
     Connection *connection;
     sqlite3_stmt *stmt;
+    Result result;
     uint32_t columns;
     int row;
     int column_types[];
@@ -755,6 +762,7 @@ void *hsq_prepare(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint
     statement->stmt = first;
     statement->columns = columns;
     statement->row = 0;
+    statement->result = (Result){0};
     put_u32(e, columns);
     put_u32(e + 4, (uint32_t)sqlite3_bind_parameter_count(first));
     atomic_fetch_add_explicit(&connection->refs, 1, memory_order_relaxed);
@@ -972,6 +980,127 @@ finish:
     return rc;
 }
 
+/* A result is one value for each column of each row, from the front of its
+   buffer, and the text and blobs, from the back. A value is the number's 64
+   bits, or how far before the end of the buffer its bytes start, then its
+   length and its kind. So a result keeps its meaning when it is copied into a
+   buffer of another size with both ends in place. */
+enum { VALUE = 16 };
+
+static void copy_result(const Result *r, uint8_t *out, uint64_t n) {
+    if (r->front) memcpy(out, r->data, r->front);
+    if (r->back) memcpy(out + n - r->back, r->data + r->size - r->back, r->back);
+}
+
+/* Makes room for more bytes, in an allocation of the statement's when the
+   caller's buffer is full. */
+static int result_room(Statement *s, Result *r, uint64_t more, uint64_t max) {
+    uint64_t used = r->front + r->back;
+    if (used > max || more > max - used) return SQLITE_TOOBIG;
+    if (more <= r->size - used) return SQLITE_OK;
+    uint64_t size = r->size > max / 2 ? max : 2 * r->size;
+    if (size < used + more) size = used + more;
+    uint8_t *data = malloc(size);
+    if (!data) return SQLITE_NOMEM;
+    copy_result(r, data, size);
+    free(s->result.data);
+    r->data = data;
+    r->size = size;
+    s->result = *r;
+    return SQLITE_OK;
+}
+
+static int result_row(Statement *s, Result *r, uint64_t max) {
+    uint64_t at = r->front;
+    int rc = result_room(s, r, (uint64_t)VALUE * s->columns, max);
+    if (rc != SQLITE_OK) return rc;
+    r->front += (uint64_t)VALUE * s->columns;
+    for (uint32_t i = 0; i < s->columns; ++i, at += VALUE) {
+        int kind = s->column_types[i] = sqlite3_column_type(s->stmt, (int)i);
+        uint64_t word = 0;
+        int len = 0;
+        if (kind == SQLITE_INTEGER) {
+            word = (uint64_t)sqlite3_column_int64(s->stmt, (int)i);
+        } else if (kind == SQLITE_FLOAT) {
+            double real = sqlite3_column_double(s->stmt, (int)i);
+            memcpy(&word, &real, sizeof word);
+        } else if (kind != SQLITE_NULL) {
+            const void *bytes;
+            rc = value_bytes(s, i, &bytes, &len);
+            if (rc == SQLITE_OK) rc = result_room(s, r, (uint64_t)len, max);
+            if (rc != SQLITE_OK) return rc;
+            word = r->back += (uint64_t)len;
+            if (len) memcpy(r->data + r->size - word, bytes, (size_t)len);
+        }
+        put_u64(r->data + at, word);
+        put_u32(r->data + at + 8, (uint32_t)len);
+        put_u32(r->data + at + 12, (uint32_t)kind);
+    }
+    return SQLITE_OK;
+}
+
+static void drop_result(Statement *s) {
+    free(s->result.data);
+    s->result = (Result){0};
+}
+
+/* Runs the statement to its end and resets it. Returns SQLITE_DONE with the
+   result in out, SQLITE_ROW when it is larger than out and waits for
+   hsq_take_result, the error's code, or a queued bind's code negated as hsq_step
+   does. e receives the number of rows and the result's size, or the error. */
+int32_t hsq_collect(void *handle, uint32_t rewind, const uint8_t *binds, uint64_t binds_len,
+                    uint64_t max, uint8_t *out, uint64_t n, uint8_t *e, uint64_t e_len) {
+    Statement *s = handle;
+    if (e_len < 260) return SQLITE_MISUSE;
+    sqlite3 *db = s->connection->db;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    drop_result(s);
+    int rc = bind_queued(s, rewind != 0, binds, binds_len);
+    if (rc != SQLITE_OK) {
+        rc = -database_error(db, e, e_len, rc);
+        goto finish;
+    }
+    Result r = {.data = out, .size = n};
+    uint64_t rows = 0;
+    int refused = SQLITE_OK;
+    while (refused == SQLITE_OK && (rc = sqlite3_step(s->stmt)) == SQLITE_ROW) {
+        s->row = sqlite3_column_count(s->stmt) == (int)s->columns;
+        refused = s->row ? result_row(s, &r, max) : SQLITE_SCHEMA;
+        ++rows;
+    }
+    s->row = 0;
+    if (refused == SQLITE_OK && rc != SQLITE_DONE) {
+        rc = database_error(db, e, e_len, rc);
+        sqlite3_reset(s->stmt);
+    } else {
+        /* Ending a statement early can still commit, and so can fail. */
+        rc = sqlite3_reset(s->stmt);
+        if (rc != SQLITE_OK) {
+            rc = database_error(db, e, e_len, rc);
+        } else if (refused != SQLITE_OK) {
+            rc = record_error(e, e_len, refused, sqlite3_errstr(refused));
+        } else {
+            put_u64(e, rows);
+            put_u64(e + 8, r.front + r.back);
+            if (s->result.data) s->result = r;
+            rc = s->result.data ? SQLITE_ROW : SQLITE_DONE;
+        }
+    }
+    if (rc != SQLITE_ROW) drop_result(s);
+finish:
+    sqlite3_mutex_leave(mutex);
+    return rc;
+}
+
+int32_t hsq_take_result(void *handle, uint8_t *out, uint64_t n) {
+    Statement *s = handle;
+    if (!s->result.data || n < s->result.front + s->result.back) return SQLITE_MISUSE;
+    copy_result(&s->result, out, n);
+    drop_result(s);
+    return SQLITE_OK;
+}
+
 int32_t hsq_reset(void *handle, uint8_t *e, uint64_t e_len) {
     Statement *s = handle;
     sqlite3 *db = s->connection->db;
@@ -988,6 +1117,7 @@ int32_t hsq_finalize(void *handle) {
     Statement *s = handle;
     int rc = sqlite3_finalize(s->stmt);
     int closed = release_connection(s->connection);
+    drop_result(s);
     free(s);
     return rc == SQLITE_OK ? closed : rc;
 }

@@ -75,6 +75,22 @@ pub fn step(
     mut out: Bytes,
 ) -> i32 waits
 
+pub fn collect(
+    f: Foreign[sqlite.Sqlite],
+    s: foreign.Ptr[sqlite.StmtHandle],
+    rewind: u32,
+    binds: Bytes,
+    max: u64,
+    mut out: Bytes,
+    mut e: Bytes,
+) -> i32 waits
+
+pub fn take_result(
+    f: Foreign[sqlite.Sqlite],
+    s: foreign.Ptr[sqlite.StmtHandle],
+    mut out: Bytes,
+) -> i32 waits
+
 pub fn column_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> i64 waits
 
 pub fn column_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> f64 waits

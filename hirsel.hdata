@@ -27,17 +27,17 @@ pkg_v1.Workspace(members: ["tests", "tests/journal", "tests/speedtest1"], root_p
                     ArchiveFile(
                         target: "x86_64-unknown-linux-gnu",
                         file: "libhirsel_sqlite.a",
-                        sha256: "7b2be250cce5a1bc799de633980d2d7af918aeb57828952bf14a96562a28440d",
+                        sha256: "b3bfb4c1f7812fd0053ac37fb67908bca0bb3b1c041a8471463479e9fb2e0ee2",
                     ),
                     ArchiveFile(
                         target: "aarch64-unknown-linux-gnu",
                         file: "libhirsel_sqlite-aarch64-unknown-linux-gnu.a",
-                        sha256: "2d634be8ed8673181903b130054f84ceb7b8c15aeee8c0e5f69b90ebdb3bce59",
+                        sha256: "d87303b90804f24ccec703cf4267e5f7e38d9b362ba54e04b529f7adee0cc59a",
                     ),
                     ArchiveFile(
                         target: "aarch64-apple-darwin",
                         file: "libhirsel_sqlite-aarch64-apple-darwin.a",
-                        sha256: "b7271e1eee2f744b57f7e22900fa265ea5065574ffecce4c245b8998f31479f6",
+                        sha256: "38098aaa76a80deb4555f8326431a6eb62583792b5b4d12f0728e47842de6351",
                     ),
                 ],
             ),

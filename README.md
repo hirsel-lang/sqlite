@@ -12,6 +12,18 @@ hirsel add github:hirsel-lang/sqlite
 parameter. See the [package specification](SPEC.md) and
 [verification notes](VERIFICATION.md).
 
+`step` reads one row at a time. When a result is small and wanted whole, `collect` reads it in
+one call, which is much cheaper in a program with several tasks:
+
+```hirsel unbuilt
+let mut rows = sqlite.rows()
+sqlite.bind_i64(mut statement, 1, customer)?
+sqlite.collect(mut statement, mut rows, 65536)?     // an error if the rows need more
+for row in 0u64 .. sqlite.row_count(rows) {
+    let total = option.unwrap(sqlite.row_i64(rows, row, 0))
+}
+```
+
 The checked-in archives target Linux x86_64, Linux aarch64 and macOS arm64.
 [build.sh](build.sh) regenerates them using SQLite 3.54.1, the pinned LLVM
 toolchain, Linux sysroots for both architectures with the headers of Debian's
