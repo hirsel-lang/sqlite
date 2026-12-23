@@ -20,8 +20,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
     with:
-      seed: bootstrap-d273a171
-      seed-sha256: 02f5814e9f9b7ccfe7e20e2467185fdc2b4fef3702508156ac2e5f98a6f3119e
+      seed: bootstrap-f6e2ac89
+      seed-sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
       tests: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs
         tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock

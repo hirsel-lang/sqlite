@@ -125,8 +125,7 @@ def main():
         )
         subprocess.run(
             [compiler, "build", "tests", "--frozen",
-             "--grant", "Stdin", "--grant", "Stdout",
-             "--dir", "direct", "-o", exe.relative_to(ROOT)],
+             "-o", exe.relative_to(ROOT)],
             cwd=ROOT, check=True,
         )
         subprocess.run([exe, "init"], cwd=root, check=True)
