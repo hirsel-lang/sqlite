@@ -56,7 +56,9 @@ pub opaque resource type Stmt: send {
     binds: Bytes,
     row: Bytes,
     numbers_as_text: bool,
-    result_room: u64
+    result_room: u64,
+    // The last run was a short read, so collect_now is worth a call.
+    short: bool
 } drop(s) {
     let _ = native.finalize(s.f, s.p)
 }
@@ -156,9 +158,10 @@ pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError] waits {
             row: take e,
             numbers_as_text: false,
             result_room: HELD,
+            short: false,
         ) {
             Ok(take stmt) => Ok(take stmt),
-            Error((_, (grant, handle, _, _, _, _, _, _, _))) => {
+            Error((_, (grant, handle, _, _, _, _, _, _, _, _))) => {
                 let _ = native.finalize(grant, handle)
                 Error(handle_capacity())
             },
@@ -346,7 +349,16 @@ pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteE
         let missing = room - list.len(out.data)
         list.fill(mut out.data, missing, 0)
     }
-    let rc = native.collect(s.f, s.p, rewind, s.binds, max_bytes, mut out.data, mut s.row)
+    let mut rc = 0i32
+    if s.short {
+        // Unlike a call that waits, collect_now is not a cancellation point.
+        task.check_cancel()
+        rc = native.collect_now(s.f, s.p, rewind, s.binds, max_bytes, mut out.data, mut s.row)
+    }
+    if rc == 0 {
+        rc = native.collect(s.f, s.p, rewind, s.binds, max_bytes, mut out.data, mut s.row)
+    }
+    s.short = false
     if rc < 0 {
         return Error(read_error(s.row))
     }
@@ -357,6 +369,8 @@ pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteE
     }
     let count: u64 = list.word_le(s.row, 0)
     let size: u64 = list.word_le(s.row, 8)
+    let short: u32 = list.word_le(s.row, 16)
+    s.short = rc == 101 && short == 1
     if rc == 100 {
         let missing = size - list.len(out.data)
         list.fill(mut out.data, missing, 0)
@@ -569,6 +583,7 @@ pub fn finalize(take s: Stmt) -> Result[(), SqliteError] waits {
         row: _,
         numbers_as_text: _,
         result_room: _,
+        short: _,
     ) = take s
     let rc = native.finalize(f, p)
     if rc == 0 {

@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #ifndef __APPLE__
 #include <sys/syscall.h>
 #endif
@@ -27,8 +28,31 @@ static int init_code = SQLITE_ERROR;
 
 static void initialize(void) { init_code = os_initialize(); }
 
+/* What the authorizer tells and learns while the connection prepares a statement,
+   which a step does again after a schema change. */
+typedef struct {
+    /* hsq_collect_now is running, which prepares nothing. */
+    bool refuse;
+    /* The statement must not run in hsq_collect_now. */
+    bool unbounded;
+} Prepare;
+
 static int authorize(void *ctx, int op, const char *a, const char *b, const char *schema, const char *trigger) {
-    (void)ctx; (void)schema; (void)trigger;
+    (void)schema; (void)trigger;
+    Prepare *prepare = ctx;
+    if (prepare->refuse) return SQLITE_DENY;
+    /* One step of a pragma can read the whole database, and one call of most of these
+       takes the product of its arguments' lengths. A random value must not depend on
+       a run that was given up. */
+    if (op == SQLITE_PRAGMA) prepare->unbounded = true;
+    if (op == SQLITE_FUNCTION && b != NULL) {
+        const char *unbounded[] = {
+            "like", "glob", "instr", "replace", "trim", "ltrim", "rtrim", "json_patch",
+            "jsonb_patch", "random", "randomblob",
+        };
+        for (size_t i = 0; i < sizeof unbounded / sizeof unbounded[0]; ++i)
+            if (strcasecmp(b, unbounded[i]) == 0) prepare->unbounded = true;
+    }
     if (op == SQLITE_ATTACH || op == SQLITE_DETACH) return SQLITE_DENY;
     if (op == SQLITE_PRAGMA && a != NULL) {
         const char *blocked[] = {
@@ -55,6 +79,9 @@ typedef struct {
     sqlite3_vfs vfs;
     int root;
     bool writable;
+    /* hsq_collect_now is running: what a reader calls and could wait refuses instead. */
+    bool now;
+    unsigned reads;
     char leaf[201];
     char name[48];
 } DirVfs;
@@ -131,14 +158,34 @@ static int set_lock(int fd, short type, off_t at, off_t len, int error) {
     return (errno == EAGAIN || errno == EACCES) ? SQLITE_BUSY : error;
 }
 
+/* The most hsq_collect_now does before it gives the statement up: its steps with
+   PAGE_STEPS for each page, the reads from the system's page cache, the bytes of
+   one value or of the result, and the steps on a connection between two calls
+   that let other tasks run. */
+enum { NOW_STEPS = 4000, PAGE_STEPS = 4, NOW_READS = 16, NOW_BYTES = 65536, NOW_TURN = 16000 };
+
+static ssize_t read_some(const DirFile *file, uint8_t *p, size_t length, sqlite3_int64 offset) {
+    if (!file->dir || !file->dir->now) return pread(file->fd, p, length, offset);
+#ifdef RWF_NOWAIT
+    if (file->dir->reads < NOW_READS) {
+        ++file->dir->reads;
+        struct iovec to = {p, length};
+        return preadv2(file->fd, &to, 1, offset, RWF_NOWAIT);
+    }
+#endif
+    errno = EAGAIN;
+    return -1;
+}
+
 static int disk_read(sqlite3_file *base, void *data, int length, sqlite3_int64 offset) {
     const DirFile *file = (const DirFile *)base;
     if (offset < 0 || length < 0 || offset > INT64_MAX - length) return SQLITE_IOERR_READ;
     uint8_t *p = data;
     while (length) {
-        ssize_t n = pread(file->fd, p, (size_t)length, offset);
+        ssize_t n = read_some(file, p, (size_t)length, offset);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) return SQLITE_IOERR_READ;
+        /* Linux 5.9 and 5.10 can return 0 for a page that is not in memory. */
+        if (n < 0 || (n == 0 && file->dir && file->dir->now)) return SQLITE_IOERR_READ;
         if (n == 0) {
             memset(p, 0, (size_t)length);
             return SQLITE_IOERR_SHORT_READ;
@@ -280,6 +327,7 @@ static int disk_shm_map(sqlite3_file *base, int page, int length, int extend, vo
     if (!file->dir->writable) return SQLITE_IOERR_SHMOPEN;
     if (page < 0 || length <= 0) return SQLITE_IOERR_SHMSIZE;
     if (file->shm < 0) {
+        if (file->dir->now) return SQLITE_IOERR_SHMOPEN;
         int rc = open_shm(file);
         if (rc != SQLITE_OK) return rc;
     }
@@ -289,6 +337,7 @@ static int disk_shm_map(sqlite3_file *base, int page, int length, int extend, vo
         *out = file->maps[index].address;
         return SQLITE_OK;
     }
+    if (file->dir->now) return SQLITE_IOERR_SHMMAP;
     off_t offset = (off_t)page * length;
     off_t end = offset + length;
     struct stat stat;
@@ -420,6 +469,7 @@ static int reject_super_journal(const DirFile *file, off_t size) {
 static int dir_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *base, int flags, int *out) {
     base->pMethods = NULL;
     const DirVfs *dir = vfs->pAppData;
+    if (name && dir->now) return SQLITE_CANTOPEN;
     if (flags & SQLITE_OPEN_SUPER_JOURNAL) return SQLITE_CANTOPEN;
     if (!dir->writable && (flags & (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)))
         return SQLITE_CANTOPEN;
@@ -463,6 +513,8 @@ static int dir_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *base, int 
 static int dir_access(sqlite3_vfs *vfs, const char *name, int flags, int *out) {
     const DirVfs *dir = vfs->pAppData;
     *out = 0;
+    /* Every read under a rollback journal looks for a hot one here. */
+    if (dir->now) return SQLITE_IOERR_ACCESS;
     if (file_kind(dir, name) == INVALID || (flags == SQLITE_ACCESS_READWRITE && !dir->writable))
         return SQLITE_OK;
     int fd = beneath(dir, name + 1, PATH_ONLY);
@@ -495,8 +547,7 @@ static int dir_path(sqlite3_vfs *vfs, const char *name, int length, char *out) {
 /* SQLite's only sleeper here is its finite WAL read retry: no busy handler is
    installed and the authorizer refuses setting busy_timeout. */
 static int dir_sleep(sqlite3_vfs *vfs, int microseconds) {
-    (void)vfs;
-    if (microseconds <= 0) return 0;
+    if (microseconds <= 0 || ((const DirVfs *)vfs->pAppData)->now) return 0;
     struct timespec left = {microseconds / 1000000, (long)(microseconds % 1000000) * 1000};
     while (nanosleep(&left, &left) != 0 && errno == EINTR) {}
     return microseconds;
@@ -513,6 +564,9 @@ typedef struct {
     sqlite3 *db;
     DirVfs *dir;
     _Atomic size_t refs;
+    /* Steps hsq_collect_now has taken since hsq_collect last ran. */
+    unsigned turn;
+    Prepare prepare;
 } Connection;
 
 /* The buffer of a result and how many of its bytes are used from each end. */
@@ -527,6 +581,10 @@ typedef struct {
     Result result;
     uint32_t columns;
     int row;
+    /* The steps of the last run, and the runs to wait after a refusal before
+       hsq_collect_now is worth another try. */
+    unsigned steps, wait, refused;
+    bool unbounded;
     int column_types[];
 } Statement;
 
@@ -563,10 +621,16 @@ static int release_connection(Connection *connection) {
 
 static Connection *open_connection(const char *name, int flags, DirVfs *dir,
                                    uint8_t *e, uint64_t e_len) {
+    Connection *connection = calloc(1, sizeof *connection);
+    if (!connection) {
+        database_error(NULL, e, e_len, SQLITE_NOMEM);
+        release_dir(dir);
+        return NULL;
+    }
     sqlite3 *db = NULL;
     int code = sqlite3_open_v2(name, &db, flags | SQLITE_OPEN_EXRESCODE,
                               dir ? dir->name : "hirsel-none");
-    if (code == SQLITE_OK) code = sqlite3_set_authorizer(db, authorize, NULL);
+    if (code == SQLITE_OK) code = sqlite3_set_authorizer(db, authorize, &connection->prepare);
     if (code == SQLITE_OK) {
         int trusted = -1;
         code = sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, &trusted);
@@ -576,13 +640,7 @@ static Connection *open_connection(const char *name, int flags, DirVfs *dir,
         database_error(db, e, e_len, code);
         if (db) sqlite3_close(db);
         release_dir(dir);
-        return NULL;
-    }
-    Connection *connection = malloc(sizeof *connection);
-    if (!connection) {
-        database_error(NULL, e, e_len, SQLITE_NOMEM);
-        sqlite3_close(db);
-        release_dir(dir);
+        free(connection);
         return NULL;
     }
     connection->db = db;
@@ -730,10 +788,12 @@ void *hsq_prepare(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint
     sqlite3_mutex_enter(mutex);
     sqlite3_stmt *first = NULL;
     Statement *statement = NULL;
+    bool unbounded = false;
     const char *p = (const char *)sql;
     int len = (int)n;
     while (len > 0) {
         sqlite3_stmt *stmt = NULL;
+        if (!first) connection->prepare.unbounded = false;
         int rc = next_statement(db, &p, &len, SQLITE_PREPARE_PERSISTENT, &stmt);
         if (rc != SQLITE_OK) {
             database_error(db, e, e_len, rc);
@@ -747,6 +807,7 @@ void *hsq_prepare(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint
             goto finish;
         }
         first = stmt;
+        unbounded = connection->prepare.unbounded;
     }
     if (!first) {
         record_error(e, e_len, SQLITE_ERROR, "sqlite: no statement");
@@ -762,6 +823,8 @@ void *hsq_prepare(void *handle, const uint8_t *sql, uint64_t n, uint8_t *e, uint
     statement->stmt = first;
     statement->columns = columns;
     statement->row = 0;
+    statement->steps = statement->wait = statement->refused = 0;
+    statement->unbounded = unbounded;
     statement->result = (Result){0};
     put_u32(e, columns);
     put_u32(e + 4, (uint32_t)sqlite3_bind_parameter_count(first));
@@ -953,6 +1016,14 @@ static void write_row(Statement *s, int numbers_as_text, uint8_t *out, uint64_t 
 
 /* Returns the step's code, or a queued bind's code negated when one failed and
    the statement did not step. */
+static int step(Statement *s) {
+    Prepare *prepare = &s->connection->prepare;
+    prepare->unbounded = false;
+    int rc = sqlite3_step(s->stmt);
+    if (prepare->unbounded) s->unbounded = true;
+    return rc;
+}
+
 int32_t hsq_step(void *handle, uint32_t rewind, uint32_t numbers_as_text,
                  const uint8_t *binds, uint64_t binds_len, uint8_t *out, uint64_t n) {
     Statement *s = handle;
@@ -966,7 +1037,7 @@ int32_t hsq_step(void *handle, uint32_t rewind, uint32_t numbers_as_text,
         rc = -database_error(db, out, n, rc);
         goto finish;
     }
-    rc = sqlite3_step(s->stmt);
+    rc = step(s);
     s->row = rc == SQLITE_ROW && sqlite3_column_count(s->stmt) == (int)s->columns;
     if (s->row) {
         write_row(s, numbers_as_text != 0, out, n);
@@ -1044,27 +1115,25 @@ static void drop_result(Statement *s) {
     s->result = (Result){0};
 }
 
-/* Runs the statement to its end and resets it. Returns SQLITE_DONE with the
-   result in out, SQLITE_ROW when it is larger than out and waits for
-   hsq_take_result, the error's code, or a queued bind's code negated as hsq_step
-   does. e receives the number of rows and the result's size, or the error. */
-int32_t hsq_collect(void *handle, uint32_t rewind, const uint8_t *binds, uint64_t binds_len,
-                    uint64_t max, uint8_t *out, uint64_t n, uint8_t *e, uint64_t e_len) {
-    Statement *s = handle;
-    if (e_len < 260) return SQLITE_MISUSE;
+static unsigned take_steps(Statement *s) {
+    int pages = 0, other = 0;
+    sqlite3_db_status(s->connection->db, SQLITE_DBSTATUS_CACHE_HIT, &pages, &other, 1);
+    uint64_t steps = (unsigned)sqlite3_stmt_status(s->stmt, SQLITE_STMTSTATUS_VM_STEP, 1)
+        + (uint64_t)PAGE_STEPS * (unsigned)pages;
+    return steps < UINT_MAX ? (unsigned)steps : UINT_MAX;
+}
+
+/* The caller holds the connection's mutex. */
+static int collect(Statement *s, uint32_t rewind, const uint8_t *binds, uint64_t binds_len,
+                   uint64_t max, uint8_t *out, uint64_t n, uint8_t *e, uint64_t e_len) {
     sqlite3 *db = s->connection->db;
-    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
-    sqlite3_mutex_enter(mutex);
     drop_result(s);
     int rc = bind_queued(s, rewind != 0, binds, binds_len);
-    if (rc != SQLITE_OK) {
-        rc = -database_error(db, e, e_len, rc);
-        goto finish;
-    }
+    if (rc != SQLITE_OK) return -database_error(db, e, e_len, rc);
     Result r = {.data = out, .size = n};
     uint64_t rows = 0;
     int refused = SQLITE_OK;
-    while (refused == SQLITE_OK && (rc = sqlite3_step(s->stmt)) == SQLITE_ROW) {
+    while (refused == SQLITE_OK && (rc = step(s)) == SQLITE_ROW) {
         s->row = sqlite3_column_count(s->stmt) == (int)s->columns;
         refused = s->row ? result_row(s, &r, max) : SQLITE_SCHEMA;
         ++rows;
@@ -1088,6 +1157,75 @@ int32_t hsq_collect(void *handle, uint32_t rewind, const uint8_t *binds, uint64_
         }
     }
     if (rc != SQLITE_ROW) drop_result(s);
+    return rc;
+}
+
+/* Runs the statement to its end and resets it. Returns SQLITE_DONE with the
+   result in out, SQLITE_ROW when it is larger than out and waits for
+   hsq_take_result, the error's code, or a queued bind's code negated as hsq_step
+   does. e receives the number of rows, the result's size, and whether
+   hsq_collect_now is worth a try next, or the error. */
+int32_t hsq_collect(void *handle, uint32_t rewind, const uint8_t *binds, uint64_t binds_len,
+                    uint64_t max, uint8_t *out, uint64_t n, uint8_t *e, uint64_t e_len) {
+    Statement *s = handle;
+    if (e_len < 260) return SQLITE_MISUSE;
+    sqlite3 *db = s->connection->db;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    s->connection->turn = 0;
+    take_steps(s);
+    int rc = collect(s, rewind, binds, binds_len, max, out, n, e, e_len);
+    s->steps = take_steps(s);
+    if (s->wait) --s->wait;
+    if (rc == SQLITE_DONE)
+        put_u32(e + 16, s->connection->dir && !s->unbounded && !s->wait && s->steps <= NOW_STEPS
+                            && sqlite3_stmt_readonly(s->stmt) && sqlite3_get_autocommit(db));
+    sqlite3_mutex_leave(mutex);
+    return rc;
+}
+
+static int stop_now(void *unused) {
+    (void)unused;
+    return 1;
+}
+
+/* hsq_collect on the caller's thread, for a statement that only reads and whose
+   last run was short. It never waits: not for the connection, a lock or the disk.
+   Returns SQLITE_DONE with the result, or SQLITE_OK when it gave up, for any
+   reason, and then the statement is as it was and hsq_collect runs it. */
+int32_t hsq_collect_now(void *handle, uint32_t rewind, const uint8_t *binds, uint64_t binds_len,
+                        uint64_t max, uint8_t *out, uint64_t n, uint8_t *e, uint64_t e_len) {
+    Statement *s = handle;
+    Connection *connection = s->connection;
+    sqlite3 *db = connection->db;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    DirVfs *dir = connection->dir;
+    if (e_len < 260 || !dir || sqlite3_mutex_try(mutex) != SQLITE_OK) return SQLITE_OK;
+    int rc = SQLITE_OK;
+    if (connection->turn + s->steps > NOW_TURN || s->unbounded || !sqlite3_stmt_readonly(s->stmt)
+        || !sqlite3_get_autocommit(db))
+        goto finish;
+    if (max > n) max = n;
+    if (max > NOW_BYTES) max = NOW_BYTES;
+    dir->now = connection->prepare.refuse = true;
+    dir->reads = 0;
+    int length = sqlite3_limit(db, SQLITE_LIMIT_LENGTH, NOW_BYTES);
+    take_steps(s);
+    sqlite3_progress_handler(db, NOW_STEPS, stop_now, NULL);
+    rc = collect(s, rewind, binds, binds_len, max, out, n, e, e_len);
+    sqlite3_progress_handler(db, 0, NULL, NULL);
+    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, length);
+    dir->now = connection->prepare.refuse = false;
+    s->steps = take_steps(s);
+    connection->turn += s->steps;
+    if (rc == SQLITE_DONE) {
+        s->refused = 0;
+        put_u32(e + 16, s->steps <= NOW_STEPS);
+    } else {
+        rc = SQLITE_OK;
+        if (s->refused < 8) ++s->refused;
+        s->wait = 1u << s->refused;
+    }
 finish:
     sqlite3_mutex_leave(mutex);
     return rc;

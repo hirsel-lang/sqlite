@@ -37,9 +37,13 @@ if [ -n "$test_root" ]; then
     "$llvm/bin/llvm-objcopy" \
         --globalize-symbol=sqlite3_auto_extension --globalize-symbol=sqlite3_db_config \
         --globalize-symbol=sqlite3_db_status --globalize-symbol=sqlite3_file_control \
-        --globalize-symbol=sqlite3_vfs_find libhirsel_sqlite.a "$stage/test.a"
+        --globalize-symbol=sqlite3_vfs_find --globalize-symbol=sqlite3_db_mutex \
+        --globalize-symbol=sqlite3_mutex_enter --globalize-symbol=sqlite3_mutex_leave \
+        libhirsel_sqlite.a "$stage/test.a"
     "$llvm/bin/clang" -std=c11 -Wall -Wextra -Werror -I "$stage" native_laws.c \
-        "$stage/test.a" -Wl,--wrap=fcntl -lpthread -lm -o "$stage/native-laws"
+        "$stage/test.a" -Wl,--wrap=fcntl,--wrap=pread,--wrap=preadv2,--wrap=pwrite \
+        -Wl,--wrap=fsync,--wrap=syscall,--wrap=ftruncate,--wrap=unlinkat \
+        -Wl,--wrap=nanosleep,--wrap=pthread_mutex_lock -lpthread -lm -o "$stage/native-laws"
     test_dir=$(mktemp -d "$test_root/sqlite-laws.XXXXXX")
     (cd "$test_dir" && ulimit -c 0 && "$stage/native-laws")
     exit

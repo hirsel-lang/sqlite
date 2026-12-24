@@ -86,7 +86,7 @@ calls `sqlite3_close(db)` once. Temporary storage is in memory (`SQLITE_TEMP_STO
 The public API, in module `sqlite`:
 
 The foreign module `native`, prefix `hsq_`, has exactly these functions. Every one is `waits`
-except `errstr`, and every `e` is an error buffer:
+except `errstr` and `collect_now`, and every `e` is an error buffer:
 
 - **Contract.** Every public function that passes a handle is `waits`, `bind_` and `column_`
   included: under the serialized mutex a call can wait for a long query on another statement
@@ -104,7 +104,29 @@ except `errstr`, and every `e` is an error buffer:
   later row is computed before it is asked for.
   `collect` makes one call for a whole result, or two when the result is larger than the room
   that the wrapper gave it, so beside other tasks a result of N rows costs one or two
-  hand-offs, not N + 1.
+  hand-offs, not N + 1. A short read costs none:
+- **Short reads.** `collect_now` does what `collect` does on the scheduler's own thread, since
+  a hand-off costs more than most point queries. It is not `waits`, so it must be bounded and
+  must not block (FFI-7). It does not guess that a run is short: it stops the run and returns
+  0 where the run would wait or grow long, and the wrapper then calls `collect`, which starts
+  from the beginning. Giving up changes nothing that a program can observe. The wrapper checks
+  for a cancellation first, so `collect` stays a cancellation point.
+
+  The wrapper tries it only when the statement's last `collect` said to: the database is in a
+  directory, the statement only reads, no transaction is open, and the run took at most 4000
+  steps, where a step is one of SQLite's virtual machine and a page found in the cache counts
+  as four. A pragma never qualifies, nor does a statement that calls `like`, `glob`, `instr`,
+  `replace`, `trim`, `ltrim`, `rtrim` or `json_patch`, whose time is a product of two lengths,
+  or `random` or `randomblob`, whose next value a stopped run would use up.
+
+  The run gives up when another task is in the connection, when it needs a page that is in
+  neither SQLite's cache nor the system's (`preadv2` with `RWF_NOWAIT`; on macOS any file
+  read), after 16 reads of a file, after 4000 steps, for a value or a result over 65536 bytes or
+  over the room it was given, when the schema has changed, when it has to look for a hot
+  journal, which every read does without a write-ahead log, when it must open or map a file, and
+  for any error. After a statement has given up n times in a row it is not tried for 2ⁿ
+  runs, at most 256. Once the short reads of a connection add up to 16000 steps, the next
+  `collect` waits, so that a task that only queries does not hold up the others.
 - **SQL text.** `exec` and `prepare` pass `sql` as an immutable loan of exactly its bytes, and
   the adapter never calls a SQLite routine that reads to a terminator (`sqlite3_exec`
   included). Before C runs, the wrapper refuses a `sql` that holds a zero byte with

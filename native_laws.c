@@ -5,12 +5,15 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { WAL_REGION = 32768, DEADMAN = 128 };
@@ -225,6 +228,195 @@ static void wal_sleep(int dir) {
     assert(hsq_close(handle) == SQLITE_OK);
 }
 
+// Set while hsq_collect_now runs. Nothing it calls may then wait.
+static int nowait;
+// What a read that must not wait reports: what the kernel does, a page that is not in
+// memory, a part of it, or Linux 5.9's 0.
+static enum { AS_IS, ABSENT, PART, ZERO } cached;
+
+#define MAY_WAIT(type, name, parameters, arguments) \
+    extern type __real_##name parameters; \
+    type __wrap_##name parameters { \
+        assert(!nowait); \
+        return __real_##name arguments; \
+    }
+MAY_WAIT(ssize_t, pread, (int fd, void *p, size_t n, off_t at), (fd, p, n, at))
+MAY_WAIT(ssize_t, pwrite, (int fd, const void *p, size_t n, off_t at), (fd, p, n, at))
+MAY_WAIT(int, fsync, (int fd), (fd))
+MAY_WAIT(int, ftruncate, (int fd, off_t size), (fd, size))
+MAY_WAIT(int, unlinkat, (int fd, const char *name, int flags), (fd, name, flags))
+MAY_WAIT(int, nanosleep, (const struct timespec *t, struct timespec *left), (t, left))
+MAY_WAIT(long, syscall, (long call, long a, long b, long c, long d), (call, a, b, c, d))
+
+extern int __real_pthread_mutex_lock(pthread_mutex_t *mutex);
+int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex) {
+    if (!nowait) return __real_pthread_mutex_lock(mutex);
+    assert(pthread_mutex_trylock(mutex) == 0);
+    return 0;
+}
+
+ssize_t __wrap_preadv2(int fd, const struct iovec *to, int count, off_t at, int flags) {
+    assert(nowait && count == 1 && flags == RWF_NOWAIT);
+    if (cached == ZERO) return 0;
+    if (cached == ABSENT) {
+        errno = EAGAIN;
+        return -1;
+    }
+    // tmpfs, where the laws run, may not know the flag.
+    return __real_pread(fd, to->iov_base, cached == PART && to->iov_len > 300 ? 300 : to->iov_len, at);
+}
+
+static void run_sql(void *handle, const char *sql) {
+    assert(hsq_exec(handle, (const uint8_t *)sql, strlen(sql), error, sizeof error) == SQLITE_OK);
+}
+
+static void *prepared(void *handle, const char *sql) {
+    void *s = hsq_prepare(handle, (const uint8_t *)sql, strlen(sql), error, sizeof error);
+    assert(s);
+    return s;
+}
+
+static uint8_t result[131072];
+
+static int collect(int32_t (*call)(void *, uint32_t, const uint8_t *, uint64_t, uint64_t, uint8_t *,
+                                   uint64_t, uint8_t *, uint64_t), void *s, int64_t bind) {
+    uint8_t binds[16] = {1, 0, 0, 0, SQLITE_INTEGER};
+    memcpy(binds + 8, &bind, sizeof bind);
+    memset(result, 0xa5, sizeof result);
+    nowait = call == hsq_collect_now;
+    int rc = call(s, 1, binds, sizeof binds, sizeof result, result, sizeof result, error, sizeof error);
+    nowait = 0;
+    return rc;
+}
+
+static int64_t first_integer(void) {
+    int64_t value;
+    assert(error[0] == 1 && result[12] == SQLITE_INTEGER);
+    memcpy(&value, result, sizeof value);
+    return value;
+}
+
+static void waits(void *s, int64_t bind, int64_t expected) {
+    assert(collect(hsq_collect, s, bind) == SQLITE_DONE && first_integer() == expected);
+}
+
+static void gives(void *s, int64_t bind, int64_t expected) {
+    assert(collect(hsq_collect_now, s, bind) == SQLITE_DONE && first_integer() == expected);
+}
+
+static void gives_up(void *s, int64_t bind, int64_t expected) {
+    assert(collect(hsq_collect_now, s, bind) == SQLITE_OK);
+    waits(s, bind, expected);
+}
+
+static int held[2], release[2];
+
+static void *hold_connection(void *db) {
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    signal_peer(held[1]);
+    wait_for_peer(release[0]);
+    sqlite3_mutex_leave(mutex);
+    return NULL;
+}
+
+static void collect_without_waiting(int dir) {
+    void *writer = open_directory(dir);
+    run_sql(writer, "pragma page_size = 512; pragma journal_mode = wal;"
+                    "create table t(x); insert into t values (1); create view v as select 5 y");
+    void *reader = open_directory(dir);
+    sqlite3 *db = opened;
+    void *s = prepared(reader, "select sum(x) from t where x >= ?1");
+    waits(s, 0, 1);
+    gives(s, 0, 1);
+    gives(s, 1, 1);
+
+    // Each commit of the other connection makes the reader read a page again.
+    run_sql(writer, "insert into t values (10)");
+    gives(s, 0, 11);
+    run_sql(writer, "insert into t values (100)");
+    cached = PART;
+    gives(s, 0, 111);
+    run_sql(writer, "insert into t values (1000)");
+    cached = ABSENT;
+    gives_up(s, 0, 1111);
+    run_sql(writer, "insert into t values (10000)");
+    cached = ZERO;
+    gives_up(s, 0, 11111);
+    cached = AS_IS;
+    gives(s, 1000, 11000);
+
+    assert(pipe(held) == 0 && pipe(release) == 0);
+    pthread_t holder;
+    assert(pthread_create(&holder, NULL, hold_connection, db) == 0);
+    wait_for_peer(held[0]);
+    assert(collect(hsq_collect_now, s, 0) == SQLITE_OK);
+    signal_peer(release[1]);
+    assert(pthread_join(holder, NULL) == 0);
+    waits(s, 0, 11111);
+
+    // An error of a read in a transaction could end the transaction.
+    run_sql(reader, "begin");
+    gives_up(s, 0, 11111);
+    run_sql(reader, "commit");
+
+    run_sql(writer, "create index i on t(x)");
+    gives_up(s, 0, 11111);
+    gives(s, 0, 11111);
+
+    // Rebuilding the index of the log reads the whole log.
+    int fd = openat(dir, sidecar, O_RDWR);
+    assert(fd >= 0 && __real_pwrite(fd, (char[96]){0}, 96, 0) == 96 && close(fd) == 0);
+    gives_up(s, 0, 11111);
+
+    void *count = prepared(reader, "with recursive c(x) as (select 1 union all select x + 1 from c"
+                                   " where x < ?1) select count(*) from c");
+    waits(count, 3, 3);
+    gives(count, 3, 3);
+    gives_up(count, 1000000, 1000000);
+    void *value = prepared(reader, "select length(hex(zeroblob(?1)))");
+    waits(value, 1, 2);
+    gives(value, 1, 2);
+    gives_up(value, 50000, 100000);
+    void *values = prepared(reader, "select 1, zeroblob(?1), zeroblob(?1)");
+    waits(values, 1, 1);
+    gives(values, 1, 1);
+    gives_up(values, 40000, 1);
+
+    // Statements whose steps bound nothing, one of them only since its view changed.
+    void *like = prepared(reader, "select ?1 like '1'");
+    waits(like, 1, 1);
+    gives_up(like, 1, 1);
+    void *view = prepared(reader, "select y from v where ?1");
+    waits(view, 1, 5);
+    gives(view, 1, 5);
+    run_sql(writer, "drop view v; create view v as select 2 + ('a' like 'a') y");
+    waits(view, 1, 3);
+    gives_up(view, 1, 3);
+    void *insert = prepared(reader, "insert into t values (?1) returning x");
+    waits(insert, 7, 7);
+    gives_up(insert, 7, 7);
+    waits(s, 0, 11125);
+
+    // A page of the database file that a read calls empty would be a page of zeros.
+    run_sql(writer, "pragma wal_checkpoint(truncate)");
+    cached = ZERO;
+    gives_up(s, 0, 11125);
+    cached = AS_IS;
+
+    void *statements[] = {s, count, value, values, like, view, insert};
+    for (size_t i = 0; i < sizeof statements / sizeof statements[0]; ++i)
+        assert(hsq_finalize(statements[i]) == SQLITE_OK);
+    assert(hsq_close(reader) == SQLITE_OK);
+
+    // A rollback journal takes locks and looks for a hot journal in every read.
+    run_sql(writer, "pragma journal_mode = delete");
+    s = prepared(writer, "select sum(x) from t where x >= ?1");
+    waits(s, 0, 11125);
+    gives_up(s, 0, 11125);
+    assert(hsq_finalize(s) == SQLITE_OK && hsq_close(writer) == SQLITE_OK);
+}
+
 int main(void) {
     static const struct {
         const char *name;
@@ -237,6 +429,7 @@ int main(void) {
         {"persistent_statements", persistent_statements},
         {"powersafe_overwrite", powersafe_overwrite},
         {"wal_sleep", wal_sleep},
+        {"collect_without_waiting", collect_without_waiting},
     };
     void *memory = hsq_open_memory(error, sizeof error);
     assert(memory && hsq_close(memory) == SQLITE_OK);

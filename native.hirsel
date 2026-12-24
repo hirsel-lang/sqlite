@@ -85,6 +85,18 @@ pub fn collect(
     mut e: Bytes,
 ) -> i32 waits
 
+/// collect on the caller's thread, without waiting. 0 means that it gave up and the
+/// caller runs collect.
+pub fn collect_now(
+    f: Foreign[sqlite.Sqlite],
+    s: foreign.Ptr[sqlite.StmtHandle],
+    rewind: u32,
+    binds: Bytes,
+    max: u64,
+    mut out: Bytes,
+    mut e: Bytes,
+) -> i32
+
 pub fn take_result(
     f: Foreign[sqlite.Sqlite],
     s: foreign.Ptr[sqlite.StmtHandle],

@@ -251,8 +251,19 @@ const THREE_ROWS: u64 = 105
 
 @test
 fn fl19_collect(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
-    let mut db = sqlite.open(f, d, "a.db")?
-    let mut other = sqlite.open(f, d, "a.db")?
+    collect_law(f, d, "a.db", "delete")?
+    collect_law(f, d, "b.db", "wal")
+}
+
+fn collect_law(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    leaf: String,
+    journal: String,
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open(f, d, leaf)?
+    sqlite.exec(mut db, "pragma journal_mode = \(journal)")?
+    let mut other = sqlite.open(f, d, leaf)?
     sqlite.exec(
         mut db,
         "create table t(x, y); insert into t values (1, 'abc'), (2, 'abc'), (3, 'abc')",
