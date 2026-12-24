@@ -756,3 +756,186 @@ fn fl11_virtual_dir_refused(f: Foreign[sqlite.Sqlite], t: Tasks) -> Result[(), (
     let _ = take served
     Ok(())
 }
+
+@test
+fn batch_results(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open(f, d, "writes.db")?
+    sqlite.exec(
+        mut db,
+        "create table t(id integer primary key, name text unique); create table child(id references t)",
+    )?
+    let mut reader = sqlite.open(f, d, "writes.db")?
+    let mut batch = sqlite.prepare_batch(
+        mut db,
+        [
+            "insert into t values (?1, ?2) returning id, name",
+            "insert into child values (?1)",
+            "select id, name from t order by id",
+            "insert into t values (?1, ?2) on conflict do nothing returning id",
+        ],
+    )?
+    sqlite.enqueue(mut batch, 0, [IntValue(9), TextValue("nine")])
+    sqlite.enqueue(mut batch, 0, [IntValue(6), TextValue("nine")])
+    sqlite.enqueue(mut batch, 1, [IntValue(6)])
+    sqlite.enqueue(mut batch, 0, [IntValue(6), TextValue("six")])
+    sqlite.enqueue(mut batch, 1, [IntValue(6)])
+    sqlite.enqueue(mut batch, 2, [])
+    sqlite.enqueue(mut batch, 3, [IntValue(9), TextValue("again")])
+    let results = sqlite.run_batch(mut batch, 142)?
+    if list.len(results) != 7 || one_int(mut reader, "select sum(id) from t")? != 15 {
+        fail("missing outcomes or uncommitted rows")
+    }
+    match results[0] {
+        Ok(
+            r,
+        ) => if r.changes != 1
+            || sqlite.row_i64(r.rows, 0, 0) != Some(9)
+            || option.unwrap(sqlite.row_bytes(r.rows, 0, 1)) != b"nine" {
+            fail("wrong first returning row")
+        },
+        _ => fail("missing first insert"),
+    }
+    match results[1] {
+        Error(e) => expect_error(e, 2067, "UNIQUE constraint failed: t.name"),
+        _ => fail("duplicate name accepted"),
+    }
+    match results[2] {
+        Error(e) => expect_error(e, 787, "FOREIGN KEY constraint failed"),
+        _ => fail("foreign key accepted out of order"),
+    }
+    match results[3] {
+        Ok(r) => if sqlite.row_i64(r.rows, 0, 0) != Some(6) {
+            fail("wrong second id")
+        },
+        _ => fail("lost insert after constraint"),
+    }
+    match results[4] {
+        Ok(r) => if r.changes != 1 || sqlite.row_count(r.rows) != 0 {
+            fail("wrong change count")
+        },
+        _ => fail("failed to reuse statement"),
+    }
+    match results[5] {
+        Ok(
+            r,
+        ) => if r.changes != 0
+            || sqlite.row_count(r.rows) != 2
+            || sqlite.row_i64(r.rows, 0, 0) != Some(6)
+            || option.unwrap(sqlite.row_bytes(r.rows, 1, 1)) != b"nine" {
+            fail("incorrect read in batch")
+        },
+        _ => fail("missing read"),
+    }
+    match results[6] {
+        Ok(r) => if r.changes != 0 || sqlite.row_count(r.rows) != 0 {
+            fail("duplicate changed database")
+        },
+        _ => fail("ignored conflict was an error"),
+    }
+    sqlite.close(take reader)?
+    sqlite.close(take db)
+}
+
+fn batch_error(mut batch: sqlite.Batch, code: i32) waits {
+    match sqlite.run_batch(mut batch, 16) {
+        Error(e) => if e.code != code {
+            fail(string.from(e.message))
+        },
+        _ => fail("broken batch committed"),
+    }
+}
+
+@test
+fn batch_rollback(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open(f, d, "failed.db")?
+    sqlite.exec(
+        mut db,
+        "create table t(id integer primary key); create table child(id references t deferrable initially deferred)",
+    )?
+    let mut other = sqlite.open(f, d, "failed.db")?
+    let mut batch = sqlite.prepare_batch(
+        mut db,
+        [
+            "insert into t values (?1) returning id",
+            "select abs(-9223372036854775807 - 1)",
+            "insert into child values (2)",
+            "insert or rollback into t values (1)",
+        ],
+    )?
+    sqlite.exec(mut other, "begin immediate")?
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    batch_error(mut batch, 5)
+    sqlite.exec(mut other, "rollback")?
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    sqlite.enqueue(mut batch, 1, [])
+    batch_error(mut batch, 1)
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    sqlite.enqueue(mut batch, 2, [])
+    batch_error(mut batch, 787)
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    sqlite.enqueue(mut batch, 3, [])
+    batch_error(mut batch, 1555)
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    sqlite.enqueue(mut batch, 0, [IntValue(2)])
+    batch_error(mut batch, 18)
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    sqlite.enqueue(mut batch, 0, [])
+    batch_error(mut batch, 25)
+    if one_int(mut other, "select count(*) from t")? != 0 {
+        fail("failed batch left rows")
+    }
+    match sqlite.prepare_batch(mut db, ["commit"]) {
+        Error(e) => if e.code != 23 {
+            fail("wrong transaction control error")
+        },
+        _ => fail("a command could commit early"),
+    }
+    sqlite.enqueue(mut batch, 0, [IntValue(3)])
+    let _ = sqlite.run_batch(mut batch, 16)?
+    if one_int(mut other, "select id from t")? != 3 {
+        fail("could not write after rollback")
+    }
+    sqlite.close(take other)?
+    sqlite.close(take db)
+}
+
+fn cancellable_batch(take work: (sqlite.Batch, Sender[()])) waits {
+    let (take prepared, take ready) = take work
+    let mut batch = take prepared
+    sqlite.enqueue(mut batch, 0, [IntValue(1)])
+    sqlite.enqueue(mut batch, 1, [])
+    sqlite.enqueue(mut batch, 0, [IntValue(2)])
+    result.unwrap(channel.send(ready, ()))
+    let _ = result.unwrap(sqlite.run_batch(mut batch, 16))
+}
+
+@test
+fn batch_cancel(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    tasks: Tasks,
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open(f, d, "cancel.db")?
+    sqlite.exec(mut db, "create table t(id integer primary key)")?
+    let batch = sqlite.prepare_batch(
+        mut db,
+        [
+            "insert into t values (?1)",
+            "with recursive c(x) as (select 1 union all select x+1 from c where x < 1000000) select count(*) from c",
+        ],
+    )?
+    let (ready, started): (Sender[()], Receiver[()]) = channel.new(1)
+    let mut child = task.spawn(tasks, bytes 1048576, (take batch, take ready), cancellable_batch)
+    result.unwrap(channel.receive(started))
+    task.cancel(mut child)
+    match task.join(take child) {
+        Error(Cancelled(_)) => {},
+        _ => fail("worker did not observe cancellation"),
+    }
+    sqlite.exec(mut db, "begin immediate; commit")?
+    let n = one_int(mut db, "select count(*) from t")?
+    if n != 0 && n != 2 {
+        fail("cancellation split a transaction")
+    }
+    sqlite.close(take db)
+}

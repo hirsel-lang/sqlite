@@ -355,3 +355,29 @@ its WAL and its `-shm`. Temporary files never reach a directory.
 | `sqlite_shm_allocation_page_bytes` | 4096 bytes | SQLite WAL index |
 
 SQLite cancellation via `sqlite3_interrupt`, progress-handler budgets and a heap limit are deferred.
+
+## Prepared transaction batches
+
+`prepare_batch(mut db, statements)` prepares a reusable set of single statements
+on one connection. Transaction control, savepoints and pragmas are refused.
+`enqueue(mut batch, index, parameters)` selects a zero-based statement and
+copies one value per SQLite parameter slot, starting with slot 1. Bind values
+are `IntValue`, `FloatValue`, `TextValue`, `BlobValue` and `NullValue`.
+
+`run_batch(mut batch, max_bytes)` drains the queue, including on error. It
+reserves max_bytes for all collected rows together, measured as for `collect`,
+plus 288 bytes per command. One waiting foreign call holds the connection
+mutex from BEGIN IMMEDIATE through COMMIT or rollback. The caller must be
+outside a transaction. A busy BEGIN leaves any existing transaction alone.
+
+Success returns one result per command in order. Each success contains
+`rows` (including RETURNING) and `changes` (direct changes, zero for a read).
+A constraint error returns its extended code and message in that position.
+A constraint that rolls back the transaction or advances SQLite's total
+change counter (for example a partial INSERT OR FAIL) aborts the batch.
+Any other failure, including parameter mismatch, excess output and deferred
+constraints at commit, rolls back the batch and returns no outcomes.
+
+Cancellation may remove queued work. Once a helper starts, it finishes the
+transaction before the task observes cancellation. A cancelled call can
+therefore have committed the whole batch. Do not retry it blindly.

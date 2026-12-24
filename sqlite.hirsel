@@ -226,17 +226,17 @@ fn queue(mut s: Stmt, i: u32, size: u64) -> Result[bool, SqliteError] waits {
     Ok(true)
 }
 
-fn put_bind(mut s: Stmt, i: u32, kind: u32, word: u64, data: Bytes) {
-    list.reserve(mut s.binds, BIND_HEAD + list.len(data))
-    list.put_word_le(mut s.binds, i)
-    list.put_word_le(mut s.binds, kind)
-    list.put_word_le(mut s.binds, word)
-    list.append(mut s.binds, data)
+fn put_bind(mut binds: Bytes, i: u32, kind: u32, word: u64, data: Bytes) {
+    list.reserve(mut binds, BIND_HEAD + list.len(data))
+    list.put_word_le(mut binds, i)
+    list.put_word_le(mut binds, kind)
+    list.put_word_le(mut binds, word)
+    list.append(mut binds, data)
 }
 
 pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits {
     if queue(mut s, i, 0)? {
-        put_bind(mut s, i, 1, int.truncate(v), b"")
+        put_bind(mut s.binds, i, 1, int.truncate(v), b"")
         return Ok(())
     }
     let mut e = error_buffer()
@@ -246,7 +246,7 @@ pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits {
 
 pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] waits {
     if queue(mut s, i, 0)? {
-        put_bind(mut s, i, 2, float.to_bits64(v), b"")
+        put_bind(mut s.binds, i, 2, float.to_bits64(v), b"")
         return Ok(())
     }
     let mut e = error_buffer()
@@ -256,7 +256,7 @@ pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] waits {
 
 pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] waits {
     if queue(mut s, i, list.len(v))? {
-        put_bind(mut s, i, 4, list.len(v), v)
+        put_bind(mut s.binds, i, 4, list.len(v), v)
         return Ok(())
     }
     let mut e = error_buffer()
@@ -267,7 +267,7 @@ pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] wait
 pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] waits {
     let text = string.as_bytes(v)
     if queue(mut s, i, list.len(text))? {
-        put_bind(mut s, i, 3, list.len(text), text)
+        put_bind(mut s.binds, i, 3, list.len(text), text)
         return Ok(())
     }
     let mut e = error_buffer()
@@ -277,7 +277,7 @@ pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] wait
 
 pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError] waits {
     if queue(mut s, i, 0)? {
-        put_bind(mut s, i, 5, 0, b"")
+        put_bind(mut s.binds, i, 5, 0, b"")
         return Ok(())
     }
     let mut e = error_buffer()
@@ -643,4 +643,119 @@ pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError]
             },
         },
     }
+}
+
+pub opaque type BatchHandle {}
+
+pub opaque resource type Batch: send {
+    f: Foreign[Sqlite],
+    p: foreign.Ptr[BatchHandle],
+    commands: Bytes,
+    count: u64
+} drop(b) {
+    let _ = native.finalize_batch(b.f, b.p)
+}
+
+pub type Parameter =
+    IntValue(i64)
+    | FloatValue(f64)
+    | TextValue(String)
+    | BlobValue(Bytes)
+    | NullValue
+
+pub type Outcome {
+    changes: i64,
+    rows: Rows
+}
+
+/// Prepare reusable statements for a batch. Their indices start at zero.
+pub fn prepare_batch(mut db: Db, statements: List[String]) -> Result[Batch, SqliteError] waits {
+    let mut sql: Bytes = []
+    for statement in statements {
+        let text = string.as_bytes(statement)
+        check_sql(text)?
+        list.put_word_le(mut sql, list.len(text))
+        list.append(mut sql, text)
+    }
+    let mut e = error_buffer()
+    match native.prepare_batch(db.f, db.p, sql, list.len(statements), mut e) {
+        None => Error(read_error(e)),
+        Some(p) => match Batch(f: db.f, p: p, commands: [], count: 0) {
+            Ok(take batch) => Ok(take batch),
+            Error((_, (grant, handle, _, _))) => {
+                let _ = native.finalize_batch(grant, handle)
+                Error(handle_capacity())
+            },
+        },
+    }
+}
+
+/// Queue one execution with all parameters in SQLite index order.
+pub fn enqueue(mut batch: Batch, index: u64, parameters: List[Parameter]) {
+    list.put_word_le(mut batch.commands, index)
+    list.put_word_le(mut batch.commands, list.len(parameters))
+    let at = list.len(batch.commands)
+    list.put_word_le(mut batch.commands, 0u64)
+    let mut i = 1u32
+    for parameter in parameters {
+        match parameter {
+            IntValue(v) => put_bind(mut batch.commands, i, 1, int.truncate(v), b""),
+            FloatValue(v) => put_bind(mut batch.commands, i, 2, float.to_bits64(v), b""),
+            TextValue(
+                v,
+            ) => put_bind(
+                mut batch.commands,
+                i,
+                3,
+                list.len(string.as_bytes(v)),
+                string.as_bytes(v),
+            ),
+            BlobValue(v) => put_bind(mut batch.commands, i, 4, list.len(v), v),
+            NullValue => put_bind(mut batch.commands, i, 5, 0, b""),
+        }
+        i += 1
+    }
+    let size = list.len(batch.commands) - at - 8
+    list.set_word_le(mut batch.commands, at, size)
+    batch.count += 1
+}
+
+const OUTCOME_HEADER: u64 = 288
+
+/// Drain the queue in one immediate transaction. max_bytes limits the sum
+/// of the row sizes as measured by collect. Only committed outcomes escape.
+pub fn run_batch(
+    mut batch: Batch,
+    max_bytes: u64,
+) -> Result[List[Result[Outcome, SqliteError]], SqliteError] waits {
+    let count = batch.count
+    let mut out: Bytes = []
+    list.fill(mut out, count * OUTCOME_HEADER + max_bytes, 0)
+    let mut e = error_buffer()
+    let rc = native.run_batch(batch.f, batch.p, batch.commands, count, mut out, mut e)
+    list.clear(mut batch.commands)
+    batch.count = 0
+    task.check_cancel()
+    status(rc, e)?
+    let mut results: List[Result[Outcome, SqliteError]] = list.with_capacity(count)
+    let mut at = 0u64
+    for _ in 0u64 .. count {
+        let code: u32 = list.word_le(out, at)
+        if code != 0 {
+            list.push(mut results, Error(read_error(list.slice(out, at, at + 260))))
+            at += OUTCOME_HEADER
+        } else {
+            let columns: u32 = list.word_le(out, at + 260)
+            let changes: i64 = list.word_le(out, at + 264)
+            let n: u64 = list.word_le(out, at + 272)
+            let size: u64 = list.word_le(out, at + 280)
+            at += OUTCOME_HEADER
+            let mut data: Bytes = list.with_capacity(size)
+            list.append(mut data, list.slice(out, at, at + size))
+            let rows = Rows(count: n, columns: columns, data: take data)
+            list.push(mut results, Ok(Outcome(changes: changes, rows: take rows)))
+            at += size
+        }
+    }
+    Ok(take results)
 }

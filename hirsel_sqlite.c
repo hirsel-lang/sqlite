@@ -33,6 +33,7 @@ static void initialize(void) { init_code = os_initialize(); }
 typedef struct {
     /* hsq_collect_now is running, which prepares nothing. */
     bool refuse;
+    bool batching;
     /* The statement must not run in hsq_collect_now. */
     bool unbounded;
 } Prepare;
@@ -41,6 +42,8 @@ static int authorize(void *ctx, int op, const char *a, const char *b, const char
     (void)schema; (void)trigger;
     Prepare *prepare = ctx;
     if (prepare->refuse) return SQLITE_DENY;
+    if (prepare->batching && (op == SQLITE_TRANSACTION || op == SQLITE_SAVEPOINT ||
+                              op == SQLITE_PRAGMA)) return SQLITE_DENY;
     /* One step of a pragma can read the whole database, and one call of most of these
        takes the product of its arguments' lengths. A random value must not depend on
        a run that was given up. */
@@ -1264,4 +1267,144 @@ int32_t hsq_close(void *handle) { return release_connection(handle); }
 
 void hsq_errstr(int32_t code, uint8_t *e, uint64_t e_len) {
     record_error(e, e_len, code, sqlite3_errstr(code));
+}
+
+typedef struct {
+    Connection *connection;
+    uint64_t count;
+    sqlite3_stmt *begin, *commit, *rollback;
+    Statement *items[];
+} Batch;
+
+int32_t hsq_finalize_batch(void *handle) {
+    Batch *batch = handle;
+    for (uint64_t i = 0; i < batch->count; ++i) hsq_finalize(batch->items[i]);
+    sqlite3_finalize(batch->begin);
+    sqlite3_finalize(batch->commit);
+    sqlite3_finalize(batch->rollback);
+    int rc = release_connection(batch->connection);
+    free(batch);
+    return rc;
+}
+
+static int prepare_control(sqlite3 *db, const char *sql, sqlite3_stmt **out) {
+    return sqlite3_prepare_v3(db, sql, -1, SQLITE_PREPARE_PERSISTENT, out, NULL);
+}
+
+void *hsq_prepare_batch(void *handle, const uint8_t *sql, uint64_t n, uint64_t count,
+                        uint8_t *e, uint64_t e_len) {
+    Connection *connection = handle;
+    sqlite3 *db = connection->db;
+    if (e_len < 260) return NULL;
+    if (count > (SIZE_MAX - sizeof(Batch)) / sizeof(Statement *)) {
+        database_error(NULL, e, e_len, SQLITE_TOOBIG);
+        return NULL;
+    }
+    Batch *batch = calloc(1, sizeof *batch + count * sizeof *batch->items);
+    if (!batch) {
+        database_error(NULL, e, e_len, SQLITE_NOMEM);
+        return NULL;
+    }
+    batch->connection = connection;
+    atomic_fetch_add_explicit(&connection->refs, 1, memory_order_relaxed);
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    int rc = prepare_control(db, "BEGIN IMMEDIATE", &batch->begin);
+    if (!rc) rc = prepare_control(db, "COMMIT", &batch->commit);
+    if (!rc) rc = prepare_control(db, "ROLLBACK", &batch->rollback);
+    if (rc) database_error(db, e, e_len, rc);
+    connection->prepare.batching = true;
+    while (!rc && batch->count < count) {
+        if (n < 8 || get_u64(sql) > n - 8) {
+            rc = database_error(NULL, e, e_len, SQLITE_MISUSE);
+            break;
+        }
+        uint64_t size = get_u64(sql);
+        Statement *s = hsq_prepare(handle, sql + 8, size, e, e_len);
+        if (!s) {
+            rc = SQLITE_ERROR;
+            break;
+        }
+        batch->items[batch->count++] = s;
+        sql += 8 + size;
+        n -= 8 + size;
+    }
+    connection->prepare.batching = false;
+    sqlite3_mutex_leave(mutex);
+    if (!rc) return batch;
+    hsq_finalize_batch(batch);
+    return NULL;
+}
+
+static int control(sqlite3_stmt *stmt, uint8_t *e, uint64_t e_len) {
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) database_error(sqlite3_db_handle(stmt), e, e_len, rc);
+    sqlite3_reset(stmt);
+    return rc == SQLITE_DONE ? SQLITE_OK : rc;
+}
+
+/* Each outcome has room for a diagnostic, columns, changes, row count and
+   byte count. Compact the two ends of collect's result before the next one. */
+enum { OUTCOME_HEADER = 288 };
+
+int32_t hsq_run_batch(void *handle, const uint8_t *p, uint64_t n, uint64_t count,
+                      uint8_t *out, uint64_t room, uint8_t *e, uint64_t e_len) {
+    Batch *batch = handle;
+    Connection *connection = batch->connection;
+    sqlite3 *db = connection->db;
+    if (e_len < 260 || count > room / OUTCOME_HEADER)
+        return database_error(NULL, e, e_len, SQLITE_MISUSE);
+    room -= count * OUTCOME_HEADER;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(db);
+    sqlite3_mutex_enter(mutex);
+    connection->turn = 0;
+    int rc = control(batch->begin, e, e_len);
+    if (rc) goto finish;
+    connection->prepare.batching = true;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (n < 24 || get_u64(p) >= batch->count || get_u64(p + 16) > n - 24) {
+            rc = record_error(e, e_len, SQLITE_RANGE, "sqlite: invalid batch statement");
+            break;
+        }
+        Statement *s = batch->items[get_u64(p)];
+        if (get_u64(p + 8) != (uint64_t)sqlite3_bind_parameter_count(s->stmt)) {
+            rc = record_error(e, e_len, SQLITE_RANGE, "sqlite: wrong batch parameter count");
+            break;
+        }
+        uint64_t size = get_u64(p + 16);
+        uint8_t *data = out + OUTCOME_HEADER;
+        sqlite3_int64 before = sqlite3_total_changes64(db);
+        rc = collect(s, 0, p + 24, size, room, data, room, e, e_len);
+        sqlite3_clear_bindings(s->stmt);
+        p += 24 + size;
+        n -= 24 + size;
+        bool changed = sqlite3_total_changes64(db) != before;
+        if (rc == SQLITE_DONE) {
+            uint64_t rows = get_u64(e), bytes = get_u64(e + 8);
+            uint64_t front = rows * s->columns * VALUE;
+            uint64_t back = bytes - front;
+            if (back) memmove(data + front, data + room - back, back);
+            put_u32(out, 0);
+            put_u32(out + 260, s->columns);
+            put_u64(out + 264, changed ? (uint64_t)sqlite3_changes64(db) : 0);
+            put_u64(out + 272, rows);
+            put_u64(out + 280, bytes);
+            room -= bytes;
+            out = data + bytes;
+        } else if ((rc & 255) == SQLITE_CONSTRAINT && sqlite3_get_autocommit(db) == 0 &&
+                   !changed) {
+            memcpy(out, e, 260);
+            out = data;
+        } else {
+            break;
+        }
+        rc = SQLITE_OK;
+    }
+    connection->prepare.batching = false;
+    if (!rc && n) rc = database_error(NULL, e, e_len, SQLITE_MISUSE);
+    if (!rc) rc = control(batch->commit, e, e_len);
+    if (rc && !sqlite3_get_autocommit(db)) control(batch->rollback, NULL, 0);
+finish:
+    sqlite3_mutex_leave(mutex);
+    return rc;
 }

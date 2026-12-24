@@ -134,3 +134,25 @@ pub fn open(
     name: Bytes,
     mut e: Bytes,
 ) -> Option[foreign.Ptr[sqlite.DbHandle]] waits
+
+pub fn prepare_batch(
+    f: Foreign[sqlite.Sqlite],
+    db: foreign.Ptr[sqlite.DbHandle],
+    sql: Bytes,
+    count: u64,
+    mut e: Bytes,
+) -> Option[foreign.Ptr[sqlite.BatchHandle]] waits
+
+pub fn run_batch(
+    f: Foreign[sqlite.Sqlite],
+    batch: foreign.Ptr[sqlite.BatchHandle],
+    commands: Bytes,
+    count: u64,
+    mut out: Bytes,
+    mut e: Bytes,
+) -> i32 waits
+
+pub fn finalize_batch(
+    f: Foreign[sqlite.Sqlite],
+    take batch: foreign.Ptr[sqlite.BatchHandle],
+) -> i32 waits
