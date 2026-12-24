@@ -18,10 +18,10 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@cb2721d8d03a49262cef300103c831ff777bc34f
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-f6e2ac89
-      seed-sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
+      seed: bootstrap-4fc037ac
+      seed-sha256: f322eee87edaff6a3b755334ac0e4b366bb0663721168bd46ad524aa42fd65ee
       tests: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs
         tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock
