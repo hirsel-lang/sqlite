@@ -102,6 +102,30 @@ def fresh_random(compiler):
     return test["stdout"]
 
 
+def build_approved(compiler, *args):
+    probe = subprocess.run(
+        [compiler, "build", *args, "--json"],
+        cwd=ROOT, text=True, capture_output=True,
+    )
+    if probe.returncode == 0:
+        return
+    payload = json.loads(probe.stdout)
+    assert payload.get("error", {}).get("code") == "approval_required", (
+        probe.stdout + probe.stderr
+    )
+    review = payload["result"]["review"]
+    asked = review["asked"]
+    assert len(asked) == 1 and asked[0]["kind"] == "Foreign" and any(
+        fact["name"] == "interface"
+        and fact["value"] == "hirsel.ai/sqlite@1/sqlite/Sqlite"
+        for fact in asked[0]["facts"]
+    ), review
+    subprocess.run(
+        [compiler, "build", *args, "--approve", review["digest"]],
+        cwd=ROOT, check=True,
+    )
+
+
 def main():
     compiler = os.environ.get("HIRSEL", "hirsel")
     cc = shutil.which(os.environ.get("CC", "clang"))
@@ -123,10 +147,8 @@ def main():
              "-o", (root / "generate-journal").relative_to(ROOT)],
             cwd=ROOT, check=True,
         )
-        subprocess.run(
-            [compiler, "build", "tests", "--frozen",
-             "-o", exe.relative_to(ROOT)],
-            cwd=ROOT, check=True,
+        build_approved(
+            compiler, "tests", "--frozen", "-o", exe.relative_to(ROOT),
         )
         subprocess.run([exe, "init"], cwd=root, check=True)
         recovery(exe, directory, preload, env_name)

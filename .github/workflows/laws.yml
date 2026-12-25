@@ -20,8 +20,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-09acc7dd
-      seed-sha256: bbbbfdd0dbac58e3884334b5d1051c0c5d48664e60da7fcc210e50f3d764ec19
+      seed: bootstrap-58019dfa
+      seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
       tests: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs
         tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock
@@ -29,6 +29,9 @@ jobs:
         hirsel.ai/sqlite@1/example/sum_orders
         hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
         hirsel.ai/sqlite@1/sqlite/fl20_error_buffer
+        hirsel.ai/sqlite@1/tests/batch_cancel
+        hirsel.ai/sqlite@1/tests/batch_results
+        hirsel.ai/sqlite@1/tests/batch_rollback
         hirsel.ai/sqlite@1/tests/fl10_ambient_authority
         hirsel.ai/sqlite@1/tests/fl10_random
         hirsel.ai/sqlite@1/tests/fl11_directory_confinement
@@ -48,7 +51,7 @@ jobs:
         hirsel.ai/sqlite@1/tests/fl9_final_release_error
         hirsel.ai/sqlite@1/tests/fl9_finalize_then_close
         local/sqlite_speedtest1@1/laws/main_set_matches_upstream
-      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":21,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1}'
+      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":24,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1}'
       corpus: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
       corpus-required: |-
