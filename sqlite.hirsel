@@ -730,7 +730,15 @@ pub fn run_batch(
 ) -> Result[List[Result[Outcome, SqliteError]], SqliteError] waits {
     let count = batch.count
     let mut out: Bytes = []
-    list.fill(mut out, count * OUTCOME_HEADER + max_bytes, 0)
+    if count > 0 {
+        let max_u64 = 18446744073709551615u64
+        if count > max_u64 / OUTCOME_HEADER || max_bytes > max_u64 - count * OUTCOME_HEADER {
+            list.clear(mut batch.commands)
+            batch.count = 0
+            return Error(SqliteError(code: 18, message: "sqlite: result limit is too large"))
+        }
+        list.fill(mut out, count * OUTCOME_HEADER + max_bytes, 0)
+    }
     let mut e = error_buffer()
     let rc = native.run_batch(batch.f, batch.p, batch.commands, count, mut out, mut e)
     list.clear(mut batch.commands)

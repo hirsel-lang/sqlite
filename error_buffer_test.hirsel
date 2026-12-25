@@ -37,3 +37,71 @@ fn fl20_error_buffer() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn next_rand(state: u64) -> u64 {
+    let mut x = state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    int.wrapping_mul(x, 2685821657736338717u64)
+}
+
+@test
+fn fuzz_error_buffer_decoder() -> Result[(), ()] {
+    let mut rng = 0x51a7e123456789abu64
+    let mut e = error_buffer()
+    for case in 0u64 .. 512u64 {
+        rng = next_rand(rng)
+        let code_u32: u32 = int.truncate(rng)
+        let expected_code: i32 = int.truncate(code_u32)
+        list.set_word_le(mut e, 0, code_u32)
+        let mode = case % 6
+        for i in 4u64 .. 260u64 {
+            rng = next_rand(rng)
+            let b: u8 = int.truncate(rng)
+            if mode == 0 {
+                e[i] = 32 + (b % 95)
+            } else if mode == 1 {
+                e[i] = b
+            } else if mode == 2 {
+                e[i] = 0
+            } else if mode == 3 {
+                e[i] = 0xff
+            } else if mode == 4 {
+                if i == 4 + (case % 256) {
+                    e[i] = 0
+                } else {
+                    e[i] = 0x80 | (b & 0x7f)
+                }
+            } else {
+                let rem = i % 4
+                if rem == 0 {
+                    e[i] = 0xf0
+                } else if rem == 1 {
+                    e[i] = 0x9f
+                } else if rem == 2 {
+                    e[i] = 0x98
+                } else {
+                    e[i] = 0x80
+                }
+            }
+        }
+        if mode == 5 {
+            let cut = 4 + (case % 256)
+            e[cut] = 0
+        }
+        let decoded = read_error(e)
+        if decoded.code != expected_code {
+            fail("decoded error code mismatch")
+        }
+        let msg_bytes = string.as_bytes(decoded.message)
+        if list.len(msg_bytes) == 0 || list.len(msg_bytes) > 256 {
+            fail("decoded error message length out of bounds")
+        }
+        match string.validate_utf8(msg_bytes) {
+            Ok(()) => {},
+            Error(_) => fail("decoded error message is not valid UTF-8"),
+        }
+    }
+    Ok(())
+}

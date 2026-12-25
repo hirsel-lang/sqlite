@@ -27,8 +27,13 @@ jobs:
         tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock
       required: |-
         hirsel.ai/sqlite@1/example/sum_orders
+        hirsel.ai/sqlite@1/fuzz_laws/differential_tx_crud_index_recovery_oracle
+        hirsel.ai/sqlite@1/fuzz_laws/fuzz_binary_db_header_btree_overflow_records
+        hirsel.ai/sqlite@1/fuzz_laws/fuzz_sql_lexer_parser_expr_oracle
+        hirsel.ai/sqlite@1/fuzz_laws/fuzz_wal_journal_and_leaf_names
         hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
         hirsel.ai/sqlite@1/sqlite/fl20_error_buffer
+        hirsel.ai/sqlite@1/sqlite/fuzz_error_buffer_decoder
         hirsel.ai/sqlite@1/tests/batch_cancel
         hirsel.ai/sqlite@1/tests/batch_results
         hirsel.ai/sqlite@1/tests/batch_rollback
@@ -51,7 +56,7 @@ jobs:
         hirsel.ai/sqlite@1/tests/fl9_final_release_error
         hirsel.ai/sqlite@1/tests/fl9_finalize_then_close
         local/sqlite_speedtest1@1/laws/main_set_matches_upstream
-      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":24,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1}'
+      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":29,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1}'
       corpus: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
       corpus-required: |-

@@ -1,0 +1,3058 @@
+type Rng {
+    state: u64
+}
+
+fn rng_new(seed: u64) -> Rng {
+    Rng(state: seed)
+}
+
+fn rng_u64(mut r: Rng) -> u64 {
+    let mut x = r.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    r.state = x
+    int.wrapping_mul(x, 2685821657736338717u64)
+}
+
+fn rng_bound(mut r: Rng, bound: u64) -> u64 {
+    rng_u64(mut r) % bound
+}
+
+fn rng_u8(mut r: Rng) -> u8 {
+    int.truncate(rng_u64(mut r))
+}
+
+fn rng_u32(mut r: Rng) -> u32 {
+    int.truncate(rng_u64(mut r))
+}
+
+fn u16_be(b: Bytes, at: u64) -> u16 {
+    list.word_be(b, at)
+}
+
+fn u32_be(b: Bytes, at: u64) -> u32 {
+    list.word_be(b, at)
+}
+
+fn to_u32(v: u64) -> u32 {
+    int.narrow(v)
+}
+
+fn bytes_ends_with(name: Bytes, suffix: Bytes) -> bool {
+    let n = list.len(name)
+    let m = list.len(suffix)
+    if n < m {
+        return false
+    }
+    for i in 0u64 .. m {
+        if name[n - m + i] != suffix[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn clone_bytes(src: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(src))
+    list.append(mut out, src)
+    take out
+}
+
+fn read_file_bytes(d: Dir, name: String) -> Bytes waits {
+    let mut f = result.unwrap(host.open(d, name, Read))
+    let mut out: Bytes = list.with_capacity(4096)
+    loop {
+        list.reserve(mut out, 4096)
+        let n = result.unwrap(host.read(mut f, mut out))
+        if n == 0 {
+            break
+        }
+    }
+    result.unwrap(host.close(take f))
+    take out
+}
+
+fn write_file_bytes(d: Dir, name: String, data: Bytes) waits {
+    let mut f = result.unwrap(host.open(d, name, Write))
+    if list.len(data) > 0 {
+        result.unwrap(host.write(mut f, data))
+    }
+    result.unwrap(host.close(take f))
+}
+
+fn remove_if_exists(d: Dir, name: String) waits {
+    let _ = host.remove(d, name)
+}
+
+fn clean_db_files(d: Dir, leaf: String) waits {
+    remove_if_exists(d, leaf)
+    remove_if_exists(d, "\(leaf)-wal")
+    remove_if_exists(d, "\(leaf)-shm")
+    remove_if_exists(d, "\(leaf)-journal")
+}
+
+fn read_varint(buf: Bytes, start: u64) -> (u64, u64) {
+    let n = list.len(buf)
+    let mut val = 0u64
+    let mut i = 0u64
+    while i < 8 && start + i < n {
+        let b = buf[start + i]
+        val = (val << 7) | int.widen(b & 0x7f)
+        i += 1
+        if (b & 0x80) == 0 {
+            return (val, i)
+        }
+    }
+    if start + 8 < n {
+        val = (val << 8) | int.widen(buf[start + 8])
+        return (val, 9)
+    }
+    (val, i)
+}
+
+fn integrity_is_ok(mut db: sqlite.Db) -> Result[bool, sqlite.SqliteError] waits {
+    let mut s = sqlite.prepare(mut db, "pragma integrity_check")?
+    let mut ok = false
+    match sqlite.step(mut s)? {
+        Row => {
+            let mut out: Bytes = list.new()
+            sqlite.column_bytes(mut s, 0, mut out)?
+            if out == b"ok" {
+                match sqlite.step(mut s)? {
+                    Done => {
+                        ok = true
+                    },
+                    Row => {},
+                }
+            }
+        },
+        Done => {},
+    }
+    sqlite.finalize(take s)?
+    Ok(ok)
+}
+
+fn drain_stmt(
+    mut db: sqlite.Db,
+    sql: String,
+    mut scratch: Bytes,
+    mut rows: sqlite.Rows,
+) -> bool waits {
+    let mut saw_error = false
+    match sqlite.prepare(mut db, sql) {
+        Error(_) => {
+            return true
+        },
+        Ok(take s) => {
+            let mut stmt = take s
+            let mut steps = 0u64
+            loop {
+                if steps >= 128 {
+                    break
+                }
+                match sqlite.step(mut stmt) {
+                    Ok(Row) => {
+                        let _ = sqlite.column_kind(mut stmt, 0)
+                        let _ = sqlite.column_i64(mut stmt, 0)
+                        let _ = sqlite.column_f64(mut stmt, 0)
+                        list.clear(mut scratch)
+                        match sqlite.column_bytes(mut stmt, 0, mut scratch) {
+                            Ok(()) => {},
+                            Error(_) => {
+                                saw_error = true
+                                break
+                            },
+                        }
+                        steps += 1
+                    },
+                    Ok(Done) => break,
+                    Error(_) => {
+                        saw_error = true
+                        break
+                    },
+                }
+            }
+            match sqlite.collect(mut stmt, mut rows, 65536) {
+                Ok(()) => {},
+                Error(_) => {
+                    saw_error = true
+                },
+            }
+            let _ = sqlite.finalize(take stmt)
+        },
+    }
+    saw_error
+}
+
+fn probe_corrupt_image(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    leaf: String,
+    data: Bytes,
+    must_reject: bool,
+    label: String,
+    mut scratch: Bytes,
+    mut rows: sqlite.Rows,
+) waits {
+    clean_db_files(d, leaf)
+    write_file_bytes(d, leaf, data)
+    let mut detected = false
+    match sqlite.open(f, d, leaf) {
+        Error(_) => {
+            detected = true
+        },
+        Ok(take db) => {
+            let mut conn = take db
+            if drain_stmt(mut conn, "select * from sqlite_schema", mut scratch, mut rows) {
+                detected = true
+            }
+            if drain_stmt(
+                mut conn,
+                "select id, k, txt, raw from t order by id",
+                mut scratch,
+                mut rows,
+            ) {
+                detected = true
+            }
+            if drain_stmt(
+                mut conn,
+                "select id, k, txt, raw from t where k >= 0 order by k",
+                mut scratch,
+                mut rows,
+            ) {
+                detected = true
+            }
+            match integrity_is_ok(mut conn) {
+                Ok(true) => {},
+                Ok(false) => {
+                    detected = true
+                },
+                Error(_) => {
+                    detected = true
+                },
+            }
+            match sqlite.exec(
+                mut conn,
+                "insert into t(k, txt, raw) values (999999, 'p', x'0102')",
+            ) {
+                Ok(()) => {},
+                Error(_) => {
+                    detected = true
+                },
+            }
+            let _ = sqlite.close(take conn)
+        },
+    }
+    let ro = host.read_only(d)
+    match sqlite.open(f, ro, leaf) {
+        Error(_) => {
+            detected = true
+        },
+        Ok(take db) => {
+            let mut conn = take db
+            if drain_stmt(mut conn, "select * from sqlite_schema", mut scratch, mut rows) {
+                detected = true
+            }
+            let _ = sqlite.close(take conn)
+        },
+    }
+    clean_db_files(d, leaf)
+    if must_reject && !detected {
+        fail("corrupt sqlite image was not rejected: \(label)")
+    }
+}
+
+fn build_seed_db(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    leaf: String,
+    page_size: u64,
+    row_count: i64,
+    blob_len: u64,
+) -> Result[Bytes, sqlite.SqliteError] waits {
+    clean_db_files(d, leaf)
+    let mut db = sqlite.open(f, d, leaf)?
+    sqlite.exec(mut db, "pragma page_size = \(page_size); pragma journal_mode = delete;")?
+    sqlite.exec(mut db, "create table t(id integer primary key, k integer, txt text, raw blob);")?
+    sqlite.exec(mut db, "create index idx_k on t(k, txt);")?
+    let mut ins = sqlite.prepare(mut db, "insert into t(id, k, txt, raw) values (?1, ?2, ?3, ?4)")?
+    let mut big_blob: Bytes = list.with_capacity(blob_len)
+    for i in 0u64 .. blob_len {
+        list.push(mut big_blob, int.truncate((i * 73 + 19) & 0xff))
+    }
+    let mut big_text = string.with_capacity(blob_len)
+    for i in 0u64 .. blob_len {
+        string.push_char(
+            mut big_text,
+            if i % 5 == 0 {
+                'z'
+            } else {
+                'a'
+            },
+        )
+    }
+    for i in 1i64 .. row_count + 1 {
+        sqlite.bind_i64(mut ins, 1, i)?
+        sqlite.bind_i64(mut ins, 2, (i * 17) % 11)?
+        if i == 1 || i == 2 {
+            sqlite.bind_text(mut ins, 3, big_text)?
+            sqlite.bind_bytes(mut ins, 4, big_blob)?
+        } else {
+            sqlite.bind_text(mut ins, 3, "row_\(i)_payload_value")?
+            let mut small: Bytes = [int.truncate(i), int.truncate(i + 1), 0, 255]
+            sqlite.bind_bytes(mut ins, 4, small)?
+        }
+        let _ = sqlite.step(mut ins)?
+        sqlite.reset(mut ins)?
+    }
+    sqlite.finalize(take ins)?
+    sqlite.exec(mut db, "delete from t where id > \(row_count - 12);")?
+    if !integrity_is_ok(mut db)? {
+        fail("seed database failed integrity_check")
+    }
+    sqlite.close(take db)?
+    let raw = read_file_bytes(d, leaf)
+    clean_db_files(d, leaf)
+    Ok(take raw)
+}
+
+fn find_page_by_type(db: Bytes, page_size: u64, want_type: u8) -> u64 {
+    let pages = list.len(db) / page_size
+    for p in 2u64 .. pages + 1 {
+        let base = (p - 1) * page_size
+        if db[base] == want_type {
+            return p
+        }
+    }
+    0
+}
+
+fn find_overflow_cell(db: Bytes, page_size: u64) -> (u64, u64, u64, u64) {
+    let pages = list.len(db) / page_size
+    let max_local = page_size - 35
+    let min_local = ((page_size - 12) * 32 / 255) - 23
+    for p in 2u64 .. pages + 1 {
+        let base = (p - 1) * page_size
+        if db[base] != 0x0d {
+            continue
+        }
+        let cell_count: u64 = int.widen(u16_be(db, base + 3))
+        for c in 0u64 .. cell_count {
+            let ptr_at = base + 8 + c * 2
+            if ptr_at + 2 > base + page_size {
+                break
+            }
+            let cell_off: u64 = int.widen(u16_be(db, ptr_at))
+            let abs_cell = base + cell_off
+            if abs_cell >= base + page_size {
+                continue
+            }
+            let (payload_len, v1) = read_varint(db, abs_cell)
+            let (_, v2) = read_varint(db, abs_cell + v1)
+            if payload_len > max_local {
+                let k = min_local + ((payload_len - min_local) % (page_size - 4))
+                let local = if k <= max_local {
+                    k
+                } else {
+                    min_local
+                }
+                let ovf_ptr_at = abs_cell + v1 + v2 + local
+                if ovf_ptr_at + 4 <= base + page_size {
+                    let first_ovf: u64 = int.widen(u32_be(db, ovf_ptr_at))
+                    if first_ovf >= 2 && first_ovf <= pages {
+                        return (p, abs_cell, ovf_ptr_at, first_ovf)
+                    }
+                }
+            }
+        }
+    }
+    (0, 0, 0, 0)
+}
+
+@test
+fn fuzz_binary_db_header_btree_overflow_records(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+) -> Result[(), sqlite.SqliteError] waits {
+    let seed_small = build_seed_db(f, d, "seed512.db", 512, 48, 2500)?
+    let seed_4k = build_seed_db(f, d, "seed4k.db", 4096, 30, 12000)?
+    let pages_small = list.len(seed_small) / 512
+    if pages_small < 10 {
+        fail("expected multi-page 512-byte seed database")
+    }
+    let mut scratch: Bytes = list.with_capacity(4096)
+    let mut rows = sqlite.rows()
+    let leaf = "fuzz.db"
+
+    probe_corrupt_image(f, d, leaf, b"", false, "empty_db", mut scratch, mut rows)
+    let trunc_lens: List[u64] = [1, 15, 16, 17, 50, 99, 100, 101, 255, 511, 513, 1023]
+    for trunc_len in trunc_lens {
+        if trunc_len < list.len(seed_small) {
+            let cut = clone_bytes(list.slice(seed_small, 0, trunc_len))
+            probe_corrupt_image(f, d, leaf, cut, true, "trunc_\(trunc_len)", mut scratch, mut rows)
+        }
+    }
+
+    for pos in 0u64 .. 16u64 {
+        let mut m = clone_bytes(seed_small)
+        m[pos] = m[pos] ^ 0x55
+        probe_corrupt_image(f, d, leaf, m, true, "magic_flip_\(pos)", mut scratch, mut rows)
+    }
+
+    let bad_page_sizes: List[
+        u16,
+    ] = [0, 1, 2, 128, 256, 511, 513, 1024, 2048, 4096, 8192, 32768, 65535, 0x0300, 0x1234]
+    for bad_ps in bad_page_sizes {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 16, bad_ps)
+        probe_corrupt_image(f, d, leaf, m, true, "page_size_\(bad_ps)", mut scratch, mut rows)
+    }
+
+    let bad_res: List[u8] = [1, 32, 33, 64, 200, 250, 255]
+    for res in bad_res {
+        let mut m = clone_bytes(seed_small)
+        m[20] = res
+        probe_corrupt_image(f, d, leaf, m, true, "reserved_\(res)", mut scratch, mut rows)
+    }
+
+    let bad_fracs: List[
+        (u8, u8, u8),
+    ] = [(0, 0, 0), (255, 255, 255), (64, 32, 0), (0, 32, 32), (64, 0, 32)]
+    for frac in bad_fracs {
+        let (a, b, c) = frac
+        let mut m = clone_bytes(seed_small)
+        m[21] = a
+        m[22] = b
+        m[23] = c
+        probe_corrupt_image(f, d, leaf, m, true, "frac_\(a)_\(b)_\(c)", mut scratch, mut rows)
+    }
+
+    let bad_vers: List[(u8, u8)] = [(0, 0), (1, 3), (3, 1), (3, 3), (255, 255)]
+    for ver in bad_vers {
+        let (w, r) = ver
+        let mut m = clone_bytes(seed_small)
+        m[18] = w
+        m[19] = r
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            m,
+            w > 2 || r > 2, "fmtver_\(w)_\(r)",
+            mut scratch,
+            mut rows,
+        )
+    }
+
+    let bad_cnts: List[u32] = [1, 2, 0x7fffffff, 0xffffffff]
+    for bad_cnt in bad_cnts {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 28, bad_cnt)
+        probe_corrupt_image(f, d, leaf, m, false, "db_pages_\(bad_cnt)", mut scratch, mut rows)
+    }
+
+    let bad_sfs: List[u32] = [0, 5, 99, 0xffffffff]
+    for bad_sf in bad_sfs {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 44, bad_sf)
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            m,
+            bad_sf > 4, "schema_fmt_\(bad_sf)",
+            mut scratch,
+            mut rows,
+        )
+    }
+
+    let bad_encs: List[u32] = [0, 4, 5, 0xffffffff]
+    for bad_enc in bad_encs {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 56, bad_enc)
+        probe_corrupt_image(f, d, leaf, m, false, "text_enc_\(bad_enc)", mut scratch, mut rows)
+    }
+
+    let trunk_pg: u64 = int.widen(u32_be(seed_small, 32))
+    if trunk_pg >= 2 && trunk_pg <= pages_small {
+        let mut m1 = clone_bytes(seed_small)
+        list.set_word_be(mut m1, (trunk_pg - 1) * 512, to_u32(trunk_pg))
+        probe_corrupt_image(f, d, leaf, m1, true, "freelist_self_cycle", mut scratch, mut rows)
+
+        let mut m2 = clone_bytes(seed_small)
+        list.set_word_be(mut m2, (trunk_pg - 1) * 512 + 4, 0x7fffffffu32)
+        probe_corrupt_image(f, d, leaf, m2, true, "freelist_huge_leaf_count", mut scratch, mut rows)
+
+        let mut m3 = clone_bytes(seed_small)
+        list.set_word_be(mut m3, 32, 0xffffffffu32)
+        list.set_word_be(mut m3, 36, 10u32)
+        probe_corrupt_image(f, d, leaf, m3, true, "freelist_oob_trunk", mut scratch, mut rows)
+
+        let mut m4 = clone_bytes(seed_small)
+        let other_pg = if trunk_pg == 2 {
+            3u64
+        } else {
+            2u64
+        }
+        list.set_word_be(mut m4, (trunk_pg - 1) * 512, to_u32(other_pg))
+        list.set_word_be(mut m4, (other_pg - 1) * 512, to_u32(trunk_pg))
+        list.set_word_be(mut m4, (other_pg - 1) * 512 + 4, 0u32)
+        probe_corrupt_image(f, d, leaf, m4, true, "freelist_2_cycle", mut scratch, mut rows)
+    }
+
+    let bad_types: List[
+        u8,
+    ] = [0x00, 0x01, 0x03, 0x04, 0x06, 0x07, 0x08, 0x09, 0x0b, 0x0c, 0x0e, 0xff]
+    for bad_type in bad_types {
+        let mut m = clone_bytes(seed_small)
+        m[100] = bad_type
+        probe_corrupt_image(f, d, leaf, m, true, "page1_type_\(bad_type)", mut scratch, mut rows)
+    }
+
+    let bad_cell_counts: List[u16] = [200, 1000, 0xffff]
+    for bad_cells in bad_cell_counts {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 103, bad_cells)
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            m,
+            true, "page1_cell_count_\(bad_cells)",
+            mut scratch,
+            mut rows,
+        )
+    }
+
+    let bad_contents: List[u16] = [0, 1, 50, 107, 511, 512, 0xffff]
+    for bad_content in bad_contents {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 105, bad_content)
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            m,
+            true, "page1_content_\(bad_content)",
+            mut scratch,
+            mut rows,
+        )
+    }
+
+    let mut fb_self = clone_bytes(seed_small)
+    list.set_word_be(mut fb_self, 101, 200u16)
+    list.set_word_be(mut fb_self, 200, 200u16)
+    list.set_word_be(mut fb_self, 202, 8u16)
+    probe_corrupt_image(f, d, leaf, fb_self, true, "freeblock_self_cycle", mut scratch, mut rows)
+
+    let mut fb_two = clone_bytes(seed_small)
+    list.set_word_be(mut fb_two, 101, 200u16)
+    list.set_word_be(mut fb_two, 200, 220u16)
+    list.set_word_be(mut fb_two, 202, 8u16)
+    list.set_word_be(mut fb_two, 220, 200u16)
+    list.set_word_be(mut fb_two, 222, 8u16)
+    probe_corrupt_image(f, d, leaf, fb_two, true, "freeblock_2_cycle", mut scratch, mut rows)
+
+    let mut fb_oob = clone_bytes(seed_small)
+    list.set_word_be(mut fb_oob, 101, 510u16)
+    probe_corrupt_image(f, d, leaf, fb_oob, true, "freeblock_oob", mut scratch, mut rows)
+
+    let mut fb_zero = clone_bytes(seed_small)
+    list.set_word_be(mut fb_zero, 101, 200u16)
+    list.set_word_be(mut fb_zero, 200, 0u16)
+    list.set_word_be(mut fb_zero, 202, 0u16)
+    probe_corrupt_image(f, d, leaf, fb_zero, true, "freeblock_zero_size", mut scratch, mut rows)
+
+    let bad_ptrs: List[u16] = [0, 1, 50, 100, 511, 512, 0xffff]
+    for bad_ptr in bad_ptrs {
+        let mut m = clone_bytes(seed_small)
+        list.set_word_be(mut m, 108, bad_ptr)
+        probe_corrupt_image(f, d, leaf, m, true, "cell_ptr_oob_\(bad_ptr)", mut scratch, mut rows)
+    }
+
+    let p1_cells: u64 = int.widen(u16_be(seed_small, 103))
+    if p1_cells >= 2 {
+        let mut overlap = clone_bytes(seed_small)
+        let first_ptr: u16 = list.word_be(overlap, 108)
+        list.set_word_be(mut overlap, 110, first_ptr)
+        probe_corrupt_image(f, d, leaf, overlap, true, "cell_ptr_overlap", mut scratch, mut rows)
+    }
+
+    let int_tbl = find_page_by_type(seed_small, 512, 0x05)
+    let int_idx = find_page_by_type(seed_small, 512, 0x02)
+    let leaf_tbl = find_page_by_type(seed_small, 512, 0x0d)
+    let leaf_idx = find_page_by_type(seed_small, 512, 0x0a)
+
+    if int_tbl != 0 {
+        let base = (int_tbl - 1) * 512
+        let mut c1 = clone_bytes(seed_small)
+        list.set_word_be(mut c1, base + 8, to_u32(int_tbl))
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            c1,
+            true,
+            "interior_table_rm_self_cycle",
+            mut scratch,
+            mut rows,
+        )
+
+        let cell0_off: u64 = int.widen(u16_be(seed_small, base + 12))
+        let mut c2 = clone_bytes(seed_small)
+        list.set_word_be(mut c2, base + cell0_off, to_u32(int_tbl))
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            c2,
+            true,
+            "interior_table_cell_self_cycle",
+            mut scratch,
+            mut rows,
+        )
+
+        let child_pg: u64 = int.widen(u32_be(seed_small, base + cell0_off))
+        if child_pg >= 2 && child_pg <= pages_small {
+            let child_base = (child_pg - 1) * 512
+            let mut c3 = clone_bytes(seed_small)
+            c3[child_base] = 0x05
+            list.set_word_be(mut c3, child_base + 1, 0u16)
+            list.set_word_be(mut c3, child_base + 3, 0u16)
+            list.set_word_be(mut c3, child_base + 5, 512u16)
+            c3[child_base + 7] = 0
+            list.set_word_be(mut c3, child_base + 8, to_u32(int_tbl))
+            probe_corrupt_image(
+                f,
+                d,
+                leaf,
+                c3,
+                true,
+                "interior_table_2_cycle",
+                mut scratch,
+                mut rows,
+            )
+        }
+
+        let mut c4 = clone_bytes(seed_small)
+        list.set_word_be(mut c4, base + 8, 0u32)
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            c4,
+            true,
+            "interior_table_zero_child",
+            mut scratch,
+            mut rows,
+        )
+
+        let mut c5 = clone_bytes(seed_small)
+        list.set_word_be(mut c5, base + 8, 0xffffffffu32)
+        probe_corrupt_image(f, d, leaf, c5, true, "interior_table_oob_child", mut scratch, mut rows)
+
+        if leaf_idx != 0 {
+            let mut c6 = clone_bytes(seed_small)
+            list.set_word_be(mut c6, base + 8, to_u32(leaf_idx))
+            probe_corrupt_image(
+                f,
+                d,
+                leaf,
+                c6,
+                true,
+                "interior_table_points_to_index_leaf",
+                mut scratch,
+                mut rows,
+            )
+        }
+    }
+
+    if int_idx != 0 {
+        let base = (int_idx - 1) * 512
+        let mut ci1 = clone_bytes(seed_small)
+        list.set_word_be(mut ci1, base + 8, to_u32(int_idx))
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            ci1,
+            true,
+            "interior_index_self_cycle",
+            mut scratch,
+            mut rows,
+        )
+
+        if leaf_tbl != 0 {
+            let mut ci2 = clone_bytes(seed_small)
+            list.set_word_be(mut ci2, base + 8, to_u32(leaf_tbl))
+            probe_corrupt_image(
+                f,
+                d,
+                leaf,
+                ci2,
+                true,
+                "interior_index_points_to_table_leaf",
+                mut scratch,
+                mut rows,
+            )
+        }
+    }
+
+    let (ovf_leaf_pg, ovf_cell_at, ovf_ptr_at, ovf_p0) = find_overflow_cell(seed_small, 512)
+    if ovf_leaf_pg == 0 || ovf_p0 == 0 {
+        fail("expected overflow chain in 512-byte seed database")
+    }
+    let ovf_p0_base = (ovf_p0 - 1) * 512
+    let ovf_p1: u64 = int.widen(u32_be(seed_small, ovf_p0_base))
+    if ovf_p1 < 2 || ovf_p1 > pages_small {
+        fail("expected multi-page overflow chain in 512-byte seed database")
+    }
+    let ovf_p1_base = (ovf_p1 - 1) * 512
+    let ovf_p2: u64 = int.widen(u32_be(seed_small, ovf_p1_base))
+
+    let mut ov1 = clone_bytes(seed_small)
+    list.set_word_be(mut ov1, ovf_p0_base, to_u32(ovf_p0))
+    probe_corrupt_image(f, d, leaf, ov1, true, "overflow_1_cycle", mut scratch, mut rows)
+
+    let mut ov2 = clone_bytes(seed_small)
+    list.set_word_be(mut ov2, ovf_p1_base, to_u32(ovf_p0))
+    probe_corrupt_image(f, d, leaf, ov2, true, "overflow_2_cycle", mut scratch, mut rows)
+
+    if ovf_p2 >= 2 && ovf_p2 <= pages_small {
+        let mut ov3 = clone_bytes(seed_small)
+        list.set_word_be(mut ov3, (ovf_p2 - 1) * 512, to_u32(ovf_p0))
+        probe_corrupt_image(f, d, leaf, ov3, true, "overflow_3_cycle", mut scratch, mut rows)
+    }
+
+    let mut ov_root = clone_bytes(seed_small)
+    list.set_word_be(mut ov_root, ovf_p0_base, 1u32)
+    probe_corrupt_image(f, d, leaf, ov_root, true, "overflow_back_to_page1", mut scratch, mut rows)
+
+    let mut ov_oob = clone_bytes(seed_small)
+    list.set_word_be(mut ov_oob, ovf_ptr_at, 0xffffffffu32)
+    probe_corrupt_image(f, d, leaf, ov_oob, true, "overflow_oob_first", mut scratch, mut rows)
+
+    let mut ov_zero = clone_bytes(seed_small)
+    list.set_word_be(mut ov_zero, ovf_ptr_at, 0u32)
+    probe_corrupt_image(f, d, leaf, ov_zero, true, "overflow_zero_first", mut scratch, mut rows)
+
+    let mut ov_early = clone_bytes(seed_small)
+    list.set_word_be(mut ov_early, ovf_p0_base, 0u32)
+    probe_corrupt_image(f, d, leaf, ov_early, true, "overflow_early_end", mut scratch, mut rows)
+
+    let (_, v_len) = read_varint(seed_small, ovf_cell_at)
+    let (_, v_row) = read_varint(seed_small, ovf_cell_at + v_len)
+    let rec_at = ovf_cell_at + v_len + v_row
+
+    let mut var_ff = clone_bytes(seed_small)
+    for k in 0u64 .. 10u64 {
+        if ovf_cell_at + k < list.len(var_ff) {
+            var_ff[ovf_cell_at + k] = 0xff
+        }
+    }
+    probe_corrupt_image(f, d, leaf, var_ff, true, "varint_10_ff_overflow", mut scratch, mut rows)
+
+    let mut var_80 = clone_bytes(seed_small)
+    for k in 0u64 .. 10u64 {
+        if ovf_cell_at + k < list.len(var_80) {
+            var_80[ovf_cell_at + k] = 0x80
+        }
+    }
+    probe_corrupt_image(f, d, leaf, var_80, true, "varint_10_80_overflow", mut scratch, mut rows)
+
+    let mut var_zero = clone_bytes(seed_small)
+    var_zero[ovf_cell_at] = 0x00
+    probe_corrupt_image(f, d, leaf, var_zero, true, "cell_zero_payload", mut scratch, mut rows)
+
+    let mut bomb_payload = clone_bytes(seed_small)
+    bomb_payload[ovf_cell_at] = 0x87
+    bomb_payload[ovf_cell_at + 1] = 0xff
+    bomb_payload[ovf_cell_at + 2] = 0xff
+    bomb_payload[ovf_cell_at + 3] = 0xff
+    bomb_payload[ovf_cell_at + 4] = 0x7f
+    probe_corrupt_image(
+        f,
+        d,
+        leaf,
+        bomb_payload,
+        true,
+        "payload_len_2gb_bomb",
+        mut scratch,
+        mut rows,
+    )
+
+    let mut rec_hdr0 = clone_bytes(seed_small)
+    rec_hdr0[rec_at] = 0x00
+    probe_corrupt_image(f, d, leaf, rec_hdr0, true, "record_hdr_zero", mut scratch, mut rows)
+
+    let mut rec_hdr1 = clone_bytes(seed_small)
+    rec_hdr1[rec_at] = 0x01
+    probe_corrupt_image(f, d, leaf, rec_hdr1, true, "record_hdr_one", mut scratch, mut rows)
+
+    let mut rec_hdr_bomb = clone_bytes(seed_small)
+    rec_hdr_bomb[rec_at] = 0x87
+    rec_hdr_bomb[rec_at + 1] = 0xff
+    rec_hdr_bomb[rec_at + 2] = 0xff
+    rec_hdr_bomb[rec_at + 3] = 0xff
+    rec_hdr_bomb[rec_at + 4] = 0x7f
+    probe_corrupt_image(
+        f,
+        d,
+        leaf,
+        rec_hdr_bomb,
+        true,
+        "record_hdr_2gb_bomb",
+        mut scratch,
+        mut rows,
+    )
+
+    for res_st in [10u8, 11u8] {
+        let mut rec_st = clone_bytes(seed_small)
+        rec_st[rec_at] = 0x04
+        rec_st[rec_at + 1] = res_st
+        rec_st[rec_at + 2] = res_st
+        rec_st[rec_at + 3] = res_st
+        probe_corrupt_image(
+            f,
+            d,
+            leaf,
+            rec_st,
+            true, "serial_type_reserved_\(res_st)",
+            mut scratch,
+            mut rows,
+        )
+    }
+
+    let mut st_blob_bomb = clone_bytes(seed_small)
+    st_blob_bomb[rec_at] = 0x09
+    st_blob_bomb[rec_at + 1] = 0x00
+    st_blob_bomb[rec_at + 2] = 0x01
+    st_blob_bomb[rec_at + 3] = 0x01
+    st_blob_bomb[rec_at + 4] = 0x87
+    st_blob_bomb[rec_at + 5] = 0xff
+    st_blob_bomb[rec_at + 6] = 0xff
+    st_blob_bomb[rec_at + 7] = 0xff
+    st_blob_bomb[rec_at + 8] = 0x7e
+    probe_corrupt_image(
+        f,
+        d,
+        leaf,
+        st_blob_bomb,
+        true,
+        "serial_type_blob_alloc_bomb",
+        mut scratch,
+        mut rows,
+    )
+
+    let mut st_text_bomb = clone_bytes(seed_small)
+    st_text_bomb[rec_at] = 0x09
+    st_text_bomb[rec_at + 1] = 0x00
+    st_text_bomb[rec_at + 2] = 0x01
+    st_text_bomb[rec_at + 3] = 0x01
+    st_text_bomb[rec_at + 4] = 0x87
+    st_text_bomb[rec_at + 5] = 0xff
+    st_text_bomb[rec_at + 6] = 0xff
+    st_text_bomb[rec_at + 7] = 0xff
+    st_text_bomb[rec_at + 8] = 0x7f
+    probe_corrupt_image(
+        f,
+        d,
+        leaf,
+        st_text_bomb,
+        true,
+        "serial_type_text_alloc_bomb",
+        mut scratch,
+        mut rows,
+    )
+
+    let mut st_64_bomb = clone_bytes(seed_small)
+    st_64_bomb[rec_at] = 0x0b
+    st_64_bomb[rec_at + 1] = 0x00
+    for k in 2u64 .. 11u64 {
+        st_64_bomb[rec_at + k] = 0xff
+    }
+    probe_corrupt_image(f, d, leaf, st_64_bomb, true, "serial_type_i64_bomb", mut scratch, mut rows)
+
+    let mut st_mismatch = clone_bytes(seed_small)
+    st_mismatch[rec_at] = 0x06
+    st_mismatch[rec_at + 1] = 0x06
+    st_mismatch[rec_at + 2] = 0x06
+    st_mismatch[rec_at + 3] = 0x06
+    st_mismatch[rec_at + 4] = 0x06
+    st_mismatch[rec_at + 5] = 0x7e
+    probe_corrupt_image(
+        f,
+        d,
+        leaf,
+        st_mismatch,
+        true,
+        "serial_type_body_mismatch",
+        mut scratch,
+        mut rows,
+    )
+
+    let p1_cell0: u64 = int.widen(u16_be(seed_small, 108))
+    let (_, p1_v1) = read_varint(seed_small, p1_cell0)
+    let (_, p1_v2) = read_varint(seed_small, p1_cell0 + p1_v1)
+    let p1_rec = p1_cell0 + p1_v1 + p1_v2
+    let (p1_hdr_len, p1_hv) = read_varint(seed_small, p1_rec)
+    if p1_hdr_len >= 6 && p1_rec + p1_hdr_len < 512 {
+        let mut p1_st_at = p1_rec + p1_hv
+        let mut body_off = p1_rec + p1_hdr_len
+        for col in 0u64 .. 3u64 {
+            let (st, sv) = read_varint(seed_small, p1_st_at)
+            p1_st_at += sv
+            if st >= 12 {
+                body_off += (st - 12) / 2
+            } else if st == 1 {
+                body_off += 1
+            } else if st == 2 {
+                body_off += 2
+            } else if st == 3 {
+                body_off += 3
+            } else if st == 4 {
+                body_off += 4
+            } else if st == 5 {
+                body_off += 6
+            } else if st == 6 || st == 7 {
+                body_off += 8
+            }
+        }
+        let (root_st, _) = read_varint(seed_small, p1_st_at)
+        if root_st == 1 && body_off < 512 {
+            let bad_roots: List[u8] = [0, 1, 255]
+            for br in bad_roots {
+                let mut m = clone_bytes(seed_small)
+                m[body_off] = br
+                probe_corrupt_image(
+                    f,
+                    d,
+                    leaf,
+                    m,
+                    true, "schema_rootpage_\(br)",
+                    mut scratch,
+                    mut rows,
+                )
+            }
+        }
+    }
+
+    let seed_64k = build_seed_db(f, d, "seed64k.db", 65536, 16, 1024)?
+    if u16_be(seed_64k, 16) != 1 {
+        fail("expected 65536-byte page size encoded as 1")
+    }
+    let mut m64 = clone_bytes(seed_64k)
+    m64[100] = 0xfe
+    probe_corrupt_image(f, d, leaf, m64, true, "page64k_bad_type", mut scratch, mut rows)
+    let mut m64_res = clone_bytes(seed_64k)
+    m64_res[20] = 255
+    probe_corrupt_image(f, d, leaf, m64_res, true, "page64k_reserved_255", mut scratch, mut rows)
+
+    let mut rng = rng_new(0xdeadbeefcafebabeu64)
+    let magic: Bytes = b"SQLite format 3\0"
+    let mut blob: Bytes = list.with_capacity(2048)
+    for i in 0u64 .. 1000u64 {
+        list.clear(mut blob)
+        let len = 1 + rng_bound(mut rng, 1536)
+        if i % 3 == 0 && len >= 100 {
+            list.append(mut blob, magic)
+            for _ in 16u64 .. len {
+                list.push(mut blob, rng_u8(mut rng))
+            }
+            if i % 6 == 0 {
+                list.set_word_be(mut blob, 16, 512u16)
+                blob[18] = 1
+                blob[19] = 1
+                blob[20] = 0
+                blob[21] = 64
+                blob[22] = 32
+                blob[23] = 32
+            }
+        } else {
+            for _ in 0u64 .. len {
+                list.push(mut blob, rng_u8(mut rng))
+            }
+        }
+        probe_corrupt_image(f, d, leaf, blob, true, "rand_blob_\(i)", mut scratch, mut rows)
+    }
+
+    for i in 0u64 .. 1200u64 {
+        let ps = if i % 5 == 0 {
+            4096u64
+        } else {
+            512u64
+        }
+        let mut m = if i % 5 == 0 {
+            clone_bytes(seed_4k)
+        } else {
+            clone_bytes(seed_small)
+        }
+        let mlen = list.len(m)
+        let kind = i % 8
+        if kind == 0 {
+            let flips = 1 + rng_bound(mut rng, 6)
+            for _ in 0u64 .. flips {
+                let pos = rng_bound(mut rng, mlen)
+                m[pos] = m[pos] ^ (1u8 << int.truncate(rng_bound(mut rng, 8)))
+            }
+        } else if kind == 1 {
+            let pos = rng_bound(mut rng, mlen - 4)
+            let edge = rng_bound(mut rng, 6)
+            let val: u32 = if edge == 0 {
+                0
+            } else if edge == 1 {
+                1
+            } else if edge == 2 {
+                0xffff
+            } else if edge == 3 {
+                0x7fffffff
+            } else if edge == 4 {
+                0xffffffff
+            } else {
+                int.truncate(rng_u64(mut rng))
+            }
+            list.set_word_be(mut m, pos, val)
+        } else if kind == 2 {
+            let pos = rng_bound(mut rng, mlen - 10)
+            let fill = if i % 2 == 0 {
+                0xffu8
+            } else {
+                0x80u8
+            }
+            for k in 0u64 .. 10u64 {
+                m[pos + k] = fill
+            }
+        } else if kind == 3 {
+            let cut = 1 + rng_bound(mut rng, mlen - 1)
+            list.truncate(mut m, cut)
+        } else if kind == 4 {
+            let pages = mlen / ps
+            if pages >= 2 {
+                let p1 = rng_bound(mut rng, pages)
+                let p2 = rng_bound(mut rng, pages)
+                for off in 0u64 .. ps {
+                    let tmp = m[p1 * ps + off]
+                    m[p1 * ps + off] = m[p2 * ps + off]
+                    m[p2 * ps + off] = tmp
+                }
+            }
+        } else if kind == 5 {
+            let pos = rng_bound(mut rng, 100)
+            m[pos] = rng_u8(mut rng)
+        } else if kind == 6 {
+            let pages = mlen / ps
+            let pg = rng_bound(mut rng, pages)
+            let hdr_at = if pg == 0 {
+                100u64
+            } else {
+                pg * ps
+            }
+            let delta = rng_bound(mut rng, 16)
+            if hdr_at + delta < mlen {
+                m[hdr_at + delta] = rng_u8(mut rng)
+            }
+        } else {
+            let start = rng_bound(mut rng, mlen)
+            let span = 1 + rng_bound(mut rng, 32)
+            let fill = if rng_bound(mut rng, 2) == 0 {
+                0u8
+            } else {
+                0xffu8
+            }
+            for k in 0u64 .. span {
+                if start + k < mlen {
+                    m[start + k] = fill
+                }
+            }
+        }
+        probe_corrupt_image(f, d, leaf, m, false, "mut_\(i)", mut scratch, mut rows)
+    }
+
+    Ok(())
+}
+
+fn wal_checksum(data: Bytes, big_endian: bool, init_s0: u32, init_s1: u32) -> (u32, u32) {
+    let mut s0 = init_s0
+    let mut s1 = init_s1
+    let mut at = 0u64
+    let n = list.len(data)
+    while at + 8 <= n {
+        let x0: u32 = if big_endian {
+            list.word_be(data, at)
+        } else {
+            list.word_le(data, at)
+        }
+        let x1: u32 = if big_endian {
+            list.word_be(data, at + 4)
+        } else {
+            list.word_le(data, at + 4)
+        }
+        s0 = int.wrapping_add(s0, int.wrapping_add(x0, s1))
+        s1 = int.wrapping_add(s1, int.wrapping_add(x1, s0))
+        at += 8
+    }
+    (s0, s1)
+}
+
+fn resign_wal(mut wal: Bytes, page_size: u64) {
+    if list.len(wal) < 32 {
+        return
+    }
+    let magic: u32 = list.word_be(wal, 0)
+    let big_endian = magic == 0x377f0683
+    let (mut s0, mut s1) = wal_checksum(list.slice(wal, 0, 24), big_endian, 0, 0)
+    list.set_word_be(mut wal, 24, s0)
+    list.set_word_be(mut wal, 28, s1)
+    let frame_size = 24 + page_size
+    let mut at = 32u64
+    while at + frame_size <= list.len(wal) {
+        let (a0, a1) = wal_checksum(list.slice(wal, at, at + 8), big_endian, s0, s1)
+        let (b0, b1) = wal_checksum(list.slice(wal, at + 24, at + frame_size), big_endian, a0, a1)
+        s0 = b0
+        s1 = b1
+        list.set_word_be(mut wal, at + 16, s0)
+        list.set_word_be(mut wal, at + 20, s1)
+        at += frame_size
+    }
+}
+
+fn make_rollback_journal(db: Bytes, super_name: Bytes) -> Bytes {
+    let ps: u64 = int.widen(u16_be(db, 16))
+    let magic: Bytes = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
+    let mut out: Bytes = list.new()
+    list.append(mut out, magic)
+    let pages: u32 = int.narrow(list.len(db) / ps)
+    let ps32: u32 = int.narrow(ps)
+    for n in [pages, 0u32, pages, 512u32, ps32] {
+        list.put_word_be(mut out, n)
+    }
+    while list.len(out) < 512 {
+        list.push(mut out, 0)
+    }
+    let page_count: u64 = int.widen(pages)
+    for p in 1u64 .. page_count + 1 {
+        let base = (p - 1) * ps
+        list.put_word_be(mut out, to_u32(p))
+        list.append(mut out, list.slice(db, base, base + ps))
+        let mut cksum = 0u32
+        let mut i = ps
+        while i > 200 {
+            i -= 200
+            cksum = int.wrapping_add(cksum, int.widen(db[base + i]))
+        }
+        list.put_word_be(mut out, cksum)
+    }
+    if list.len(super_name) != 0 {
+        let marker: u32 = 0x40000000 / ps32 + 1
+        list.put_word_be(mut out, marker)
+        list.append(mut out, super_name)
+        let n: u32 = int.narrow(list.len(super_name))
+        list.put_word_be(mut out, n)
+        let mut sum = 0u32
+        for b in super_name {
+            sum = int.wrapping_add(sum, int.widen(b))
+        }
+        list.put_word_be(mut out, sum)
+        list.append(mut out, magic)
+    }
+    take out
+}
+
+fn probe_wal_case(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    leaf: String,
+    db_bytes: Bytes,
+    wal_bytes: Bytes,
+    shm_bytes: Option[Bytes],
+    mut scratch: Bytes,
+    mut rows: sqlite.Rows,
+) waits {
+    clean_db_files(d, leaf)
+    write_file_bytes(d, leaf, db_bytes)
+    write_file_bytes(d, "\(leaf)-wal", wal_bytes)
+    match shm_bytes {
+        Some(sb) => write_file_bytes(d, "\(leaf)-shm", sb),
+        None => {},
+    }
+    match sqlite.open(f, d, leaf) {
+        Error(_) => {},
+        Ok(take db) => {
+            let mut conn = take db
+            let _ = drain_stmt(mut conn, "select id, v from t order by id", mut scratch, mut rows)
+            let _ = integrity_is_ok(mut conn)
+            let _ = sqlite.exec(mut conn, "insert into t(v) values ('after_wal')")
+            let _ = sqlite.close(take conn)
+        },
+    }
+    clean_db_files(d, leaf)
+}
+
+fn probe_journal_case(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    leaf: String,
+    db_bytes: Bytes,
+    j_bytes: Bytes,
+    expect_code: Option[i32],
+    mut scratch: Bytes,
+    mut rows: sqlite.Rows,
+) waits {
+    clean_db_files(d, leaf)
+    write_file_bytes(d, leaf, db_bytes)
+    write_file_bytes(d, "\(leaf)-journal", j_bytes)
+    let mut got_code: Option[i32] = None
+    match sqlite.open(f, d, leaf) {
+        Error(e) => {
+            got_code = Some(e.code)
+        },
+        Ok(take db) => {
+            let mut conn = take db
+            match sqlite.exec(mut conn, "select count(*) from t") {
+                Ok(()) => {},
+                Error(e) => {
+                    got_code = Some(e.code)
+                },
+            }
+            let _ = drain_stmt(mut conn, "select id, v from t order by id", mut scratch, mut rows)
+            let _ = integrity_is_ok(mut conn)
+            let _ = sqlite.close(take conn)
+        },
+    }
+    clean_db_files(d, leaf)
+    match expect_code {
+        Some(want) => if got_code != Some(want) {
+            fail("unexpected journal recovery error code")
+        },
+        None => {},
+    }
+}
+
+@test
+fn fuzz_wal_journal_and_leaf_names(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut scratch: Bytes = list.with_capacity(4096)
+    let mut rows = sqlite.rows()
+    let seed_wal_leaf = "wseed.db"
+    clean_db_files(d, seed_wal_leaf)
+    let mut wdb = sqlite.open(f, d, seed_wal_leaf)?
+    sqlite.exec(
+        mut wdb,
+        "pragma page_size = 512; pragma journal_mode = wal; pragma wal_autocheckpoint = 0;",
+    )?
+    sqlite.exec(mut wdb, "create table t(id integer primary key, v text);")?
+    for i in 1i64 .. 16i64 {
+        sqlite.exec(mut wdb, "insert into t(id, v) values (\(i), 'wal_row_\(i)');")?
+    }
+    let base_wal_db = read_file_bytes(d, seed_wal_leaf)
+    let base_wal = read_file_bytes(d, "\(seed_wal_leaf)-wal")
+    sqlite.close(take wdb)?
+    clean_db_files(d, seed_wal_leaf)
+    if list.len(base_wal) < 32 + 536 {
+        fail("expected non-empty WAL seed with committed frames")
+    }
+
+    let leaf = "wfuzz.db"
+    let wal_cuts: List[u64] = [0, 1, 16, 24, 31, 32, 33, 55, 56, 200, 567]
+    for cut in wal_cuts {
+        if cut <= list.len(base_wal) {
+            let truncated = clone_bytes(list.slice(base_wal, 0, cut))
+            probe_wal_case(f, d, leaf, base_wal_db, truncated, None, mut scratch, mut rows)
+        }
+    }
+
+    let bad_magics: List[u32] = [0, 0x377f0681, 0x377f0684, 0xffffffff]
+    for bad_magic in bad_magics {
+        let mut w = clone_bytes(base_wal)
+        list.set_word_be(mut w, 0, bad_magic)
+        probe_wal_case(f, d, leaf, base_wal_db, w, None, mut scratch, mut rows)
+    }
+
+    let bad_wal_vers: List[u32] = [0, 3007001, 0xffffffff]
+    for bad_ver in bad_wal_vers {
+        let mut w = clone_bytes(base_wal)
+        list.set_word_be(mut w, 4, bad_ver)
+        resign_wal(mut w, 512)
+        probe_wal_case(f, d, leaf, base_wal_db, w, None, mut scratch, mut rows)
+    }
+
+    let bad_wal_ps: List[u32] = [0, 1, 511, 4096, 65536]
+    for bad_ps in bad_wal_ps {
+        let mut w = clone_bytes(base_wal)
+        list.set_word_be(mut w, 8, bad_ps)
+        probe_wal_case(f, d, leaf, base_wal_db, w, None, mut scratch, mut rows)
+    }
+
+    let mut w_hdr_ck = clone_bytes(base_wal)
+    w_hdr_ck[24] = w_hdr_ck[24] ^ 0xff
+    probe_wal_case(f, d, leaf, base_wal_db, w_hdr_ck, None, mut scratch, mut rows)
+
+    let mut w_salt = clone_bytes(base_wal)
+    w_salt[32 + 8] = w_salt[32 + 8] ^ 0x01
+    probe_wal_case(f, d, leaf, base_wal_db, w_salt, None, mut scratch, mut rows)
+
+    let mut w_pg0 = clone_bytes(base_wal)
+    list.set_word_be(mut w_pg0, 32, 0u32)
+    resign_wal(mut w_pg0, 512)
+    probe_wal_case(f, d, leaf, base_wal_db, w_pg0, None, mut scratch, mut rows)
+
+    let mut w_pgoob = clone_bytes(base_wal)
+    list.set_word_be(mut w_pgoob, 32, 0xffffffffu32)
+    resign_wal(mut w_pgoob, 512)
+    probe_wal_case(f, d, leaf, base_wal_db, w_pgoob, None, mut scratch, mut rows)
+
+    let mut w_corrupt_signed = clone_bytes(base_wal)
+    w_corrupt_signed[32 + 24 + 100] = 0xfe
+    list.set_word_be(mut w_corrupt_signed, 32 + 24 + 103, 0xffffu16)
+    resign_wal(mut w_corrupt_signed, 512)
+    probe_wal_case(f, d, leaf, base_wal_db, w_corrupt_signed, None, mut scratch, mut rows)
+
+    let mut bad_shm_ff: Bytes = list.with_capacity(32768)
+    list.fill(mut bad_shm_ff, 32768, 0xff)
+    probe_wal_case(f, d, leaf, base_wal_db, base_wal, Some(take bad_shm_ff), mut scratch, mut rows)
+
+    let mut bad_shm_zero: Bytes = list.with_capacity(128)
+    list.fill(mut bad_shm_zero, 128, 0)
+    probe_wal_case(
+        f,
+        d,
+        leaf,
+        base_wal_db,
+        base_wal,
+        Some(take bad_shm_zero),
+        mut scratch,
+        mut rows,
+    )
+
+    let mut rng = rng_new(0x1122334455667788u64)
+    let wlen = list.len(base_wal)
+    for i in 0u64 .. 400u64 {
+        let mut w = clone_bytes(base_wal)
+        let mode = i % 5
+        if mode == 0 {
+            let flips = 1 + rng_bound(mut rng, 8)
+            for _ in 0u64 .. flips {
+                let pos = rng_bound(mut rng, wlen)
+                w[pos] = rng_u8(mut rng)
+            }
+        } else if mode == 1 {
+            let pos = rng_bound(mut rng, wlen)
+            w[pos] = rng_u8(mut rng)
+            resign_wal(mut w, 512)
+        } else if mode == 2 {
+            let cut = rng_bound(mut rng, wlen)
+            list.truncate(mut w, cut)
+        } else if mode == 3 {
+            let frame_at = 32 + rng_bound(mut rng, (wlen - 32) / 536) * 536
+            list.set_word_be(mut w, frame_at, rng_u32(mut rng))
+            list.set_word_be(mut w, frame_at + 4, rng_u32(mut rng))
+            resign_wal(mut w, 512)
+        } else {
+            let mut rshm: Bytes = list.with_capacity(512)
+            for _ in 0u64 .. 512u64 {
+                list.push(mut rshm, rng_u8(mut rng))
+            }
+            let pos = rng_bound(mut rng, wlen)
+            w[pos] = w[pos] ^ 0x80
+            probe_wal_case(f, d, leaf, base_wal_db, w, Some(take rshm), mut scratch, mut rows)
+            continue
+        }
+        probe_wal_case(f, d, leaf, base_wal_db, w, None, mut scratch, mut rows)
+    }
+
+    let j_leaf = "jseed.db"
+    clean_db_files(d, j_leaf)
+    let mut jdb = sqlite.open(f, d, j_leaf)?
+    sqlite.exec(
+        mut jdb,
+        "pragma page_size = 512; pragma journal_mode = delete; create table t(id integer primary key, v text); insert into t values (1, 'orig');",
+    )?
+    sqlite.close(take jdb)?
+    let snap_before = read_file_bytes(d, j_leaf)
+    let mut jdb2 = sqlite.open(f, d, j_leaf)?
+    sqlite.exec(mut jdb2, "insert into t values (2, 'second');")?
+    sqlite.close(take jdb2)?
+    let snap_after = read_file_bytes(d, j_leaf)
+    clean_db_files(d, j_leaf)
+
+    let valid_journal = make_rollback_journal(snap_before, b"")
+    probe_journal_case(f, d, leaf, snap_after, valid_journal, None, mut scratch, mut rows)
+
+    let super_journal = make_rollback_journal(snap_before, b"/etc/passwd")
+    probe_journal_case(f, d, leaf, snap_after, super_journal, Some(14), mut scratch, mut rows)
+
+    let super_one = make_rollback_journal(snap_before, b"x")
+    probe_journal_case(f, d, leaf, snap_after, super_one, Some(14), mut scratch, mut rows)
+
+    let j_cuts: List[u64] = [0, 1, 27, 28, 47, 48, 511, 512, 600]
+    for cut in j_cuts {
+        if cut <= list.len(valid_journal) {
+            let cj = clone_bytes(list.slice(valid_journal, 0, cut))
+            probe_journal_case(f, d, leaf, snap_after, cj, None, mut scratch, mut rows)
+        }
+    }
+
+    let jlen = list.len(valid_journal)
+    for i in 0u64 .. 300u64 {
+        let mut j = if i % 4 == 0 {
+            clone_bytes(super_journal)
+        } else {
+            clone_bytes(valid_journal)
+        }
+        let cur_len = list.len(j)
+        let mode = i % 5
+        if mode == 0 {
+            let flips = 1 + rng_bound(mut rng, 6)
+            for _ in 0u64 .. flips {
+                let pos = rng_bound(mut rng, cur_len)
+                j[pos] = rng_u8(mut rng)
+            }
+        } else if mode == 1 {
+            let pos = rng_bound(mut rng, 28)
+            j[pos] = rng_u8(mut rng)
+        } else if mode == 2 {
+            let cut = rng_bound(mut rng, cur_len)
+            list.truncate(mut j, cut)
+        } else if mode == 3 && cur_len >= 16 {
+            list.set_word_be(mut j, cur_len - 16, rng_u32(mut rng))
+        } else if jlen >= 520 {
+            list.set_word_be(mut j, 512, rng_u32(mut rng))
+        }
+        probe_journal_case(f, d, leaf, snap_after, j, None, mut scratch, mut rows)
+    }
+
+    let mut exact200 = string.with_capacity(200)
+    for _ in 0u64 .. 200u64 {
+        string.push_char(mut exact200, 'a')
+    }
+    let ok200 = sqlite.open(f, d, exact200)?
+    sqlite.close(take ok200)?
+    clean_db_files(d, exact200)
+
+    let mut over201 = string.from(exact200)
+    string.push_char(mut over201, 'b')
+    let bad_leaves: List[
+        String,
+    ] = [
+        "",
+        ".",
+        "..",
+        ".hidden",
+        "../escape.db",
+        "sub/file.db",
+        "sub\\file.db",
+        "file:a.db?vfs=unix",
+        "a b.db",
+        "a\0b.db",
+        "a-journal",
+        "a-wal",
+        "a-shm",
+        "-journal",
+        "-wal",
+        "-shm",
+        "café.db",
+        "a:b",
+        "a?b",
+        "a*b",
+        over201,
+    ]
+    for bad in bad_leaves {
+        match sqlite.open(f, d, bad) {
+            Error(
+                e,
+            ) => if e.code != 14 || e.message != "sqlite: name is not one leaf in the directory" {
+                fail("wrong leaf rejection error")
+            },
+            Ok(take db) => {
+                let _ = sqlite.close(take db)
+                fail("accepted forbidden leaf name")
+            },
+        }
+    }
+
+    let mut name_buf = string.with_capacity(220)
+    for i in 0u64 .. 300u64 {
+        string.truncate(mut name_buf, 0)
+        let n = 1 + rng_bound(mut rng, 40)
+        let mut valid = true
+        for j in 0u64 .. n {
+            let b: u8 = 32 + int.truncate(rng_bound(mut rng, 95))
+            if j == 0 && b == b'.' {
+                valid = false
+            }
+            let alpha = (b'A' <= b && b <= b'Z') || (b'a' <= b && b <= b'z')
+            let digit = b'0' <= b && b <= b'9'
+            if !(alpha || digit || b == b'.' || b == b'_' || b == b'-') {
+                valid = false
+            }
+            string.push_char(mut name_buf, option.unwrap(char.from_u32(int.widen(b))))
+        }
+        let nb = string.as_bytes(name_buf)
+        if bytes_ends_with(nb, b"-journal")
+            || bytes_ends_with(nb, b"-wal")
+            || bytes_ends_with(nb, b"-shm") {
+            valid = false
+        }
+        if !valid {
+            match sqlite.open(f, d, name_buf) {
+                Error(e) => if e.code != 14 {
+                    fail("random invalid leaf gave wrong code")
+                },
+                Ok(take db) => {
+                    let _ = sqlite.close(take db)
+                    fail("random invalid leaf unexpectedly opened")
+                },
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn repeat_wrap(prefix: String, core: String, suffix: String, depth: u64) -> String {
+    let mut out = string.with_capacity(
+        depth * (string.byte_len(prefix) + string.byte_len(suffix)) + string.byte_len(core),
+    )
+    for _ in 0u64 .. depth {
+        string.push(mut out, prefix)
+    }
+    string.push(mut out, core)
+    for _ in 0u64 .. depth {
+        string.push(mut out, suffix)
+    }
+    take out
+}
+
+fn probe_sql(mut db: sqlite.Db, sql: String, mut scratch: Bytes, mut rows: sqlite.Rows) waits {
+    let _ = sqlite.exec(mut db, sql)
+    match sqlite.prepare(mut db, sql) {
+        Error(_) => {},
+        Ok(take s) => {
+            let mut stmt = take s
+            let mut steps = 0u64
+            loop {
+                if steps >= 32 {
+                    break
+                }
+                match sqlite.step(mut stmt) {
+                    Ok(Row) => {
+                        let _ = sqlite.column_kind(mut stmt, 0)
+                        let _ = sqlite.column_i64(mut stmt, 0)
+                        let _ = sqlite.column_f64(mut stmt, 0)
+                        list.clear(mut scratch)
+                        let _ = sqlite.column_bytes(mut stmt, 0, mut scratch)
+                        steps += 1
+                    },
+                    Ok(Done) => break,
+                    Error(_) => break,
+                }
+            }
+            let _ = sqlite.collect(mut stmt, mut rows, 4096)
+            let _ = sqlite.finalize(take stmt)
+        },
+    }
+    let _ = sqlite.exec(mut db, "rollback")
+}
+
+const TOKENS: Inline[
+    String,
+    64,
+] = [
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE",
+    "CREATE",
+    "TABLE",
+    "INDEX",
+    "TRIGGER",
+    "VIEW",
+    "DROP",
+    "ALTER",
+    "JOIN",
+    "LEFT",
+    "CROSS",
+    "NATURAL",
+    "ON",
+    "USING",
+    "GROUP",
+    "BY",
+    "HAVING",
+    "ORDER",
+    "ASC",
+    "DESC",
+    "NULLS",
+    "FIRST",
+    "LAST",
+    "LIMIT",
+    "OFFSET",
+    "UNION",
+    "ALL",
+    "EXCEPT",
+    "INTERSECT",
+    "WITH",
+    "AS",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "OVER",
+    "PARTITION",
+    "ROWS",
+    "BETWEEN",
+    "CONFLICT",
+    "DO",
+    "NOTHING",
+    "RETURNING",
+    "NULL",
+    "t",
+    "u",
+    "a",
+    "b",
+    "(",
+    ")",
+    ",",
+    ";",
+    "+",
+    "/",
+    "%",
+]
+
+const LITERALS: Inline[
+    String,
+    20,
+] = [
+    "0",
+    "1",
+    "-1",
+    "9223372036854775807",
+    "-9223372036854775808",
+    "9223372036854775808",
+    "0x7fffffffffffffff",
+    "0x8000000000000000",
+    "1e999",
+    "-1e999",
+    "''",
+    "'abc'",
+    "'unclosed",
+    "\"ident\"",
+    "[col]",
+    "X''",
+    "X'00ff'",
+    "X'123'",
+    "?1",
+    "?999999",
+]
+
+const TEMPLATES: Inline[
+    String,
+    16,
+] = [
+    "SELECT a, b FROM t WHERE a = 1 ORDER BY b DESC LIMIT 5 OFFSET 0",
+    "SELECT a, sum(b) OVER (PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t",
+    "INSERT INTO t(a, b) VALUES (1, 2) ON CONFLICT(a) DO UPDATE SET b = excluded.b + 1 RETURNING a, b",
+    "WITH c(x) AS (SELECT a FROM t WHERE a < 10) SELECT x FROM c UNION ALL SELECT b FROM t",
+    "SELECT CASE WHEN a > 0 THEN a / b ELSE b % a END FROM t GROUP BY a HAVING count(*) > 0",
+    "SELECT t.a, u.b FROM t LEFT JOIN u ON t.a = u.a WHERE u.b IS NOT NULL",
+    "CREATE TRIGGER tr_fuzz AFTER INSERT ON t WHEN NEW.a < 0 BEGIN SELECT RAISE(ABORT, 'neg'); END",
+    "SELECT typeof(a), abs(b), coalesce(a, b, 0), cast(a as text), cast(b as real) FROM t",
+    "UPDATE t SET b = b + 1 WHERE a IN (SELECT a FROM u WHERE b IS NULL)",
+    "DELETE FROM t WHERE a NOT IN (SELECT a FROM u) RETURNING a",
+    "SELECT a FROM t WHERE a LIKE '%x%' ESCAPE '\\' GLOB '*'",
+    "SELECT 1 + (2 * (3 - (4 / 0)))",
+    "SELECT a FROM t ORDER BY 1 NULLS FIRST, 2 DESC NULLS LAST LIMIT -1 OFFSET 9223372036854775807",
+    "CREATE INDEX IF NOT EXISTS ix_f ON t(a, b DESC) WHERE b IS NOT NULL",
+    "EXPLAIN QUERY PLAN SELECT a FROM t JOIN u USING (a) GROUP BY a",
+    "SELECT (SELECT max(b) FROM u WHERE u.a = t.a) FROM t",
+]
+
+@test
+fn fuzz_sql_lexer_parser_expr_oracle(
+    f: Foreign[sqlite.Sqlite],
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut db = sqlite.open_memory(f)?
+    sqlite.exec(
+        mut db,
+        "create table t(a integer primary key, b integer, c text); create table u(a integer, b integer); insert into t values (1, 10, 'x'), (2, 0, 'y'), (3, -1, null); insert into u values (1, 5), (2, null);",
+    )?
+    let mut scratch: Bytes = list.with_capacity(4096)
+    let mut rows = sqlite.rows()
+
+    let paren_depths: List[u64] = [10, 50, 100, 500, 1000, 1500, 2000]
+    for depth in paren_depths {
+        let mut s = string.from("SELECT ")
+        string.push(mut s, repeat_wrap("(", "1", ")", depth))
+        probe_sql(mut db, s, mut scratch, mut rows)
+    }
+
+    let subq_depths: List[u64] = [5, 20, 60, 120, 250]
+    for depth in subq_depths {
+        let s = repeat_wrap("(SELECT ", "1", ")", depth)
+        let mut q = string.from("SELECT ")
+        string.push(mut q, s)
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let case_depths: List[u64] = [20, 100, 500, 1200]
+    for depth in case_depths {
+        let mut q = string.from("SELECT ")
+        string.push(mut q, repeat_wrap("CASE WHEN 1 THEN ", "1", " ELSE 0 END", depth))
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let unary_depths: List[u64] = [50, 500, 1500]
+    for depth in unary_depths {
+        let mut q = string.from("SELECT ")
+        for i in 0u64 .. depth {
+            string.push(
+                mut q,
+                if i % 3 == 0 {
+                    "~"
+                } else if i % 3 == 1 {
+                    "-"
+                } else {
+                    "+"
+                },
+            )
+        }
+        string.push(mut q, "1")
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let bin_depths: List[u64] = [100, 1000, 2000]
+    for depth in bin_depths {
+        let mut q = string.from("SELECT 1")
+        for _ in 0u64 .. depth {
+            string.push(mut q, "+1")
+        }
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let cte_depths: List[u64] = [10, 50, 120]
+    for depth in cte_depths {
+        let mut q = string.from("WITH c0(x) AS (SELECT 1)")
+        for i in 1u64 .. depth {
+            string.push(mut q, ", c\(i)(x) AS (SELECT x+1 FROM c\(i - 1))")
+        }
+        string.push(mut q, " SELECT x FROM c\(depth - 1)")
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let union_depths: List[u64] = [50, 200, 600]
+    for depth in union_depths {
+        let mut q = string.from("SELECT 1")
+        for i in 0u64 .. depth {
+            string.push(mut q, " UNION ALL SELECT \(i)")
+        }
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let fn_depths: List[u64] = [50, 200, 1200]
+    for depth in fn_depths {
+        let mut q = string.from("SELECT ")
+        string.push(mut q, repeat_wrap("coalesce(", "1", ", 0)", depth))
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let mut cyc = sqlite.open_memory(f)?
+    sqlite.exec(
+        mut cyc,
+        "pragma recursive_triggers = on; create table rt(x); create trigger rtr after insert on rt begin insert into rt values (new.x + 1); end;",
+    )?
+    match sqlite.exec(mut cyc, "insert into rt values (1)") {
+        Error(_) => {},
+        Ok(()) => fail("infinite recursive trigger unexpectedly succeeded"),
+    }
+    sqlite.exec(
+        mut cyc,
+        "create view v1 as select 1 as x; create view v2 as select * from v1; drop view v1; create view v1 as select * from v2;",
+    )?
+    match sqlite.prepare(mut cyc, "select * from v1") {
+        Error(_) => {},
+        Ok(take st) => {
+            let _ = sqlite.finalize(take st)
+            fail("cyclic view unexpectedly prepared")
+        },
+    }
+    sqlite.close(take cyc)?
+
+    let nul_cases: List[
+        String,
+    ] = [
+        "\0",
+        "\0SELECT 1",
+        "SELECT 1\0",
+        "SELECT 'a\0b'",
+        "-- comment \0\nSELECT 1",
+        "CREATE TABLE should_not_exist(x); \0DROP TABLE t",
+    ]
+    for bad_nul in nul_cases {
+        match sqlite.exec(mut db, bad_nul) {
+            Error(e) => if e.code != 1 || e.message != "sqlite: SQL holds a zero byte" {
+                fail("NUL sql exec error mismatch")
+            },
+            Ok(()) => fail("NUL sql exec unexpectedly succeeded"),
+        }
+        match sqlite.prepare(mut db, bad_nul) {
+            Error(e) => if e.code != 1 || e.message != "sqlite: SQL holds a zero byte" {
+                fail("NUL sql prepare error mismatch")
+            },
+            Ok(take st) => {
+                let _ = sqlite.finalize(take st)
+                fail("NUL sql prepare unexpectedly succeeded")
+            },
+        }
+    }
+    match sqlite.prepare(mut db, "select * from should_not_exist") {
+        Error(_) => {},
+        Ok(take st) => {
+            let _ = sqlite.finalize(take st)
+            fail("SQL prefix before NUL executed")
+        },
+    }
+
+    for multi in [
+        "SELECT 1; SELECT 2",
+        " ; SELECT 1; SELECT 2; ",
+        "-- c\nSELECT 1; -- c\nSELECT 2",
+    ] {
+        match sqlite.prepare(mut db, multi) {
+            Error(e) => if e.code != 1 || e.message != "sqlite: prepare takes one statement" {
+                fail("multi-statement prepare error mismatch")
+            },
+            Ok(take st) => {
+                let _ = sqlite.finalize(take st)
+                fail("prepare accepted multiple statements")
+            },
+        }
+    }
+
+    for empty_sql in ["", "   \t\n ", "-- comment only", "/* block */ ; ; "] {
+        sqlite.exec(mut db, empty_sql)?
+        match sqlite.prepare(mut db, empty_sql) {
+            Error(e) => if e.code != 1 || e.message != "sqlite: no statement" {
+                fail("empty prepare error mismatch")
+            },
+            Ok(take st) => {
+                let _ = sqlite.finalize(take st)
+                fail("prepare accepted empty statement")
+            },
+        }
+    }
+
+    for ch in ['é', '€', '😀'] {
+        for pad in 237u64 .. 244u64 {
+            let mut q = string.from("select * from ")
+            for _ in 0u64 .. pad {
+                string.push_char(mut q, 'a')
+            }
+            string.push_char(mut q, ch)
+            string.push_char(mut q, 'z')
+            match sqlite.prepare(mut db, q) {
+                Error(e) => {
+                    let mb = string.as_bytes(e.message)
+                    if list.len(mb) > 256 {
+                        fail("error message exceeded 256 bytes")
+                    }
+                    match string.validate_utf8(mb) {
+                        Ok(()) => {},
+                        Error(_) => fail("truncated error message split UTF-8"),
+                    }
+                },
+                Ok(take st) => {
+                    let _ = sqlite.finalize(take st)
+                    fail("nonexistent UTF-8 table resolved")
+                },
+            }
+        }
+    }
+
+    let edge_sqls: List[
+        String,
+    ] = [
+        "SELECT 'unclosed",
+        "SELECT \"unclosed",
+        "SELECT [unclosed",
+        "SELECT `unclosed",
+        "SELECT /* unclosed",
+        "SELECT /* nested /* comment */",
+        "SELECT X'",
+        "SELECT X'1'",
+        "SELECT X'123'",
+        "SELECT X'GG'",
+        "SELECT X'00",
+        "SELECT 0x",
+        "SELECT 1e",
+        "SELECT 1e+",
+        "SELECT .e1",
+        "SELECT -9223372036854775808",
+        "SELECT -9223372036854775807 - 1",
+        "SELECT 9223372036854775807",
+        "SELECT 9223372036854775808",
+        "SELECT -9223372036854775809",
+        "SELECT 999999999999999999999999999999999999999",
+        "SELECT 0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff, 0x10000000000000000",
+        "SELECT 1 / 0, 1 % 0, 0 / 0, 0 % 0",
+        "SELECT (-9223372036854775807 - 1) / -1",
+        "SELECT (-9223372036854775807 - 1) % -1",
+        "SELECT (-9223372036854775807 - 1) * -1",
+        "SELECT (-9223372036854775807 - 1) - 1",
+        "SELECT 9223372036854775807 + 1",
+        "SELECT abs(-9223372036854775807 - 1)",
+        "SELECT 1 << 63, 1 << 64, 1 << -1, (-9223372036854775807 - 1) >> 1, (-9223372036854775807 - 1) >> 65",
+        "SELECT 1e999, -1e999, 1e999 - 1e999, cast(1e999 as integer), cast(-1e999 as integer)",
+        "SELECT cast('9223372036854775808' as integer), cast('-9223372036854775809' as integer)",
+        "SELECT * FROM t LIMIT -1",
+        "SELECT * FROM t LIMIT 0",
+        "SELECT * FROM t LIMIT 9223372036854775807",
+        "SELECT * FROM t LIMIT -9223372036854775808",
+        "SELECT * FROM t LIMIT 1 OFFSET 9223372036854775807",
+        "SELECT * FROM t LIMIT 1 OFFSET -9223372036854775808",
+        "SELECT * FROM t LIMIT 9223372036854775807 OFFSET 9223372036854775807",
+        "SELECT * FROM t LIMIT 1e300 OFFSET 'abc'",
+        "SELECT * FROM t NATURAL LEFT OUTER CROSS JOIN u USING ()",
+        "SELECT * FROM t JOIN u ON",
+        "SELECT a FROM t GROUP BY 0 HAVING 1",
+        "SELECT a FROM t GROUP BY 999999",
+        "SELECT a FROM t ORDER BY 0",
+        "SELECT a FROM t ORDER BY 999999 COLLATE nonexistent",
+        "SELECT sum(a) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED PRECEDING) FROM t",
+        "SELECT sum(a) OVER (ROWS BETWEEN -1 PRECEDING AND 1 FOLLOWING) FROM t",
+        "SELECT sum(a) OVER missing_win FROM t",
+        "INSERT INTO t VALUES (1, 2, 'z') ON CONFLICT (no_col) DO UPDATE SET a = excluded.missing",
+        "INSERT INTO t VALUES (1, 2, 'z') ON CONFLICT DO UPDATE SET",
+        "CREATE TRIGGER bad_tr BEFORE SELECT ON t BEGIN SELECT 1; END",
+        "CREATE TRIGGER bad_tr2 AFTER INSERT ON t BEGIN SELECT OLD.a; END",
+        "ALTER TABLE t RENAME COLUMN missing TO x",
+    ]
+    for q in edge_sqls {
+        probe_sql(mut db, q, mut scratch, mut rows)
+    }
+
+    let i64_min: i64 = -9223372036854775807 - 1
+    let mut div_s = sqlite.prepare(mut db, "SELECT ?1 / ?2, ?1 % ?2, ?3, ?4, ?5")?
+    let nan = float.from_bits64(0x7ff8000000000000u64)
+    let pos_inf = float.from_bits64(0x7ff0000000000000u64)
+    let neg_inf = float.from_bits64(0xfff0000000000000u64)
+    sqlite.bind_i64(mut div_s, 1, i64_min)?
+    sqlite.bind_i64(mut div_s, 2, -1)?
+    sqlite.bind_f64(mut div_s, 3, nan)?
+    sqlite.bind_f64(mut div_s, 4, pos_inf)?
+    sqlite.bind_f64(mut div_s, 5, neg_inf)?
+    match sqlite.step(mut div_s)? {
+        Row => {
+            match sqlite.column_kind(mut div_s, 0) {
+                Float => if !float.eq(sqlite.column_f64(mut div_s, 0), 9223372036854775808.0) {
+                    fail("i64::MIN / -1 float value mismatch")
+                },
+                _ => fail("i64::MIN / -1 did not promote to Float"),
+            }
+            if sqlite.column_i64(mut div_s, 1) != 0 {
+                fail("i64::MIN % -1 arithmetic mismatch")
+            }
+            match sqlite.column_kind(mut div_s, 2) {
+                Null => {},
+                _ => fail("NaN bind did not normalize to NULL"),
+            }
+            if !float.eq(sqlite.column_f64(mut div_s, 3), pos_inf)
+                || !float.eq(sqlite.column_f64(mut div_s, 4), neg_inf) {
+                fail("Inf bind changed value")
+            }
+        },
+        Done => fail("expected arithmetic edge row"),
+    }
+    sqlite.collect(mut div_s, mut rows, 4096)?
+    match sqlite.row_f64(rows, 0, 0) {
+        Some(v) => if !float.eq(v, 9223372036854775808.0) {
+            fail("collect i64::MIN / -1 float value mismatch")
+        },
+        None => fail("collect i64::MIN / -1 missing Float"),
+    }
+    if sqlite.row_i64(rows, 0, 1) != Some(0) {
+        fail("collect i64::MIN % -1 mismatch")
+    }
+    let bad_idxs: List[u32] = [0, 6, 2147483648, 4294967295]
+    for bad_idx in bad_idxs {
+        match sqlite.bind_i64(mut div_s, bad_idx, 1) {
+            Error(e) => if e.code != 25 {
+                fail("bad bind index did not return SQLITE_RANGE")
+            },
+            Ok(()) => fail("bad bind index accepted"),
+        }
+    }
+    sqlite.finalize(take div_s)?
+
+    let denied_sqls: List[
+        String,
+    ] = [
+        "ATTACH ':memory:' AS x",
+        "/* c */ aTtAcH 'x.db' AS y",
+        "DETACH main",
+        "VACUUM",
+        "VACUUM INTO 'x.db'",
+        "PRAGMA soft_heap_limit = 1024",
+        "PRAGMA HaRd_HeAp_LiMiT = 1024",
+        "PRAGMA temp_store_directory = '/tmp'",
+        "PRAGMA data_store_directory = '/tmp'",
+        "PRAGMA busy_timeout = 500",
+    ]
+    for auth_q in denied_sqls {
+        match sqlite.exec(mut db, auth_q) {
+            Error(e) => if e.code != 23 {
+                fail("authorizer did not return SQLITE_AUTH for \(auth_q)")
+            },
+            Ok(()) => fail("authorizer allowed \(auth_q)"),
+        }
+    }
+
+    let mut rng = rng_new(0x9e3779b97f4a7c15u64)
+    let mut qbuf = string.with_capacity(512)
+    for _ in 0u64 .. 1500u64 {
+        string.truncate(mut qbuf, 0)
+        let n_toks = 1 + rng_bound(mut rng, 18)
+        for j in 0u64 .. n_toks {
+            if j > 0 {
+                string.push_char(mut qbuf, ' ')
+            }
+            if rng_bound(mut rng, 4) == 0 {
+                string.push(mut qbuf, LITERALS[rng_bound(mut rng, 20)])
+            } else {
+                string.push(mut qbuf, TOKENS[rng_bound(mut rng, 64)])
+            }
+        }
+        probe_sql(mut db, qbuf, mut scratch, mut rows)
+    }
+
+    for i in 0u64 .. 1000u64 {
+        let base = TEMPLATES[i % 16]
+        let base_bytes = string.as_bytes(base)
+        let blen = list.len(base_bytes)
+        let mut mutated: Bytes = clone_bytes(base_bytes)
+        let mode = i % 5
+        if mode == 0 {
+            let cut = rng_bound(mut rng, blen)
+            list.truncate(mut mutated, cut)
+        } else if mode == 1 {
+            let flips = 1 + rng_bound(mut rng, 5)
+            for _ in 0u64 .. flips {
+                let pos = rng_bound(mut rng, blen)
+                mutated[pos] = 32 + int.truncate(rng_bound(mut rng, 95))
+            }
+        } else if mode == 2 {
+            let other = string.as_bytes(TEMPLATES[rng_bound(mut rng, 16)])
+            let cut1 = rng_bound(mut rng, blen)
+            let cut2 = rng_bound(mut rng, list.len(other))
+            list.truncate(mut mutated, cut1)
+            list.append(mut mutated, list.slice(other, cut2, list.len(other)))
+        } else if mode == 3 {
+            list.append(mut mutated, b" -- ")
+            for _ in 0u64 .. 16u64 {
+                list.push(mut mutated, 32 + int.truncate(rng_bound(mut rng, 95)))
+            }
+        } else {
+            let extra = string.as_bytes(LITERALS[rng_bound(mut rng, 20)])
+            list.push(mut mutated, b' ')
+            list.append(mut mutated, extra)
+        }
+        match string.from_utf8(take mutated) {
+            Ok(take q) => probe_sql(mut db, q, mut scratch, mut rows),
+            Error(_) => {},
+        }
+    }
+
+    let ops: Inline[String, 10] = ["+", "-", "*", "/", "%", "|", "&", "||", "=", "<>"]
+    for _ in 0u64 .. 500u64 {
+        string.truncate(mut qbuf, 0)
+        string.push(mut qbuf, "SELECT ")
+        let terms = 1 + rng_bound(mut rng, 8)
+        for j in 0u64 .. terms {
+            if j > 0 {
+                string.push_char(mut qbuf, ' ')
+                string.push(mut qbuf, ops[rng_bound(mut rng, 10)])
+                string.push_char(mut qbuf, ' ')
+            }
+            let pick = rng_bound(mut rng, 6)
+            if pick == 0 {
+                string.push(mut qbuf, "a")
+            } else if pick == 1 {
+                string.push(mut qbuf, "b")
+            } else if pick == 2 {
+                string.push(mut qbuf, "c")
+            } else if pick == 3 {
+                string.push(mut qbuf, "NULL")
+            } else {
+                string.push(mut qbuf, LITERALS[rng_bound(mut rng, 12)])
+            }
+        }
+        string.push(mut qbuf, " FROM t LIMIT 5")
+        probe_sql(mut db, qbuf, mut scratch, mut rows)
+    }
+
+    let mut schema_db = sqlite.open_memory(f)?
+    sqlite.exec(mut schema_db, "create table sc(a, b); insert into sc values (1, 2)")?
+    let mut sc_step = sqlite.prepare(mut schema_db, "select * from sc")?
+    let mut sc_coll = sqlite.prepare(mut schema_db, "select * from sc")?
+    sqlite.exec(mut schema_db, "alter table sc add column c default 3")?
+    match sqlite.step(mut sc_step) {
+        Error(e) => if e.code != 17 {
+            fail("schema column count change step gave wrong code")
+        },
+        Ok(_) => fail("schema column count change step did not error"),
+    }
+    match sqlite.collect(mut sc_coll, mut rows, 4096) {
+        Error(e) => if e.code != 17 {
+            fail("schema column count change collect gave wrong code")
+        },
+        Ok(()) => fail("schema column count change collect did not error"),
+    }
+    sqlite.finalize(take sc_step)?
+    sqlite.finalize(take sc_coll)?
+
+    let mut sc_batch = sqlite.prepare_batch(
+        mut schema_db,
+        ["alter table sc add column d default 4", "select * from sc"],
+    )?
+    sqlite.enqueue(mut sc_batch, 0, [])
+    sqlite.enqueue(mut sc_batch, 1, [])
+    match sqlite.run_batch(mut sc_batch, 4096) {
+        Error(e) => if e.code != 17 {
+            fail("schema change inside batch gave wrong code")
+        },
+        Ok(_) => fail("schema change inside batch committed"),
+    }
+
+    let mut empty_batch = sqlite.prepare_batch(mut schema_db, [])?
+    let empty_out = sqlite.run_batch(mut empty_batch, 0)?
+    if list.len(empty_out) != 0 {
+        fail("empty batch returned outcomes")
+    }
+    let empty_max = sqlite.run_batch(mut empty_batch, 18446744073709551615u64)?
+    if list.len(empty_max) != 0 {
+        fail("empty batch with huge max_bytes returned outcomes")
+    }
+    sqlite.enqueue(mut empty_batch, 0, [])
+    match sqlite.run_batch(mut empty_batch, 16) {
+        Error(e) => if e.code != 25 {
+            fail("invalid batch index gave wrong code")
+        },
+        Ok(_) => fail("invalid batch index succeeded"),
+    }
+
+    let mut edge_batch = sqlite.prepare_batch(mut schema_db, ["select ?1, ?2, ?3, ?4, ?5, ?6"])?
+    let overflow_limits: List[
+        u64,
+    ] = [18446744073709551615, 18446744073709551614, 18446744073709551328]
+    for ov_lim in overflow_limits {
+        sqlite.enqueue(
+            mut edge_batch,
+            0,
+            [IntValue(1), NullValue, NullValue, TextValue(""), BlobValue(b""), NullValue],
+        )
+        match sqlite.run_batch(mut edge_batch, ov_lim) {
+            Error(e) => if e.code != 18 {
+                fail("overflow max_bytes batch gave wrong code")
+            },
+            Ok(_) => fail("overflow max_bytes batch unexpectedly succeeded"),
+        }
+    }
+    sqlite.enqueue(
+        mut edge_batch,
+        0,
+        [IntValue(1), NullValue, NullValue, TextValue(""), BlobValue(b""), NullValue],
+    )
+    sqlite.enqueue(
+        mut edge_batch,
+        0,
+        [IntValue(2), NullValue, NullValue, TextValue(""), BlobValue(b""), NullValue],
+    )
+    match sqlite.run_batch(mut edge_batch, 18446744073709551327u64) {
+        Error(e) => if e.code != 18 {
+            fail("two-command overflow max_bytes batch gave wrong code")
+        },
+        Ok(_) => fail("two-command overflow max_bytes batch unexpectedly succeeded"),
+    }
+    let after_ov = sqlite.run_batch(mut edge_batch, 4096)?
+    if list.len(after_ov) != 0 {
+        fail("overflow max_bytes batch did not drain queue")
+    }
+    sqlite.enqueue(
+        mut edge_batch,
+        0,
+        [IntValue(1), NullValue, NullValue, TextValue(""), BlobValue(b""), NullValue],
+    )
+    match sqlite.run_batch(mut edge_batch, 0) {
+        Error(e) => if e.code != 18 {
+            fail("zero max_bytes batch with row gave wrong code")
+        },
+        Ok(_) => fail("zero max_bytes batch with row succeeded"),
+    }
+    let mut coll_edge = sqlite.prepare(mut schema_db, "select 1 where ?1 = 1")?
+    sqlite.bind_i64(mut coll_edge, 1, 0)?
+    sqlite.collect(mut coll_edge, mut rows, 0)?
+    if sqlite.row_count(rows) != 0 {
+        fail("zero max_bytes empty collect returned rows")
+    }
+    sqlite.bind_i64(mut coll_edge, 1, 1)?
+    match sqlite.collect(mut coll_edge, mut rows, 0) {
+        Error(e) => if e.code != 18 {
+            fail("zero max_bytes non-empty collect gave wrong code")
+        },
+        Ok(()) => fail("zero max_bytes non-empty collect succeeded"),
+    }
+    sqlite.bind_i64(mut coll_edge, 1, 1)?
+    sqlite.collect(mut coll_edge, mut rows, 18446744073709551615u64)?
+    if sqlite.row_count(rows) != 1 || sqlite.row_i64(rows, 0, 0) != Some(1) {
+        fail("u64 max collect failed")
+    }
+    sqlite.finalize(take coll_edge)?
+    sqlite.enqueue(
+        mut edge_batch,
+        0,
+        [
+            IntValue(i64_min),
+            FloatValue(nan),
+            FloatValue(pos_inf),
+            TextValue(""),
+            BlobValue(b""),
+            NullValue,
+        ],
+    )
+    let edge_res = sqlite.run_batch(mut edge_batch, 4096)?
+    match edge_res[0] {
+        Ok(o) => {
+            if sqlite.row_i64(o.rows, 0, 0) != Some(i64_min)
+                || option.unwrap(sqlite.row_bytes(o.rows, 0, 3)) != b""
+                || option.unwrap(sqlite.row_bytes(o.rows, 0, 4)) != b"" {
+                fail("edge batch values changed")
+            }
+            match sqlite.row_kind(o.rows, 0, 1) {
+                Null => {},
+                _ => fail("edge batch NaN did not normalize to NULL"),
+            }
+            match sqlite.row_f64(o.rows, 0, 2) {
+                Some(v) => if !float.eq(v, pos_inf) {
+                    fail("edge batch +Inf changed")
+                },
+                None => fail("edge batch +Inf missing"),
+            }
+            match sqlite.row_kind(o.rows, 0, 5) {
+                Null => {},
+                _ => fail("edge batch NULL changed kind"),
+            }
+        },
+        Error(_) => fail("edge batch failed"),
+    }
+
+    let mut wide_sql = string.from("SELECT 0")
+    for c in 1u64 .. 200u64 {
+        if c % 3 == 0 {
+            string.push(mut wide_sql, ", 'txt_\(c)'")
+        } else if c % 3 == 1 {
+            string.push(mut wide_sql, ", \(c)")
+        } else {
+            string.push(mut wide_sql, ", x'00ff'")
+        }
+    }
+    let mut wide_s = sqlite.prepare(mut schema_db, wide_sql)?
+    match sqlite.step(mut wide_s)? {
+        Row => {
+            if sqlite.column_i64(mut wide_s, 1) != 1 {
+                fail("wide query column 1 mismatch")
+            }
+            list.clear(mut scratch)
+            sqlite.column_bytes(mut wide_s, 0, mut scratch)?
+            if scratch != b"0" {
+                fail("wide query int-as-text mismatch")
+            }
+            list.clear(mut scratch)
+            sqlite.column_bytes(mut wide_s, 198, mut scratch)?
+            if scratch != b"txt_198" {
+                fail("wide query column 198 mismatch")
+            }
+        },
+        Done => fail("wide query returned no row"),
+    }
+    sqlite.collect(mut wide_s, mut rows, 65536)?
+    if sqlite.row_count(rows) != 1
+        || sqlite.row_i64(rows, 0, 1) != Some(1)
+        || option.unwrap(sqlite.row_bytes(rows, 0, 198)) != b"txt_198" {
+        fail("wide query collect mismatch")
+    }
+    let mut narrow_s = sqlite.prepare(mut schema_db, "SELECT 42, 'ok'")?
+    sqlite.collect(mut narrow_s, mut rows, 64)?
+    if sqlite.row_count(rows) != 1
+        || sqlite.row_i64(rows, 0, 0) != Some(42)
+        || option.unwrap(sqlite.row_bytes(rows, 0, 1)) != b"ok" {
+        fail("shrunk reused Rows mismatch")
+    }
+    sqlite.finalize(take wide_s)?
+    sqlite.finalize(take narrow_s)?
+    sqlite.close(take schema_db)?
+
+    sqlite.close(take db)
+}
+
+type RefRow {
+    id: i64,
+    grp: i64,
+    tag: Option[String],
+    score: i64,
+    payload: Bytes
+}
+
+type SavepointFrame {
+    name: String,
+    snapshot: List[RefRow]
+}
+
+type TableOracle {
+    rows: List[RefRow],
+    in_tx: bool,
+    tx_base: List[RefRow],
+    savepoints: List[SavepointFrame]
+}
+
+fn clone_row(r: RefRow) -> RefRow {
+    let tag = match r.tag {
+        Some(s) => Some(string.from(s)),
+        None => None,
+    }
+    RefRow(id: r.id, grp: r.grp, tag: take tag, score: r.score, payload: clone_bytes(r.payload))
+}
+
+fn clone_rows(src: List[RefRow]) -> List[RefRow] {
+    let mut out: List[RefRow] = list.with_capacity(list.len(src))
+    for r in src {
+        list.push(mut out, clone_row(r))
+    }
+    take out
+}
+
+fn oracle_new() -> TableOracle {
+    TableOracle(rows: [], in_tx: false, tx_base: [], savepoints: [])
+}
+
+fn oracle_find(rows: List[RefRow], id: i64) -> Option[u64] {
+    for i in 0u64 .. list.len(rows) {
+        if rows[i].id == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn oracle_insert(mut o: TableOracle, take row: RefRow) -> bool {
+    match oracle_find(o.rows, row.id) {
+        Some(_) => false,
+        None => {
+            list.push(mut o.rows, take row)
+            true
+        },
+    }
+}
+
+fn oracle_upsert(mut o: TableOracle, take row: RefRow) {
+    match oracle_find(o.rows, row.id) {
+        Some(idx) => {
+            o.rows[idx] = take row
+        },
+        None => {
+            list.push(mut o.rows, take row)
+        },
+    }
+}
+
+fn oracle_update_pk(mut o: TableOracle, take row: RefRow) -> i64 {
+    match oracle_find(o.rows, row.id) {
+        Some(idx) => {
+            o.rows[idx] = take row
+            1
+        },
+        None => 0,
+    }
+}
+
+fn oracle_delete_pk(mut o: TableOracle, id: i64) -> i64 {
+    match oracle_find(o.rows, id) {
+        Some(idx) => {
+            let mut next: List[RefRow] = list.with_capacity(list.len(o.rows) - 1)
+            for i in 0u64 .. list.len(o.rows) {
+                if i != idx {
+                    list.push(mut next, clone_row(o.rows[i]))
+                }
+            }
+            o.rows = take next
+            1
+        },
+        None => 0,
+    }
+}
+
+fn oracle_delete_grp(mut o: TableOracle, grp: i64) -> i64 {
+    let mut removed = 0i64
+    let mut next: List[RefRow] = list.with_capacity(list.len(o.rows))
+    for r in o.rows {
+        if r.grp == grp {
+            removed += 1
+        } else {
+            list.push(mut next, clone_row(r))
+        }
+    }
+    o.rows = take next
+    removed
+}
+
+fn oracle_begin(mut o: TableOracle) {
+    o.in_tx = true
+    o.tx_base = clone_rows(o.rows)
+    list.clear(mut o.savepoints)
+}
+
+fn oracle_commit(mut o: TableOracle) {
+    o.in_tx = false
+    list.clear(mut o.tx_base)
+    list.clear(mut o.savepoints)
+}
+
+fn oracle_rollback(mut o: TableOracle) {
+    o.rows = clone_rows(o.tx_base)
+    o.in_tx = false
+    list.clear(mut o.tx_base)
+    list.clear(mut o.savepoints)
+}
+
+fn oracle_savepoint(mut o: TableOracle, name: String) {
+    list.push(
+        mut o.savepoints,
+        SavepointFrame(name: string.from(name), snapshot: clone_rows(o.rows)),
+    )
+}
+
+fn oracle_find_sp(o: TableOracle, name: String) -> Option[u64] {
+    let n = list.len(o.savepoints)
+    let mut i = n
+    while i > 0 {
+        i -= 1
+        if o.savepoints[i].name == name {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn oracle_release_sp(mut o: TableOracle, name: String) {
+    match oracle_find_sp(o, name) {
+        Some(idx) => {
+            while list.len(o.savepoints) > idx {
+                let _ = list.pop(mut o.savepoints)
+            }
+        },
+        None => {},
+    }
+}
+
+fn oracle_rollback_to_sp(mut o: TableOracle, name: String) {
+    match oracle_find_sp(o, name) {
+        Some(idx) => {
+            o.rows = clone_rows(o.savepoints[idx].snapshot)
+            while list.len(o.savepoints) > idx + 1 {
+                let _ = list.pop(mut o.savepoints)
+            }
+        },
+        None => {},
+    }
+}
+
+fn sort_by_id(src: List[RefRow]) -> List[RefRow] {
+    let mut out = clone_rows(src)
+    let n = list.len(out)
+    for i in 1u64 .. n {
+        let mut j = i
+        while j > 0 && out[j - 1].id > out[j].id {
+            let left = clone_row(out[j - 1])
+            let right = clone_row(out[j])
+            out[j - 1] = take right
+            out[j] = take left
+            j -= 1
+        }
+    }
+    take out
+}
+
+fn filter_grp_sorted(src: List[RefRow], grp: i64) -> List[RefRow] {
+    let mut out: List[RefRow] = []
+    for r in src {
+        if r.grp == grp {
+            list.push(mut out, clone_row(r))
+        }
+    }
+    let n = list.len(out)
+    for i in 1u64 .. n {
+        let mut j = i
+        while j > 0
+            && (
+                out[j - 1].score > out[j].score
+                    || (out[j - 1].score == out[j].score && out[j - 1].id < out[j].id)
+            ) {
+            let left = clone_row(out[j - 1])
+            let right = clone_row(out[j])
+            out[j - 1] = take right
+            out[j] = take left
+            j -= 1
+        }
+    }
+    take out
+}
+
+fn verify_db_matches_oracle(
+    mut db: sqlite.Db,
+    expected_rows: List[RefRow],
+    check_integrity: bool,
+    mut scratch: Bytes,
+    mut collected: sqlite.Rows,
+) -> Result[(), sqlite.SqliteError] waits {
+    let sorted = sort_by_id(expected_rows)
+    let mut s = sqlite.prepare(
+        mut db,
+        "select id, grp, tag, score, payload from t order by id asc",
+    )?
+    for want in sorted {
+        match sqlite.step(mut s)? {
+            Row => {},
+            Done => fail("oracle row missing in step scan"),
+        }
+        if sqlite.column_i64(mut s, 0) != want.id
+            || sqlite.column_i64(mut s, 1) != want.grp
+            || sqlite.column_i64(mut s, 3) != want.score {
+            fail("oracle integer column mismatch in step scan")
+        }
+        match (want.tag, sqlite.column_kind(mut s, 2)) {
+            (None, Null) => {},
+            (Some(wtag), Text) => {
+                list.clear(mut scratch)
+                sqlite.column_bytes(mut s, 2, mut scratch)?
+                if scratch != string.as_bytes(wtag) {
+                    fail("oracle tag text mismatch in step scan")
+                }
+            },
+            _ => fail("oracle tag kind mismatch in step scan"),
+        }
+        match sqlite.column_kind(mut s, 4) {
+            Blob => {
+                list.clear(mut scratch)
+                sqlite.column_bytes(mut s, 4, mut scratch)?
+                if scratch != want.payload {
+                    fail("oracle payload blob mismatch in step scan")
+                }
+            },
+            _ => fail("oracle payload kind mismatch in step scan"),
+        }
+    }
+    match sqlite.step(mut s)? {
+        Done => {},
+        Row => fail("extra row in step scan"),
+    }
+
+    sqlite.collect(mut s, mut collected, 262144)?
+    if sqlite.row_count(collected) != list.len(sorted) {
+        fail("collect row count mismatch against oracle")
+    }
+    for i in 0u64 .. list.len(sorted) {
+        let want = sorted[i]
+        if sqlite.row_i64(collected, i, 0) != Some(want.id)
+            || sqlite.row_i64(collected, i, 1) != Some(want.grp)
+            || sqlite.row_i64(collected, i, 3) != Some(want.score) {
+            fail("collect integer mismatch against oracle")
+        }
+        match want.tag {
+            None => match sqlite.row_kind(collected, i, 2) {
+                Null => {},
+                _ => fail("collect expected NULL tag"),
+            },
+            Some(
+                wtag,
+            ) => if option.unwrap(sqlite.row_bytes(collected, i, 2)) != string.as_bytes(wtag) {
+                fail("collect tag mismatch")
+            },
+        }
+        if option.unwrap(sqlite.row_bytes(collected, i, 4)) != want.payload {
+            fail("collect blob mismatch")
+        }
+    }
+    sqlite.finalize(take s)?
+
+    let mut idx_q = sqlite.prepare(
+        mut db,
+        "select id, score from t where grp = ?1 order by score asc, id desc",
+    )?
+    for g in 0i64 .. 5i64 {
+        let want_grp = filter_grp_sorted(expected_rows, g)
+        sqlite.bind_i64(mut idx_q, 1, g)?
+        sqlite.collect(mut idx_q, mut collected, 65536)?
+        if sqlite.row_count(collected) != list.len(want_grp) {
+            fail("indexed group query row count mismatch")
+        }
+        for i in 0u64 .. list.len(want_grp) {
+            if sqlite.row_i64(collected, i, 0) != Some(want_grp[i].id)
+                || sqlite.row_i64(collected, i, 1) != Some(want_grp[i].score) {
+                fail("indexed group query ordering or value mismatch")
+            }
+        }
+    }
+    sqlite.finalize(take idx_q)?
+
+    if check_integrity {
+        if !integrity_is_ok(mut db)? {
+            fail("integrity_check failed in differential oracle")
+        }
+    }
+    Ok(())
+}
+
+fn gen_row(mut r: Rng) -> RefRow {
+    let id_pick = rng_bound(mut r, 24)
+    let id: i64 = if id_pick == 0 {
+        -9223372036854775807 - 1
+    } else if id_pick == 1 {
+        9223372036854775807
+    } else {
+        int.narrow(id_pick) - 10
+    }
+    let grp: i64 = int.narrow(rng_bound(mut r, 5))
+    let score: i64 = int.narrow(rng_bound(mut r, 15)) - 7
+    let tag_pick = rng_bound(mut r, 5)
+    let tag: Option[String] = if tag_pick == 0 {
+        None
+    } else if tag_pick == 1 {
+        Some("")
+    } else {
+        Some("t\(rng_bound(mut r, 100))")
+    }
+    let plen = rng_bound(mut r, 12)
+    let mut payload: Bytes = list.with_capacity(plen)
+    for k in 0u64 .. plen {
+        let b: u8 = if k == 0 && rng_bound(mut r, 3) == 0 {
+            0
+        } else if k == 1 && rng_bound(mut r, 3) == 0 {
+            255
+        } else {
+            rng_u8(mut r)
+        }
+        list.push(mut payload, b)
+    }
+    RefRow(id: id, grp: grp, tag: take tag, score: score, payload: take payload)
+}
+
+fn bind_tag(
+    mut s: sqlite.Stmt,
+    slot: u32,
+    tag: Option[String],
+) -> Result[(), sqlite.SqliteError] waits {
+    match tag {
+        Some(text) => sqlite.bind_text(mut s, slot, text),
+        None => sqlite.bind_null(mut s, slot),
+    }
+}
+
+fn param_tag(tag: Option[String]) -> sqlite.Parameter {
+    match tag {
+        Some(text) => TextValue(string.from(text)),
+        None => NullValue,
+    }
+}
+
+fn run_diff_campaign(
+    f: Foreign[sqlite.Sqlite],
+    d: Option[Dir],
+    leaf: String,
+    journal_mode: String,
+    steps: u64,
+    seed: u64,
+) -> Result[(), sqlite.SqliteError] waits {
+    match d {
+        Some(dir) => clean_db_files(dir, leaf),
+        None => {},
+    }
+    let mut db = match d {
+        Some(dir) => sqlite.open(f, dir, leaf)?,
+        None => sqlite.open_memory(f)?,
+    }
+    if journal_mode != "" {
+        sqlite.exec(mut db, "pragma page_size = 1024; pragma journal_mode = \(journal_mode);")?
+    }
+    sqlite.exec(
+        mut db,
+        "create table t(id integer primary key, grp integer not null, tag text, score integer not null, payload blob not null);",
+    )?
+    sqlite.exec(mut db, "create index idx_gs on t(grp, score, id);")?
+    let mut has_idx = true
+    let mut oracle = oracle_new()
+    let mut committed_snapshot = clone_rows(oracle.rows)
+    let mut rng = rng_new(seed)
+    let mut scratch: Bytes = list.with_capacity(4096)
+    let mut collected = sqlite.rows()
+    let mut sp_seq = 0u64
+
+    for step_idx in 0u64 .. steps {
+        let active_tx = oracle.in_tx || list.len(oracle.savepoints) > 0
+        let op = rng_bound(mut rng, 100)
+        if op < 22 {
+            let row = gen_row(mut rng)
+            let mut ins = sqlite.prepare(
+                mut db,
+                "insert into t(id, grp, tag, score, payload) values (?1, ?2, ?3, ?4, ?5)",
+            )?
+            sqlite.bind_i64(mut ins, 1, row.id)?
+            sqlite.bind_i64(mut ins, 2, row.grp)?
+            bind_tag(mut ins, 3, row.tag)?
+            sqlite.bind_i64(mut ins, 4, row.score)?
+            sqlite.bind_bytes(mut ins, 5, row.payload)?
+            let sql_res = sqlite.step(mut ins)
+            let _ = sqlite.finalize(take ins)
+            let want_ok = oracle_insert(mut oracle, take row)
+            match (want_ok, sql_res) {
+                (true, Ok(Done)) => {},
+                (false, Error(e)) => if (e.code & 255) != 19 {
+                    fail("duplicate insert returned non-constraint error")
+                },
+                _ => fail("insert outcome diverged from oracle"),
+            }
+            if !active_tx {
+                committed_snapshot = clone_rows(oracle.rows)
+            }
+        } else if op < 36 {
+            let row = gen_row(mut rng)
+            let mut up = sqlite.prepare(
+                mut db,
+                "insert into t(id, grp, tag, score, payload) values (?1, ?2, ?3, ?4, ?5) on conflict(id) do update set grp = excluded.grp, tag = excluded.tag, score = excluded.score, payload = excluded.payload",
+            )?
+            sqlite.bind_i64(mut up, 1, row.id)?
+            sqlite.bind_i64(mut up, 2, row.grp)?
+            bind_tag(mut up, 3, row.tag)?
+            sqlite.bind_i64(mut up, 4, row.score)?
+            sqlite.bind_bytes(mut up, 5, row.payload)?
+            let _ = sqlite.step(mut up)?
+            sqlite.finalize(take up)?
+            oracle_upsert(mut oracle, take row)
+            if !active_tx {
+                committed_snapshot = clone_rows(oracle.rows)
+            }
+        } else if op < 48 {
+            let row = gen_row(mut rng)
+            let mut upd = sqlite.prepare(
+                mut db,
+                "update t set grp = ?2, tag = ?3, score = ?4, payload = ?5 where id = ?1",
+            )?
+            sqlite.bind_i64(mut upd, 1, row.id)?
+            sqlite.bind_i64(mut upd, 2, row.grp)?
+            bind_tag(mut upd, 3, row.tag)?
+            sqlite.bind_i64(mut upd, 4, row.score)?
+            sqlite.bind_bytes(mut upd, 5, row.payload)?
+            let _ = sqlite.step(mut upd)?
+            sqlite.finalize(take upd)?
+            let _ = oracle_update_pk(mut oracle, take row)
+            if !active_tx {
+                committed_snapshot = clone_rows(oracle.rows)
+            }
+        } else if op < 58 {
+            let row = gen_row(mut rng)
+            let mut del = sqlite.prepare(mut db, "delete from t where id = ?1")?
+            sqlite.bind_i64(mut del, 1, row.id)?
+            let _ = sqlite.step(mut del)?
+            sqlite.finalize(take del)?
+            let _ = oracle_delete_pk(mut oracle, row.id)
+            if !active_tx {
+                committed_snapshot = clone_rows(oracle.rows)
+            }
+        } else if op < 64 {
+            let grp: i64 = int.narrow(rng_bound(mut rng, 5))
+            let mut del = sqlite.prepare(mut db, "delete from t where grp = ?1")?
+            sqlite.bind_i64(mut del, 1, grp)?
+            let _ = sqlite.step(mut del)?
+            sqlite.finalize(take del)?
+            let _ = oracle_delete_grp(mut oracle, grp)
+            if !active_tx {
+                committed_snapshot = clone_rows(oracle.rows)
+            }
+        } else if op < 72 {
+            if !oracle.in_tx && list.len(oracle.savepoints) == 0 {
+                sqlite.exec(mut db, "begin immediate")?
+                oracle_begin(mut oracle)
+            } else if oracle.in_tx {
+                if rng_bound(mut rng, 2) == 0 {
+                    sqlite.exec(mut db, "commit")?
+                    oracle_commit(mut oracle)
+                    committed_snapshot = clone_rows(oracle.rows)
+                    verify_db_matches_oracle(mut db, oracle.rows, true, mut scratch, mut collected)?
+                } else {
+                    sqlite.exec(mut db, "rollback")?
+                    oracle_rollback(mut oracle)
+                    verify_db_matches_oracle(mut db, oracle.rows, true, mut scratch, mut collected)?
+                }
+            }
+        } else if op < 84 {
+            let sp_count = list.len(oracle.savepoints)
+            if sp_count < 3 && rng_bound(mut rng, 2) == 0 {
+                sp_seq += 1
+                let name = "sp_\(sp_seq)"
+                sqlite.exec(mut db, "savepoint \(name)")?
+                oracle_savepoint(mut oracle, name)
+            } else if sp_count > 0 {
+                let target_idx = rng_bound(mut rng, sp_count)
+                let name = string.from(oracle.savepoints[target_idx].name)
+                if rng_bound(mut rng, 2) == 0 {
+                    sqlite.exec(mut db, "rollback to savepoint \(name)")?
+                    oracle_rollback_to_sp(mut oracle, name)
+                    verify_db_matches_oracle(
+                        mut db,
+                        oracle.rows,
+                        false,
+                        mut scratch,
+                        mut collected,
+                    )?
+                } else {
+                    sqlite.exec(mut db, "release savepoint \(name)")?
+                    oracle_release_sp(mut oracle, name)
+                    if !oracle.in_tx && list.len(oracle.savepoints) == 0 {
+                        committed_snapshot = clone_rows(oracle.rows)
+                        verify_db_matches_oracle(
+                            mut db,
+                            oracle.rows,
+                            true,
+                            mut scratch,
+                            mut collected,
+                        )?
+                    }
+                }
+            }
+        } else if op < 90 && !active_tx {
+            let mut batch = sqlite.prepare_batch(
+                mut db,
+                [
+                    "insert into t(id, grp, tag, score, payload) values (?1, ?2, ?3, ?4, ?5) returning id",
+                    "delete from t where id = ?1",
+                    "insert or rollback into t(id, grp, tag, score, payload) values (?1, ?2, ?3, ?4, ?5)",
+                ],
+            )?
+            let r1 = gen_row(mut rng)
+            let r2 = gen_row(mut rng)
+            let del_id = gen_row(mut rng).id
+            let force_abort = rng_bound(mut rng, 4) == 0
+            if force_abort {
+                sqlite.enqueue(
+                    mut batch,
+                    0,
+                    [
+                        IntValue(r1.id),
+                        IntValue(r1.grp),
+                        param_tag(r1.tag),
+                        IntValue(r1.score),
+                        BlobValue(clone_bytes(r1.payload)),
+                    ],
+                )
+                sqlite.enqueue(
+                    mut batch,
+                    2,
+                    [
+                        IntValue(r1.id),
+                        IntValue(r1.grp),
+                        param_tag(r1.tag),
+                        IntValue(r1.score),
+                        BlobValue(clone_bytes(r1.payload)),
+                    ],
+                )
+                match sqlite.run_batch(mut batch, 4096) {
+                    Error(_) => {},
+                    Ok(_) => fail("forced insert-or-rollback batch unexpectedly committed"),
+                }
+            } else {
+                sqlite.enqueue(
+                    mut batch,
+                    0,
+                    [
+                        IntValue(r1.id),
+                        IntValue(r1.grp),
+                        param_tag(r1.tag),
+                        IntValue(r1.score),
+                        BlobValue(clone_bytes(r1.payload)),
+                    ],
+                )
+                sqlite.enqueue(
+                    mut batch,
+                    0,
+                    [
+                        IntValue(r2.id),
+                        IntValue(r2.grp),
+                        param_tag(r2.tag),
+                        IntValue(r2.score),
+                        BlobValue(clone_bytes(r2.payload)),
+                    ],
+                )
+                sqlite.enqueue(mut batch, 1, [IntValue(del_id)])
+                let outcomes = sqlite.run_batch(mut batch, 4096)?
+                if list.len(outcomes) != 3 {
+                    fail("batch outcome count mismatch")
+                }
+                let ok1 = oracle_insert(mut oracle, take r1)
+                match (ok1, outcomes[0]) {
+                    (true, Ok(o)) => if o.changes != 1 {
+                        fail("batch insert1 changes mismatch")
+                    },
+                    (false, Error(e)) => if (e.code & 255) != 19 {
+                        fail("batch insert1 non-constraint error")
+                    },
+                    _ => fail("batch insert1 diverged"),
+                }
+                let ok2 = oracle_insert(mut oracle, take r2)
+                match (ok2, outcomes[1]) {
+                    (true, Ok(o)) => if o.changes != 1 {
+                        fail("batch insert2 changes mismatch")
+                    },
+                    (false, Error(e)) => if (e.code & 255) != 19 {
+                        fail("batch insert2 non-constraint error")
+                    },
+                    _ => fail("batch insert2 diverged"),
+                }
+                let want_del = oracle_delete_pk(mut oracle, del_id)
+                match outcomes[2] {
+                    Ok(o) => if o.changes != want_del {
+                        fail("batch delete changes mismatch")
+                    },
+                    Error(_) => fail("batch delete unexpectedly failed"),
+                }
+                committed_snapshot = clone_rows(oracle.rows)
+            }
+            verify_db_matches_oracle(mut db, oracle.rows, true, mut scratch, mut collected)?
+        } else if op < 95 && !active_tx {
+            if has_idx {
+                sqlite.exec(mut db, "drop index idx_gs")?
+                has_idx = false
+            } else {
+                sqlite.exec(mut db, "create index idx_gs on t(grp, score, id)")?
+                has_idx = true
+            }
+            verify_db_matches_oracle(mut db, oracle.rows, true, mut scratch, mut collected)?
+        } else if !active_tx {
+            match d {
+                Some(dir) => {
+                    sqlite.close(take db)?
+                    db = sqlite.open(f, dir, leaf)?
+                    verify_db_matches_oracle(mut db, oracle.rows, true, mut scratch, mut collected)?
+                },
+                None => {},
+            }
+        }
+
+        if journal_mode == "wal" && step_idx % 20 == 10 {
+            match d {
+                Some(dir) => {
+                    let mut reader = sqlite.open(f, dir, leaf)?
+                    verify_db_matches_oracle(
+                        mut reader,
+                        committed_snapshot,
+                        false,
+                        mut scratch,
+                        mut collected,
+                    )?
+                    sqlite.close(take reader)?
+                },
+                None => {},
+            }
+        }
+    }
+
+    if oracle.in_tx {
+        sqlite.exec(mut db, "commit")?
+        oracle_commit(mut oracle)
+    } else if list.len(oracle.savepoints) > 0 {
+        let root_sp = string.from(oracle.savepoints[0].name)
+        sqlite.exec(mut db, "release savepoint \(root_sp)")?
+        oracle_release_sp(mut oracle, root_sp)
+    }
+    verify_db_matches_oracle(mut db, oracle.rows, true, mut scratch, mut collected)?
+
+    match d {
+        Some(dir) => {
+            if journal_mode == "delete" {
+                sqlite.close(take db)?
+                let pre_crash_rows = clone_rows(oracle.rows)
+                let pre_crash_db = read_file_bytes(dir, leaf)
+                let hot_journal = make_rollback_journal(pre_crash_db, b"")
+                let mut post = sqlite.open(f, dir, leaf)?
+                sqlite.exec(mut post, "delete from t")?
+                sqlite.close(take post)?
+                write_file_bytes(dir, "\(leaf)-journal", hot_journal)
+                let mut recovered = sqlite.open(f, dir, leaf)?
+                verify_db_matches_oracle(
+                    mut recovered,
+                    pre_crash_rows,
+                    true,
+                    mut scratch,
+                    mut collected,
+                )?
+                sqlite.close(take recovered)?
+            } else if journal_mode == "wal" {
+                let mut wal_keep = sqlite.open(f, dir, leaf)?
+                sqlite.exec(
+                    mut db,
+                    "insert into t(id, grp, tag, score, payload) values (777777, 0, 'wal_survive', 42, x'cafe')",
+                )?
+                let _ = oracle_insert(
+                    mut oracle,
+                    RefRow(
+                        id: 777777,
+                        grp: 0,
+                        tag: Some("wal_survive"),
+                        score: 42,
+                        payload: b"\xca\xfe",
+                    ),
+                )
+                let saved_db = read_file_bytes(dir, leaf)
+                let saved_wal = read_file_bytes(dir, "\(leaf)-wal")
+                sqlite.close(take db)?
+                sqlite.close(take wal_keep)?
+                clean_db_files(dir, leaf)
+                write_file_bytes(dir, leaf, saved_db)
+                write_file_bytes(dir, "\(leaf)-wal", saved_wal)
+                let mut junk_shm: Bytes = list.with_capacity(32768)
+                list.fill(mut junk_shm, 32768, 0xff)
+                write_file_bytes(dir, "\(leaf)-shm", junk_shm)
+                let mut recovered = sqlite.open(f, dir, leaf)?
+                verify_db_matches_oracle(
+                    mut recovered,
+                    oracle.rows,
+                    true,
+                    mut scratch,
+                    mut collected,
+                )?
+                sqlite.close(take recovered)?
+            } else {
+                sqlite.close(take db)?
+            }
+            clean_db_files(dir, leaf)
+        },
+        None => {
+            sqlite.close(take db)?
+        },
+    }
+    Ok(())
+}
+
+@test
+fn differential_tx_crud_index_recovery_oracle(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+) -> Result[(), sqlite.SqliteError] waits {
+    run_diff_campaign(f, None, "", "", 200, 0x10001u64)?
+    run_diff_campaign(f, Some(d), "diff_del.db", "delete", 220, 0x20002u64)?
+    run_diff_campaign(f, Some(d), "diff_wal.db", "wal", 220, 0x30003u64)
+}

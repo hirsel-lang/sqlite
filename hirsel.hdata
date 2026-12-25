@@ -12,6 +12,7 @@ pkg_v1.Workspace(members: ["tests", "tests/journal", "tests/speedtest1"], root_p
             ("error_buffer_test.hirsel", "sqlite"),
             ("tests.hirsel", "tests"),
             ("null_laws.hirsel", "null_laws"),
+            ("fuzz_laws.hirsel", "fuzz_laws"),
             ("example.hirsel", "example"),
         ],
         root_limit: Some(67108864),
