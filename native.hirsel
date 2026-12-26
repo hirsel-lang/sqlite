@@ -143,6 +143,11 @@ pub fn prepare_batch(
     mut e: Bytes,
 ) -> Option[foreign.Ptr[sqlite.BatchHandle]] waits
 
+pub fn batch_has_rows(
+    f: Foreign[sqlite.Sqlite],
+    batch: foreign.Ptr[sqlite.BatchHandle],
+) -> u32
+
 pub fn run_batch(
     f: Foreign[sqlite.Sqlite],
     batch: foreign.Ptr[sqlite.BatchHandle],

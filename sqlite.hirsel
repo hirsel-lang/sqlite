@@ -651,6 +651,7 @@ pub opaque resource type Batch: send {
     f: Foreign[Sqlite],
     p: foreign.Ptr[BatchHandle],
     commands: Bytes,
+    out: Bytes,
     count: u64
 } drop(b) {
     let _ = native.finalize_batch(b.f, b.p)
@@ -670,7 +671,11 @@ pub type Outcome {
 
 /// Prepare reusable statements for a batch. Their indices start at zero.
 pub fn prepare_batch(mut db: Db, statements: List[String]) -> Result[Batch, SqliteError] waits {
-    let mut sql: Bytes = []
+    let mut room = 0u64
+    for statement in statements {
+        room += 8 + list.len(string.as_bytes(statement))
+    }
+    let mut sql: Bytes = list.with_capacity(room)
     for statement in statements {
         let text = string.as_bytes(statement)
         check_sql(text)?
@@ -680,9 +685,9 @@ pub fn prepare_batch(mut db: Db, statements: List[String]) -> Result[Batch, Sqli
     let mut e = error_buffer()
     match native.prepare_batch(db.f, db.p, sql, list.len(statements), mut e) {
         None => Error(read_error(e)),
-        Some(p) => match Batch(f: db.f, p: p, commands: [], count: 0) {
+        Some(p) => match Batch(f: db.f, p: p, commands: [], out: [], count: 0) {
             Ok(take batch) => Ok(take batch),
-            Error((_, (grant, handle, _, _))) => {
+            Error((_, (grant, handle, _, _, _))) => {
                 let _ = native.finalize_batch(grant, handle)
                 Error(handle_capacity())
             },
@@ -692,6 +697,15 @@ pub fn prepare_batch(mut db: Db, statements: List[String]) -> Result[Batch, Sqli
 
 /// Queue one execution with all parameters in SQLite index order.
 pub fn enqueue(mut batch: Batch, index: u64, parameters: List[Parameter]) {
+    let mut room = 24u64
+    for parameter in parameters {
+        room += BIND_HEAD + match parameter {
+            TextValue(v) => list.len(string.as_bytes(v)),
+            BlobValue(v) => list.len(v),
+            _ => 0,
+        }
+    }
+    list.reserve(mut batch.commands, room)
     list.put_word_le(mut batch.commands, index)
     list.put_word_le(mut batch.commands, list.len(parameters))
     let at = list.len(batch.commands)
@@ -701,15 +715,10 @@ pub fn enqueue(mut batch: Batch, index: u64, parameters: List[Parameter]) {
         match parameter {
             IntValue(v) => put_bind(mut batch.commands, i, 1, int.truncate(v), b""),
             FloatValue(v) => put_bind(mut batch.commands, i, 2, float.to_bits64(v), b""),
-            TextValue(
-                v,
-            ) => put_bind(
-                mut batch.commands,
-                i,
-                3,
-                list.len(string.as_bytes(v)),
-                string.as_bytes(v),
-            ),
+            TextValue(v) => {
+                let text = string.as_bytes(v)
+                put_bind(mut batch.commands, i, 3, list.len(text), text)
+            },
             BlobValue(v) => put_bind(mut batch.commands, i, 4, list.len(v), v),
             NullValue => put_bind(mut batch.commands, i, 5, 0, b""),
         }
@@ -729,7 +738,7 @@ pub fn run_batch(
     max_bytes: u64,
 ) -> Result[List[Result[Outcome, SqliteError]], SqliteError] waits {
     let count = batch.count
-    let mut out: Bytes = []
+    let mut room = 0u64
     if count > 0 {
         let max_u64 = 18446744073709551615u64
         if count > max_u64 / OUTCOME_HEADER || max_bytes > max_u64 - count * OUTCOME_HEADER {
@@ -737,10 +746,25 @@ pub fn run_batch(
             batch.count = 0
             return Error(SqliteError(code: 18, message: "sqlite: result limit is too large"))
         }
-        list.fill(mut out, count * OUTCOME_HEADER + max_bytes, 0)
+        room = count * OUTCOME_HEADER
+        if native.batch_has_rows(batch.f, batch.p) != 0 {
+            room += max_bytes
+        }
+        if list.len(batch.out) < room {
+            let missing = room - list.len(batch.out)
+            match list.try_reserve(mut batch.out, missing) {
+                Error(_) => {
+                    list.clear(mut batch.commands)
+                    batch.count = 0
+                    return Error(SqliteError(code: 18, message: "sqlite: result limit is too large"))
+                },
+                Ok(()) => list.fill(mut batch.out, missing, 0),
+            }
+        }
     }
+    list.truncate(mut batch.out, room)
     let mut e = error_buffer()
-    let rc = native.run_batch(batch.f, batch.p, batch.commands, count, mut out, mut e)
+    let rc = native.run_batch(batch.f, batch.p, batch.commands, count, mut batch.out, mut e)
     list.clear(mut batch.commands)
     batch.count = 0
     task.check_cancel()
@@ -748,18 +772,18 @@ pub fn run_batch(
     let mut results: List[Result[Outcome, SqliteError]] = list.with_capacity(count)
     let mut at = 0u64
     for _ in 0u64 .. count {
-        let code: u32 = list.word_le(out, at)
+        let code: u32 = list.word_le(batch.out, at)
         if code != 0 {
-            list.push(mut results, Error(read_error(list.slice(out, at, at + 260))))
+            list.push(mut results, Error(read_error(list.slice(batch.out, at, at + 260))))
             at += OUTCOME_HEADER
         } else {
-            let columns: u32 = list.word_le(out, at + 260)
-            let changes: i64 = list.word_le(out, at + 264)
-            let n: u64 = list.word_le(out, at + 272)
-            let size: u64 = list.word_le(out, at + 280)
+            let columns: u32 = list.word_le(batch.out, at + 260)
+            let changes: i64 = list.word_le(batch.out, at + 264)
+            let n: u64 = list.word_le(batch.out, at + 272)
+            let size: u64 = list.word_le(batch.out, at + 280)
             at += OUTCOME_HEADER
             let mut data: Bytes = list.with_capacity(size)
-            list.append(mut data, list.slice(out, at, at + size))
+            list.append(mut data, list.slice(batch.out, at, at + size))
             let rows = Rows(count: n, columns: columns, data: take data)
             list.push(mut results, Ok(Outcome(changes: changes, rows: take rows)))
             at += size

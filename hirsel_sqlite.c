@@ -1336,6 +1336,21 @@ void *hsq_prepare_batch(void *handle, const uint8_t *sql, uint64_t n, uint64_t c
     return NULL;
 }
 
+uint32_t hsq_batch_has_rows(void *handle) {
+    Batch *batch = handle;
+    sqlite3_mutex *mutex = sqlite3_db_mutex(batch->connection->db);
+    sqlite3_mutex_enter(mutex);
+    uint32_t rows = 0;
+    for (uint64_t i = 0; i < batch->count; ++i) {
+        if (sqlite3_column_count(batch->items[i]->stmt) != 0) {
+            rows = 1;
+            break;
+        }
+    }
+    sqlite3_mutex_leave(mutex);
+    return rows;
+}
+
 static int control(sqlite3_stmt *stmt, uint8_t *e, uint64_t e_len) {
     int rc = sqlite3_step(stmt);
     if (rc != SQLITE_DONE) database_error(sqlite3_db_handle(stmt), e, e_len, rc);
