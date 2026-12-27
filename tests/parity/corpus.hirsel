@@ -3945,3 +3945,89 @@ pub const PLANNED: String =
     #|----
     #|5
     #|
+    #|statement ok
+    #|CREATE TABLE la(r)
+    #|
+    #|statement ok
+    #|INSERT INTO la VALUES (NULL), (1)
+    #|
+    #|statement ok
+    #|CREATE TABLE lb(p, q TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX lb_pq ON lb(p, q)
+    #|
+    #|statement ok
+    #|INSERT INTO lb VALUES (NULL, '1b'), (NULL, x'31'), (1, '1a'), (2, '1c')
+    #|
+    #|query IT nosort
+    #|SELECT r, q FROM la LEFT JOIN lb ON p = r AND q GLOB '1*'
+    #|----
+    #|NULL
+    #|NULL
+    #|1
+    #|1a
+    #|
+    #|statement ok
+    #|CREATE TABLE lc(r REAL)
+    #|
+    #|statement ok
+    #|INSERT INTO lc VALUES (3)
+    #|
+    #|query I nosort
+    #|SELECT octet_length(r) FROM lc WHERE r = 3 AND typeof(r) = 'real'
+    #|----
+    #|3
+    #|
+    #|statement ok
+    #|CREATE TABLE ld(q TEXT, u INT)
+    #|
+    #|statement ok
+    #|INSERT INTO ld VALUES ('a', 1), ('b', 2), ('a', 3)
+    #|
+    #|query T nosort
+    #|SELECT 'z' UNION ALL SELECT DISTINCT q FROM (SELECT q, u FROM ld ORDER BY u DESC)
+    #|----
+    #|z
+    #|b
+    #|a
+    #|
+    #|query IT nosort
+    #|SELECT DISTINCT length(q) COLLATE BINARY, q FROM (SELECT q, u FROM ld ORDER BY u DESC)
+    #|----
+    #|1
+    #|b
+    #|1
+    #|a
+    #|
+    #|statement ok
+    #|CREATE TABLE le(v, z)
+    #|
+    #|statement ok
+    #|INSERT INTO le VALUES (1, 5), (1.0, NULL)
+    #|
+    #|query T nosort
+    #|SELECT typeof(v) FROM le GROUP BY v ORDER BY min(z NOTNULL AND 1 IN (SELECT 1)), max(0)
+    #|----
+    #|integer
+    #|
+    #|query TII nosort
+    #|SELECT typeof(v), min(z NOTNULL AND 1 IN (SELECT 1)), max(0) FROM le GROUP BY v ORDER BY 2
+    #|----
+    #|real
+    #|0
+    #|0
+    #|
+    #|statement error
+    #|SELECT count(*) FROM le WHERE (SELECT sum(9223372036854775807) FROM le) > 0 AND z = 6
+    #|
+    #|query I nosort
+    #|WITH x AS (SELECT * FROM y), y AS (SELECT 7) SELECT * FROM x
+    #|----
+    #|7
+    #|
+    #|query I nosort
+    #|WITH la AS (SELECT 5) SELECT count(*) FROM main.la
+    #|----
+    #|2
+    #|

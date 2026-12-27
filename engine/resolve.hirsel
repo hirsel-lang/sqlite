@@ -299,6 +299,10 @@ fn expression(
             match look_up(t, s, r, table, name, quoted)? {
                 Some(n) => {
                     ast.put(mut t, id, n)
+                    if let Column(source: _, column: _) = n {
+                        return Ok(())
+                    }
+                    repeat(mut t, id)
                     aggregates += count_aggregates(t, id)
                 },
                 None => return Error(Unknown(at: 0)),
@@ -1145,9 +1149,9 @@ fn core(
             if position < 0 || position > int.widen(c.items_len) {
                 return Error(Schema)
             }
-            t.links[
-                int.widen(c.group_at + i)
-            ] = t.items[int.widen(c.items_at + int.truncate(position - 1))].expr
+            let found = t.items[int.widen(c.items_at + int.truncate(position - 1))].expr
+            repeat(mut t, found)
+            t.links[int.widen(c.group_at + i)] = found
         } else {
             expression(mut t, s, mut r, e, mut none)?
         }
@@ -1174,6 +1178,35 @@ fn core(
     let _ = list.pop(mut r.scopes)
     t.cores[place] = c
     Ok(())
+}
+
+fn repeat(mut t: ast.Tree, id: u32) {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Exists(select) | Scalar(select) | InSelect(a: _, select) = ast.node(t, e) {
+            repeat_select(mut t, select)
+        }
+        children(t, e, mut stack)
+    }
+}
+
+fn repeat_select(mut t: ast.Tree, id: u32) {
+    let q = t.selects[int.widen(id)]
+    for i in 0u32 .. q.cores_len {
+        let c = t.cores[int.widen(q.cores_at + i)]
+        for j in 0u32 .. c.from_len {
+            let x = t.sources[int.widen(c.from_at + j)]
+            if x.cte != ast.NONE {
+                t.ctes[int.widen(x.cte)].uses += 1
+            }
+            if x.select != ast.NONE {
+                repeat_select(mut t, x.select)
+            }
+        }
+    }
 }
 
 fn order_term(
@@ -1208,6 +1241,7 @@ fn order_term(
         return Error(Schema)
     }
     let found = t.items[int.widen(c.items_at + int.truncate(position - 1))].expr
+    repeat(mut t, found)
     let made = if wrap == ast.NONE {
         found
     } else {
@@ -1223,7 +1257,11 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
     let mut given_len: u32 = 0
     let mut inner = x.select
     if inner == ast.NONE {
-        let mut i = list.len(r.ctes)
+        let mut i = if x.qualified {
+            0
+        } else {
+            list.len(r.ctes)
+        }
         let mut found = ast.NONE
         while i > 0 && found == ast.NONE {
             i -= 1
@@ -1234,6 +1272,15 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
         if found != ast.NONE {
             let cte = t.ctes[int.widen(found)]
             t.sources[at].cte = found
+            if cte.open {
+                return Error(
+                    if t.selects[int.widen(cte.select)].cores_len > 1 {
+                        Unsupported(Statement)
+                    } else {
+                        Schema
+                    },
+                )
+            }
             t.ctes[int.widen(found)].uses += 1
             let mut sql: Bytes = list.new()
             list.append(mut sql, ast.span(t, cte.body))
@@ -1241,13 +1288,17 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
             given_at = cte.columns_at
             given_len = cte.columns_len
             let mut hidden: List[u32] = list.new()
-            while list.len(r.ctes) > i {
+            let frame = i + int.widen(cte.after - found)
+            while list.len(r.ctes) > frame {
                 match list.pop(mut r.ctes) {
                     Some(c) => list.push(mut hidden, c),
                     None => break,
                 }
             }
+            t.ctes[int.widen(found)].select = inner
+            t.ctes[int.widen(found)].open = true
             select(mut t, s, mut r, inner)?
+            t.ctes[int.widen(found)].open = false
             while !list.is_empty(hidden) {
                 match list.pop(mut hidden) {
                     Some(c) => list.push(mut r.ctes, c),
@@ -1269,6 +1320,7 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
                 }
                 return Ok(())
             }
+            t.sources[at].view = table
             let mut sql: Bytes = list.new()
             list.append(mut sql, schema.text(s, found_table.sql))
             let (body, names_at, names_len) = embedded(mut t, sql, true)?
@@ -1380,7 +1432,7 @@ pub fn item_expr(t: ast.Tree, q: ast.Select, core: u32, i: u32) -> u32 noalloc {
     t.items[int.widen(t.cores[int.widen(q.cores_at + core)].items_at + i)].expr
 }
 
-fn outputs(
+pub fn outputs(
     mut t: ast.Tree,
     s: schema.Schema,
     id: u32,
@@ -1741,6 +1793,13 @@ pub fn ordered_calls(t: ast.Tree, c: ast.Core) -> bool {
         if id == ast.NONE {
             continue
         }
+        if let Exists(select: _) | Scalar(select: _) = ast.node(t, id) {
+            continue
+        }
+        if let InSelect(a, select: _) = ast.node(t, id) {
+            list.push(mut stack, a)
+            continue
+        }
         if let Call(call) = ast.node(t, id) {
             let x = t.calls[int.widen(call)]
             if is_aggregate(x) && x.function != Count && x.function != Min && x.function != Max {
@@ -1763,7 +1822,7 @@ fn mentions(t: ast.Tree, source: u32, column: u32) -> bool noalloc {
     false
 }
 
-fn involved(t: ast.Tree, id: u32) -> bool {
+pub fn involved(t: ast.Tree, id: u32) -> bool {
     let mut stack: List[u32] = [id]
     while let Some(e) = list.pop(mut stack) {
         if e == ast.NONE {
@@ -1775,15 +1834,22 @@ fn involved(t: ast.Tree, id: u32) -> bool {
             | InSelect(a: _, select: _) = ast.node(t, e) {
             return true
         }
+        if let Collate(..) = ast.node(t, e) {
+            continue
+        }
         children(t, e, mut stack)
     }
     false
 }
 
-pub fn mergeable(t: ast.Tree, q: ast.Select, c: ast.Core, at: u32, left: bool) -> bool {
+pub fn fenced(t: ast.Tree, x: ast.Source) -> bool noalloc {
+    x.cte != ast.NONE && t.ctes[int.widen(x.cte)].hint == Fenced
+}
+
+pub fn mergeable(t: ast.Tree, ordered: bool, c: ast.Core, at: u32, left: bool) -> bool {
     let id = c.from_at + at
     let x = t.sources[int.widen(id)]
-    if x.select == ast.NONE {
+    if x.select == ast.NONE || fenced(t, x) {
         return false
     }
     let inner = t.selects[int.widen(x.select)]
@@ -1793,14 +1859,9 @@ pub fn mergeable(t: ast.Tree, q: ast.Select, c: ast.Core, at: u32, left: bool) -
     if inner.order_len > 0 && ordered_calls(t, c) {
         return false
     }
-    if inner.order_len > 0 && q.order_len == 0 && c.from_len == 1 {
-        if q.cores_len > 1 || c.aggregate || c.group_len > 0 {
+    if inner.order_len > 0 && !ordered && c.from_len == 1 {
+        if c.aggregate || c.group_len > 0 || c.complex {
             return false
-        }
-        for i in 0u32 .. c.items_len {
-            if involved(t, t.items[int.widen(c.items_at + i)].expr) {
-                return false
-            }
         }
     }
     let d = t.cores[int.widen(inner.cores_at)]
@@ -1871,6 +1932,7 @@ pub fn merge(mut t: ast.Tree, s: schema.Schema, core_id: u32, at: u32, left: boo
             y.on = both(mut t, y.on, x.on)
             if left {
                 y.on = both(mut t, d.filter, y.on)
+                y.early = d.filter
             }
         }
         list.push(mut t.sources, y)

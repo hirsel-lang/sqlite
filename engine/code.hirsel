@@ -31,7 +31,9 @@ type Gen {
     fault: bool,
     soft: u32,
     text: u32,
-    blobs: bool
+    blobs: bool,
+    views: List[i64],
+    made: List[u32]
 }
 
 type Sink =
@@ -676,7 +678,7 @@ fn expr(mut g: Gen, mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[u32, p
         Fixed(a, b) => {
             let x = expr(mut g, mut t, s, b)?
             let d = reg(mut g)
-            push(mut g, Affinity(a: x, kind: resolve.affinity(t, s, a), d: d))
+            push(mut g, Affinity(a: x, kind: stored(resolve.affinity(t, s, a)), d: d))
             Ok(d)
         },
         Present(mark, a) => {
@@ -910,16 +912,19 @@ fn gather_set(
     Error(Misuse)
 }
 
+fn stored(kind: u32) -> u32 noalloc {
+    if kind == parse.AS_REAL {
+        parse.AS_STORED_REAL
+    } else {
+        kind
+    }
+}
+
 fn keep(mut g: Gen, b: u32, kind: u32, r: u32) {
     let mut x = r
     if kind >= parse.AS_TEXT {
         x = reg(mut g)
-        let stored = if kind == parse.AS_REAL {
-            parse.AS_STORED_REAL
-        } else {
-            kind
-        }
-        push(mut g, Affinity(a: r, kind: stored, d: x))
+        push(mut g, Affinity(a: r, kind: stored(kind), d: x))
     }
     let from = listed(mut g, [x])
     push(mut g, BagInsert(b: b, at: from, len: 1))
@@ -1783,6 +1788,22 @@ fn nested(t: ast.Tree, id: u32) -> bool {
     false
 }
 
+fn correlated(t: ast.Tree, id: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Exists(select) | Scalar(select) | InSelect(a: _, select) = ast.node(t, e) {
+            if resolve.outer(t, select) {
+                return true
+            }
+        }
+        resolve.children(t, e, mut stack)
+    }
+    false
+}
+
 fn automatic(
     mut g: Gen,
     mut t: ast.Tree,
@@ -1822,7 +1843,7 @@ fn automatic(
         list.push(mut terms, int.truncate(i))
         list.push(mut fields, field(c.collation, false))
     }
-    if g.places[k].table == ast.NONE {
+    if g.places[k].table == ast.NONE && t.sources[k].cte == ast.NONE {
         for i in 0u32 .. t.sources[k].outputs_len {
             let _ = seat(mut g, source, i)
         }
@@ -1923,7 +1944,7 @@ fn automatic(
 }
 
 fn burden(g: Gen, t: ast.Tree, s: schema.Schema, id: u32, source: u32) -> u32 {
-    if nested(t, id) {
+    if correlated(t, id) {
         return 2
     }
     if source == ast.NONE || g.places[at(source)].index == ast.NONE {
@@ -2273,6 +2294,11 @@ fn close_level(mut g: Gen, v: Level) {
         if v.step == Walk {
             push(mut g, End(c: v.which))
         }
+        for r in v.rings {
+            if r.twice != ast.NONE {
+                push(mut g, Small(d: r.twice, x: 1))
+            }
+        }
         push(
             mut g,
             if v.step == Resume {
@@ -2366,8 +2392,24 @@ fn materialize(
         let lazy = plan.flows(t, c.from_at, kinds, i)
         let n = select_into(mut g, mut t, s, x.select, Fill(bag: b, lazy: lazy))?
         place(mut g, done)
-        list.push(mut rows, n)
         g.places[at(id)].bag = b
+        list.push(mut rows, n)
+        if x.view != ast.NONE && (lazy || !plan.repeats(t, c.from_at, kinds, i)) {
+            g.views[at(x.view)] = n
+        }
+        if x.cte != ast.NONE && !lazy {
+            if std.list.contains(g.made, x.cte) {
+                rows[at(i)] = schema.GUESSED
+            } else if !depends {
+                list.push(mut g.made, x.cte)
+            }
+        }
+    }
+    for i in 0u32 .. c.from_len {
+        let k = t.sources[at(c.from_at + i)].view
+        if k != ast.NONE {
+            rows[at(i)] = g.views[at(k)]
+        }
     }
     Ok((rows, correlated))
 }
@@ -2614,7 +2656,7 @@ fn literal_limit(t: ast.Tree, id: u32) -> i64 noalloc {
         return -1
     }
     if let Int(value: n) = ast.node(t, id) {
-        if n >= 0 {
+        if n > 0 {
             let x = value.log_estimate(int.truncate(n))
             return if x < 320 {
                 x
@@ -2950,12 +2992,13 @@ fn accumulate(
     Ok(())
 }
 
-fn follows(t: ast.Tree, c: ast.Core, order: List[ast.Term]) -> bool noalloc {
+fn follows(t: ast.Tree, c: ast.Core, order: List[ast.Term]) -> bool {
     if ast.size(order) != c.group_len {
         return false
     }
     for i in 0u32 .. c.group_len {
         if unnatural(order[at(i)])
+            || nested(t, order[at(i)].expr)
             || !resolve.same(t, order[at(i)].expr, ast.link(t, c.group_at, i)) {
             return false
         }
@@ -2997,13 +3040,25 @@ fn aggregate(
     for i in 0u32 .. c.items_len {
         list.push(mut outputs, t.items[at(c.items_at + i)].expr)
     }
-    for x in order {
-        list.push(mut outputs, x.expr)
-    }
-    list.push(mut outputs, c.having)
     let mut calls: List[u32] = list.new()
     let mut bare: List[Pair] = list.new()
     survey(t, c, keys, outputs, mut calls, mut bare)
+    for x in order {
+        let known = list.len(calls)
+        survey(t, c, keys, [x.expr], mut calls, mut bare)
+        let mut again: List[u32] = list.new()
+        survey(t, c, keys, [x.expr], mut again, mut bare)
+        for id in again {
+            for i in 0 .. known {
+                if calls[i] == id && nested(t, id) {
+                    list.push(mut calls, id)
+                }
+            }
+        }
+        list.push(mut outputs, x.expr)
+    }
+    survey(t, c, keys, [c.having], mut calls, mut bare)
+    list.push(mut outputs, c.having)
     let mut functions: List[ast.Call] = list.new()
     for id in calls {
         if let Call(call) = ast.node(t, id) {
@@ -3712,7 +3767,10 @@ pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Progra
         soft: ast.NONE,
         text: 0,
         blobs: false,
+        views: list.new(),
+        made: list.new(),
     )
+    list.fill(mut g.views, list.len(s.tables), schema.GUESSED)
     let torn = label(mut g)
     g.torn = torn
     let _ = select_into(mut g, mut t, s, id, Rows)?

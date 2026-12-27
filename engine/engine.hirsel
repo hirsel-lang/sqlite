@@ -76,7 +76,7 @@ fn compile(
         list.append(mut names, ast.name(t, name))
         list.push(mut ends, list.len(names))
     }
-    plan.rewrite(mut t, db.schema, id)
+    plan.rewrite(mut t, db.schema, id)?
     code.compile(mut t, db.schema, id)
 }
 

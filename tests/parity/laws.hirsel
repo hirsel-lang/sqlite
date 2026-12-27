@@ -14,6 +14,7 @@ fn fuzz_generated_queries_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits 
         let mut r = generate.random(seed)
         for _ in 0u64 .. 250 {
             expect_same(mut pair, generate.query(mut r), mut rows)
+            expect_same(mut pair, generate.named_query(mut r), mut rows)
         }
     }
 }

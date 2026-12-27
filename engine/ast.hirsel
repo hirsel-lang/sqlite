@@ -141,7 +141,11 @@ pub type Source {
     outputs_len: u32,
     index: u32,
     cte: u32,
+    view: u32,
+    qualified: bool,
+    pushed: bool,
     exists: bool,
+    early: u32,
     gathered: bool
 }
 
@@ -160,7 +164,8 @@ pub type Core {
     group_len: u32,
     having: u32,
     late: u32,
-    aggregate: bool
+    aggregate: bool,
+    complex: bool
 }
 
 pub type Select {
@@ -172,14 +177,21 @@ pub type Select {
     offset: u32,
     ctes_at: u32,
     ctes_len: u32,
-    collations_at: u32
+    collations_at: u32,
+    lone: bool,
 }
+
+pub type Hint: key = Free | Fenced | Loose
 
 pub type Cte {
     name: u32,
     body: Span,
     columns_at: u32,
     columns_len: u32,
+    hint: Hint,
+    after: u32,
+    open: bool,
+    select: u32,
     uses: u32
 }
 

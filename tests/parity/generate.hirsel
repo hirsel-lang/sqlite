@@ -367,3 +367,23 @@ pub fn query(mut r: Random) -> String {
     }
     out
 }
+
+fn common(mut r: Random, columns: List[String], from: String) -> String {
+    let hint = one(mut r, ["", "", "MATERIALIZED ", "NOT MATERIALIZED "])
+    let body = match below(mut r, 6) {
+        0 => "SELECT \(join(columns, ", ")) FROM \(from)",
+        1 => "SELECT \(join(columns, ", ")) FROM \(from) ORDER BY 2, 1 LIMIT \(below(mut r, 60))",
+        2 => "SELECT DISTINCT \(join(columns, ", ")) FROM \(from)",
+        3 => "SELECT \(join(columns, ", ")) FROM \(from) WHERE \(columns[0]) IS NOT NULL ORDER BY 3 DESC",
+        4 => "SELECT \(columns[0]), count(*), max(\(columns[2]))\(if list.len(columns) > 3 { ", min(\(columns[3]))" } else { "" }) FROM \(from) GROUP BY 1",
+        _ => "SELECT \(join(columns, ", ")) FROM \(from) WHERE \(columns[1]) > \(literal(mut r))",
+    }
+    "AS \(hint)(\(body))"
+}
+
+pub fn named_query(mut r: Random) -> String {
+    let va = common(mut r, ["id", "i", "t", "x"], "a")
+    let e = common(mut r, ["k", "j", "z"], "w")
+    let vd = common(mut r, ["p", "q", "u"], "d")
+    "WITH va(id, i1, t, x) \(va), e(f, g, z) \(e), vd(p, c, m) \(vd) \(query(mut r))"
+}

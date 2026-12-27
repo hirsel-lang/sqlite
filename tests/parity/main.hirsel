@@ -6,6 +6,7 @@ fn fuzz(
     count: u64,
     most: u64,
     shown: u64,
+    named: bool,
 ) waits {
     let base = "fuzz-\(seed).db"
     let mut c = result.unwrap(sqlite.open(f, d, base))
@@ -19,7 +20,11 @@ fn fuzz(
     let mut r = generate.random(seed)
     let (mut same, mut refused, mut different, mut empty) = (0u64, 0u64, 0u64, 0u64)
     for i in 0 .. count {
-        let sql = generate.query(mut r)
+        let sql = if named {
+            generate.named_query(mut r)
+        } else {
+            generate.query(mut r)
+        }
         if i >= shown {
             result.unwrap(stdout.write_line(out, "\(i) \(sql)"))
         }
@@ -60,14 +65,14 @@ fn fuzz(
 
 pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] waits {
     let most: u64 = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 0)), 10))
-    if args.get(argv, 1) == Some("fuzz") {
+    if args.get(argv, 1) == Some("fuzz") || args.get(argv, 1) == Some("named") {
         let seed = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 2)), 10))
         let count = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 3)), 10))
         let shown = match args.get(argv, 4) {
             Some(n) => result.unwrap(std.int.parse_uint(n, 10)),
             None => count,
         }
-        fuzz(f, d, out, seed, count, most, shown)
+        fuzz(f, d, out, seed, count, most, shown, args.get(argv, 1) == Some("named"))
         return Ok(())
     }
     if args.get(argv, 1) == Some("damage") {

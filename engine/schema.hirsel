@@ -1,3 +1,5 @@
+pub const GUESSED: i64 = 200
+
 pub const ROWID: u32 = 0xffff_fffe
 
 pub const PRESENT: u32 = 0xffff_fffd
@@ -367,7 +369,7 @@ fn blank(name: ast.Span, sql: ast.Span) -> Table noalloc {
         rowid: ast.NONE,
         indexes: ast.NONE,
         primary: ast.NONE,
-        rows: 200,
+        rows: GUESSED,
         width: 0,
         measured: false,
         supported: false,

@@ -148,6 +148,7 @@ type Builder {
     disjunctive: bool,
     eithers: List[Either],
     near: u64,
+    sort: u32,
     inside: bool,
     shift: u64,
     costs: List[Cost]
@@ -1059,11 +1060,13 @@ fn member(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64, a: u32, sel
     c.value = id
     c.affinity = in_affinity(t, s, a, select)
     c.collation = resolve.pair_collation(t, s, a, ast.NONE)
-    if left & right == 0 {
-        if let Some((cursor, column)) = column_of(t, b, a) {
-            c.cursor = cursor
-            c.column = column
-            c.op = IN
+    if let Some((cursor, column)) = column_of(t, b, a) {
+        c.cursor = cursor
+        c.column = column
+        c.op = if left & right == 0 {
+            IN
+        } else {
+            0
         }
     }
     b.clauses[i] = c
@@ -1687,6 +1690,7 @@ fn automatic(t: ast.Tree, s: schema.Schema, mut b: Builder, table: schema.Table,
         let mut n = clone(base)
         n.automatic = true
         n.equal = 1
+        n.sort = b.sort
         n.terms = [int.truncate(i)]
         n.setup = std.order.max(
             depth
@@ -1745,7 +1749,7 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
         && t.sources[int.widen(b.from_at + source)].index == ast.NONE {
         automatic(t, s, mut b, table, base)
     }
-    let mut sort: u32 = 1
+    let mut sort: u32 = 0
     let mut next = ast.NONE
     let mut first = table.primary == ast.NONE
     if !first {
@@ -1754,13 +1758,18 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
     let only = t.sources[int.widen(b.from_at + source)].index
     while first || next != ast.NONE {
         let x = probe_of(s, table, next)
-        let usable = (first || schema.index(s, next).usable) && allowed(only, next, first)
+        let listed = allowed(only, next, first)
+        let usable = first || schema.index(s, next).usable
         next = if first {
             table.indexes
         } else {
             schema.index(s, next).next
         }
         first = false
+        if !listed {
+            continue
+        }
+        sort += 1
         if !usable {
             continue
         }
@@ -1775,6 +1784,7 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
         } else {
             0
         }
+        b.sort = n.sort
         if x.rowid {
             n.run = rows + 16
             adjust_output(b, mut n, rows)
@@ -1783,12 +1793,19 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
             }
             insert(mut b, n)
         } else {
-            n.covering = covers(s, b, x, source)
+            let whole = covers(s, b, x, source)
+            n
+                .covering = whole
+                && (
+                    b.only == ast.NONE
+                        || table.primary == ast.NONE
+                        || schema.index(s, x.index).covering
+                )
             if help
                 || table.primary != ast.NONE
-                || (n.covering && !x.unordered && x.width < table.width) {
+                || (whole && !x.unordered && x.width < table.width) {
                 n.run = rows + 1 + 15 * x.width / std.order.max(table.width, 1)
-                if !n.covering {
+                if !whole {
                     let mut lookups = rows + 16
                     for i in 0 .. b.near {
                         if !term_covered(t, s, b, x, source, b.clauses[i].expr) {
@@ -1810,17 +1827,10 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
             }
         }
         n.out = rows
-        n.sort = 0
         n.run = 0
-        n.sort = if help {
-            sort
-        } else {
-            0
-        }
         if table.indexes != ast.NONE || !table.is_view {
             add_index(s, mut b, table, x, n, 0)
         }
-        sort += 1
     }
 }
 
@@ -1878,6 +1888,7 @@ fn add_either(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq
                 }
             }
         }
+        b.sort = 0
         for c in sum {
             insert(
                 mut b,
@@ -2046,10 +2057,36 @@ fn streamed(t: ast.Tree, b: Builder, source: u32) -> bool noalloc {
     flows(t, b.from_at, b.kinds, source)
 }
 
+fn twin(x: ast.Source, y: ast.Source) -> bool noalloc {
+    !x.pushed
+        && x.select != ast.NONE
+        && y.select != ast.NONE
+        && ((x.view != ast.NONE && x.view == y.view) || (x.cte != ast.NONE && x.cte == y.cte))
+}
+
+pub fn repeats(t: ast.Tree, from_at: u32, kinds: List[ast.Join], source: u32) -> bool noalloc {
+    let x = t.sources[int.widen(from_at + source)]
+    for i in 0u32 .. source {
+        let y = t.sources[int.widen(from_at + i)]
+        if !y.pushed && twin(x, y) && !flows(t, from_at, kinds, i) {
+            return true
+        }
+    }
+    false
+}
+
 pub fn flows(t: ast.Tree, from_at: u32, kinds: List[ast.Join], source: u32) -> bool noalloc {
     let x = t.sources[int.widen(from_at + source)]
-    if x.cte != ast.NONE && t.ctes[int.widen(x.cte)].uses > 1 {
-        return false
+    if x.cte != ast.NONE {
+        let c = t.ctes[int.widen(x.cte)]
+        if c.hint == Fenced || (c.uses > 1 && c.hint != Loose) {
+            return false
+        }
+    }
+    for i in source + 1 .. ast.size(kinds) {
+        if twin(x, t.sources[int.widen(from_at + i)]) {
+            return false
+        }
     }
     if source == 0 {
         return true
@@ -2908,6 +2945,7 @@ pub fn branch(
         disjunctive: false,
         eithers: list.new(),
         near: 0,
+        sort: 0,
         inside: false,
         shift: 0,
         costs: list.new(),
@@ -2971,16 +3009,38 @@ pub fn plan(
         disjunctive: false,
         eithers: list.new(),
         near: 0,
+        sort: 0,
         inside: false,
         shift: 0,
         costs: list.new(),
     )
+    let mut rest: List[u32] = list.new()
+    for i in 0u32 .. x.from_len {
+        list.push(mut rest, t.sources[int.widen(x.from_at + i)].on)
+    }
+    for k in 0u32 .. x.from_len {
+        let i = x.from_len - 1 - k
+        let early = t.sources[int.widen(x.from_at + i)].early
+        if b.kinds[int.widen(i)] != Left || early == ast.NONE {
+            continue
+        }
+        if rest[int.widen(i)] == early {
+            rest[int.widen(i)] = ast.NONE
+        } else if let Binary(op: And, a, b: other) = ast.node(t, rest[int.widen(i)]) {
+            if a != early {
+                continue
+            }
+            rest[int.widen(i)] = other
+        } else {
+            continue
+        }
+        split(t, early, i, mut b.clauses)
+    }
     split(t, x.filter, ast.NONE, mut b.clauses)
     for i in 0u32 .. x.from_len {
-        let source = t.sources[int.widen(x.from_at + i)]
         split(
             t,
-            source.on,
+            rest[int.widen(i)],
             if b.kinds[int.widen(i)] == Left {
                 i
             } else {
@@ -3135,12 +3195,11 @@ pub fn plan(
     ))
 }
 
-pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) {
-    let mut lone: List[bool] = list.new()
-    for q in t.selects {
-        list.push(mut lone, is_lone(t, q))
+pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) -> Result[(), pager.Fault] {
+    for i in 0 .. list.len(t.selects) {
+        t.selects[i].lone = is_lone(t, t.selects[i])
     }
-    flatten(mut t, s)
+    flatten(mut t, s)?
     settle_orders(mut t)
     let mut ids: List[u32] = [select]
     let mut at: u64 = 0
@@ -3149,15 +3208,11 @@ pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) {
         at += 1
         for i in 0u32 .. q.cores_len {
             let core = q.cores_at + i
-            if q.offset == ast.NONE || (q.cores_len > 1 && (q.order_len > 0 || stacked(t, q, i))) {
-                for k in list.len(lone) .. list.len(t.selects) {
-                    let x = is_lone(t, t.selects[k])
-                    list.push(mut lone, x)
-                }
+            if q.offset == ast.NONE || (q.cores_len > 1 && ordered(t, q, i, false)) {
                 let filter = t.cores[int.widen(core)].filter
                 let late = t.cores[int.widen(core)].late
-                unnest(mut t, core, filter, lone)
-                unnest(mut t, core, late, lone)
+                unnest(mut t, core, filter)
+                unnest(mut t, core, late)
             }
             propagate(mut t, s, core)
             push_down(mut t, s, core)
@@ -3168,19 +3223,25 @@ pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) {
             below(t, t.terms[int.widen(q.order_at + i)].expr, mut ids)
         }
     }
+    Ok(())
 }
 
 fn settle_orders(mut t: ast.Tree) {
+    let single = singles(t)
     for id in 0 .. list.len(t.selects) {
         let q = t.selects[id]
         for i in 0u32 .. q.cores_len {
             let c = t.cores[int.widen(q.cores_at + i)]
-            if (q.order_len == 0 && c.from_len <= 1) || resolve.ordered_calls(t, c) {
+            let sorted = ordered(t, q, i, id < list.len(single) && single[id])
+            if (!sorted && c.from_len <= 1) || resolve.ordered_calls(t, c) {
                 continue
             }
             for k in 0u32 .. c.from_len {
-                let inner = t.sources[int.widen(c.from_at + k)].select
-                if inner != ast.NONE && t.selects[int.widen(inner)].limit == ast.NONE {
+                let x = t.sources[int.widen(c.from_at + k)]
+                let inner = x.select
+                if inner != ast.NONE
+                    && !resolve.fenced(t, x)
+                    && t.selects[int.widen(inner)].limit == ast.NONE {
                     t.selects[int.widen(inner)].order_len = 0
                 }
             }
@@ -3199,13 +3260,78 @@ fn is_lone(t: ast.Tree, q: ast.Select) -> bool noalloc {
         && t.sources[int.widen(c.from_at)].select == ast.NONE
 }
 
-fn stacked(t: ast.Tree, q: ast.Select, arm: u32) -> bool noalloc {
+fn ordered(t: ast.Tree, q: ast.Select, arm: u32, single: bool) -> bool noalloc {
+    if q.order_len > 0 {
+        return true
+    }
     for k in std.order.max(arm, 1) .. q.cores_len {
-        if t.cores[int.widen(q.cores_at + k)].op != UnionAll {
+        let op = t.cores[int.widen(q.cores_at + k)].op
+        if op != UnionAll && !(single && op == Union) {
             return true
         }
     }
     false
+}
+
+fn singles(t: ast.Tree) -> List[bool] {
+    let mut out: List[bool] = list.new()
+    for q in t.selects {
+        let one = if q.limit == ast.NONE || q.offset != ast.NONE {
+            false
+        } else if let Int(value: 1) = ast.node(t, q.limit) {
+            true
+        } else {
+            false
+        }
+        list.push(mut out, one)
+    }
+    for n in t.nodes {
+        if let Scalar(select) = n {
+            let k: u64 = int.widen(select)
+            out[k] = out[k] || t.selects[k].limit == ast.NONE
+        }
+    }
+    out
+}
+
+fn enclose(mut t: ast.Tree, s: schema.Schema, core: u32) -> Result[(), pager.Fault] {
+    let k: u64 = int.widen(core)
+    let mut c = t.cores[k]
+    let op = c.op
+    c.op = Single
+    let mut q = t.selects[0]
+    q.cores_at = ast.size(t.cores)
+    q.cores_len = 1
+    q.order_len = 0
+    q.limit = ast.NONE
+    q.offset = ast.NONE
+    q.ctes_len = 0
+    list.push(mut t.cores, c)
+    let from = ast.size(t.sources)
+    let mut x = parse.plain_source(ast.NONE)
+    x.select = ast.size(t.selects)
+    list.push(mut t.selects, q)
+    list.push(mut t.sources, x)
+    resolve.outputs(mut t, s, from, x.select, 0, 0)?
+    let items = ast.size(t.items)
+    for i in 0u32 .. c.items_len {
+        let mut item = t.items[int.widen(c.items_at + i)]
+        item.expr = ast.add(mut t, Column(source: from, column: i))
+        list.push(mut t.items, item)
+    }
+    c.op = op
+    c.distinct = false
+    c.values = false
+    c.items_at = items
+    c.from_at = from
+    c.from_len = 1
+    c.filter = ast.NONE
+    c.having = ast.NONE
+    c.late = ast.NONE
+    c.group_len = 0
+    c.aggregate = false
+    t.cores[k] = c
+    Ok(())
 }
 
 fn nested(t: ast.Tree, c: ast.Core, mut ids: List[u32]) {
@@ -3246,20 +3372,20 @@ fn below(t: ast.Tree, id: u32, mut ids: List[u32]) {
     }
 }
 
-fn unnest(mut t: ast.Tree, core: u32, id: u32, lone: List[bool]) {
+fn unnest(mut t: ast.Tree, core: u32, id: u32) {
     if id == ast.NONE {
         return
     }
     if let Binary(op: And, a, b) = ast.node(t, id) {
-        unnest(mut t, core, a, lone)
-        unnest(mut t, core, b, lone)
+        unnest(mut t, core, a)
+        unnest(mut t, core, b)
         return
     }
     let Exists(select) = ast.node(t, id) else {
         return
     }
     let mut c = t.cores[int.widen(core)]
-    if int.widen(select) >= list.len(lone) || !lone[int.widen(select)] || c.from_len >= 64 {
+    if !t.selects[int.widen(select)].lone || c.from_len >= 64 {
         return
     }
     let d = t.cores[int.widen(t.selects[int.widen(select)].cores_at)]
@@ -3415,8 +3541,14 @@ fn push_down(mut t: ast.Tree, s: schema.Schema, core: u32) {
     let shared = stay(t, c)
     for k in 0u32 .. c.from_len {
         let x = t.sources[int.widen(c.from_at + k)]
-        if x.select == ast.NONE || (x.cte != ast.NONE && t.ctes[int.widen(x.cte)].uses > 1) {
+        if x.select == ast.NONE {
             continue
+        }
+        if x.cte != ast.NONE {
+            let from = t.ctes[int.widen(x.cte)]
+            if from.uses > 1 || from.hint == Fenced {
+                continue
+            }
         }
         let q = t.selects[int.widen(x.select)]
         if q.limit != ast.NONE
@@ -3437,6 +3569,7 @@ fn push_down(mut t: ast.Tree, s: schema.Schema, core: u32) {
             if !confined(t, term.expr, c.from_at + k) {
                 continue
             }
+            t.sources[int.widen(c.from_at + k)].pushed = true
             for i in 0u32 .. q.cores_len {
                 let id: u64 = int.widen(q.cores_at + i)
                 let e = plant(mut t, s, term.expr, c.from_at + k, q, i)
@@ -3793,7 +3926,16 @@ fn last(t: ast.Tree, filter: u32) -> u32 noalloc {
     id
 }
 
-fn flatten(mut t: ast.Tree, s: schema.Schema) {
+fn flatten(mut t: ast.Tree, s: schema.Schema) -> Result[(), pager.Fault] {
+    for i in 0 .. list.len(t.cores) {
+        let c = t.cores[i]
+        for k in 0u32 .. c.items_len {
+            if resolve.involved(t, t.items[int.widen(c.items_at + k)].expr) {
+                t.cores[i].complex = true
+            }
+        }
+    }
+    let single = singles(t)
     let mut id: u64 = 0
     while id < list.len(t.selects) {
         let mut q = t.selects[id]
@@ -3813,10 +3955,16 @@ fn flatten(mut t: ast.Tree, s: schema.Schema) {
                     }
                 }
                 let left = t.sources[k].join == Left
-                if resolve.mergeable(t, q, c, at, left) {
+                let sorted = ordered(t, q, i, id < list.len(single) && single[id])
+                if resolve.mergeable(t, sorted, c, at, left) {
                     let inner = t.selects[int.widen(t.sources[k].select)]
+                    let keeps = inner.order_len > 0 && !sorted && c.from_len == 1
+                    if keeps && q.cores_len > 1 {
+                        enclose(mut t, s, q.cores_at + i)?
+                        break
+                    }
                     resolve.merge(mut t, s, q.cores_at + i, at, left)
-                    if inner.order_len > 0 && q.order_len == 0 && c.from_len == 1 {
+                    if keeps {
                         q.order_at = inner.order_at
                         q.order_len = inner.order_len
                         for j in 0u32 .. inner.order_len {
@@ -3832,4 +3980,5 @@ fn flatten(mut t: ast.Tree, s: schema.Schema) {
         }
         id += 1
     }
+    Ok(())
 }

@@ -425,6 +425,14 @@ fn unary(mut p: Parser, op: ast.Prefix, a: u32) -> u32 {
     ast.add(mut p.tree, Unary(op: op, a: a))
 }
 
+fn signed(mut p: Parser, op: ast.Prefix, a: u32) -> u32 {
+    if let Unary(op: Plus, a: inner) = ast.node(p.tree, a) {
+        unary(mut p, op, inner)
+    } else {
+        unary(mut p, op, a)
+    }
+}
+
 fn nullness(mut p: Parser, op: ast.Prefix, a: u32) -> u32 {
     let mut x = a
     while let Unary(op: Plus, a: inner) | Unary(op: Negate, a: inner) = ast.node(p.tree, x) {
@@ -595,7 +603,7 @@ fn whole_table(mut p: Parser, table: u32) -> u32 {
     star_select(mut p, from, 1)
 }
 
-fn plain_source(name: u32) -> ast.Source noalloc {
+pub fn plain_source(name: u32) -> ast.Source noalloc {
     ast.Source(
         name: name,
         alias: ast.NONE,
@@ -603,6 +611,7 @@ fn plain_source(name: u32) -> ast.Source noalloc {
         join: Comma,
         natural: false,
         on: ast.NONE,
+        early: ast.NONE,
         using_at: 0,
         using_len: 0,
         table: ast.NONE,
@@ -610,6 +619,9 @@ fn plain_source(name: u32) -> ast.Source noalloc {
         outputs_len: 0,
         index: ast.NONE,
         cte: ast.NONE,
+        view: ast.NONE,
+        qualified: false,
+        pushed: false,
         exists: false,
         gathered: false,
     )
@@ -634,6 +646,7 @@ fn star_select(mut p: Parser, from: u32, count: u32) -> u32 {
             having: ast.NONE,
             late: ast.NONE,
             aggregate: false,
+            complex: false,
         ),
     )
     list.push(
@@ -648,6 +661,7 @@ fn star_select(mut p: Parser, from: u32, count: u32) -> u32 {
             ctes_at: 0,
             ctes_len: 0,
             collations_at: 0,
+            lone: false,
         ),
     )
     ast.size(p.tree.selects) - 1
@@ -757,11 +771,11 @@ fn marked(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
                 return Ok(ast.add(mut p.tree, Int(value: -value)))
             }
         }
-        return Ok(unary(mut p, Negate, a))
+        return Ok(signed(mut p, Negate, a))
     }
     if t.mark == PlusMark {
         let a = climb(mut p, 11)?
-        return Ok(unary(mut p, Plus, a))
+        return Ok(signed(mut p, Plus, a))
     }
     if t.mark == Tilde {
         let a = climb(mut p, 11)?
@@ -891,6 +905,9 @@ fn reference(mut p: Parser) -> Result[u32, pager.Fault] {
     let mut table = first
     let mut column = name(mut p)?
     if mark(mut p, Dot) {
+        if !ast.same_name(ast.name(p.tree, first), b"main") {
+            return Error(Unknown(at: t.at))
+        }
         table = column
         column = name(mut p)?
     }
@@ -963,11 +980,14 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
     }
     let mut ctes: List[ast.Cte] = list.new()
     if word(mut p, With) {
-        if word(mut p, Recursive) {
-            return Error(Unsupported(Statement))
-        }
+        let _ = word(mut p, Recursive)
         loop {
             let cte = common_table(mut p)?
+            for x in ctes {
+                if ast.same_name(ast.name(p.tree, x.name), ast.name(p.tree, cte.name)) {
+                    return Error(Schema)
+                }
+            }
             list.push(mut ctes, cte)
             if !mark(mut p, CommaMark) {
                 break
@@ -1018,6 +1038,9 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
     let order_at = ast.size(p.tree.terms)
     list.append(mut p.tree.terms, order)
     let ctes_at = ast.size(p.tree.ctes)
+    for i in 0 .. list.len(ctes) {
+        ctes[i].after = ctes_at + ast.size(ctes)
+    }
     list.append(mut p.tree.ctes, ctes)
     list.push(
         mut p.tree.selects,
@@ -1031,6 +1054,7 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
             ctes_at: ctes_at,
             ctes_len: ast.size(ctes),
             collations_at: 0,
+            lone: false,
         ),
     )
     p.depth -= 1
@@ -1045,9 +1069,15 @@ fn common_table(mut p: Parser) -> Result[ast.Cte, pager.Fault] {
         expect(mut p, CloseParen)?
     }
     expect_word(mut p, As)?
-    let _ = word(mut p, NotWord)
+    let open_body = word(mut p, NotWord)
+    let mut hint: ast.Hint = Free
     if peek(p).sort == Name {
         advance(mut p)
+        hint = if open_body {
+            Loose
+        } else {
+            Fenced
+        }
     }
     let from = peek(p).end
     expect(mut p, OpenParen)?
@@ -1077,6 +1107,10 @@ fn common_table(mut p: Parser) -> Result[ast.Cte, pager.Fault] {
         body: ast.Span(at: at, len: end - from),
         columns_at: columns_at,
         columns_len: ast.size(columns),
+        hint: hint,
+        after: 0,
+        open: false,
+        select: ast.NONE,
         uses: 0,
     ))
 }
@@ -1145,6 +1179,7 @@ fn values(
                 having: ast.NONE,
                 late: ast.NONE,
                 aggregate: false,
+                complex: false,
             ),
         )
         op = UnionAll
@@ -1204,6 +1239,7 @@ fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
         having: having,
         late: ast.NONE,
         aggregate: false,
+        complex: false,
     ))
 }
 
@@ -1313,13 +1349,18 @@ fn source(mut p: Parser) -> Result[ast.Source, pager.Fault] {
         return Ok(inner)
     }
     let mut table = name(mut p)?
-    if mark(mut p, Dot) {
+    let qualified = mark(mut p, Dot)
+    if qualified {
+        if !ast.same_name(ast.name(p.tree, table), b"main") {
+            return Error(Unknown(at: peek(p).at))
+        }
         table = name(mut p)?
     }
     if is_mark(p, OpenParen) {
         return Error(Unsupported(Statement))
     }
     let mut s = plain_source(table)
+    s.qualified = qualified
     s.alias = alias(mut p)?
     if is_word(p, NotWord) && ahead(p, 1).word == Indexed {
         let _ = word(mut p, NotWord)
