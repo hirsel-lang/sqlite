@@ -36,6 +36,7 @@ pub type Definition {
     columns: List[Column],
     constraints: List[Constraint],
     parts: List[Indexed],
+    name: u32,
     table: u32,
     select: u32,
     names: List[u32],
@@ -412,7 +413,7 @@ fn dead(t: ast.Tree, a: u32, b: u32) -> bool {
     (zero(t, a) || zero(t, b)) && !resolve.calls(t, a) && !resolve.calls(t, b)
 }
 
-fn zero(t: ast.Tree, id: u32) -> bool noalloc {
+pub fn zero(t: ast.Tree, id: u32) -> bool noalloc {
     if let Int(value: x) = ast.node(t, id) {
         x == 0
     } else {
@@ -935,6 +936,8 @@ pub const AS_INTEGER: u32 = 4
 
 pub const AS_REAL: u32 = 5
 
+pub const AS_STORED_REAL: u32 = 6
+
 pub fn affinity(declared: Bytes) -> u32 noalloc {
     let mut h: u32 = 0
     let mut found = AS_NUMERIC
@@ -1367,6 +1370,7 @@ fn definition() -> Definition {
         columns: list.new(),
         constraints: list.new(),
         parts: list.new(),
+        name: ast.NONE,
         table: ast.NONE,
         select: ast.NONE,
         names: list.new(),
@@ -1399,13 +1403,13 @@ pub fn create(mut p: Parser) -> Result[Definition, pager.Fault] {
     let _ = word(mut p, Temp) || word(mut p, Temporary)
     if word(mut p, Table) {
         if_not_exists(mut p)?
-        d.table = qualified(mut p)?
+        d.name = qualified(mut p)?
         create_table(mut p, mut d)?
         return Ok(d)
     }
     if word(mut p, ViewWord) {
         if_not_exists(mut p)?
-        d.table = qualified(mut p)?
+        d.name = qualified(mut p)?
         if mark(mut p, OpenParen) {
             names(mut p, mut d.names)?
             expect(mut p, CloseParen)?
@@ -1417,7 +1421,7 @@ pub fn create(mut p: Parser) -> Result[Definition, pager.Fault] {
     let _ = word(mut p, Unique)
     if word(mut p, IndexWord) {
         if_not_exists(mut p)?
-        let _ = qualified(mut p)?
+        d.name = qualified(mut p)?
         expect_word(mut p, On)?
         d.table = name(mut p)?
         indexed(mut p, mut d.parts)?

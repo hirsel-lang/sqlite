@@ -87,6 +87,11 @@ fn long_varint(mem: Bytes, at: u64) -> (u64, u64) noalloc {
     ((value << 8) | last, at + 9)
 }
 
+pub fn varint32(mem: Bytes, at: u64) -> (u64, u64) noalloc {
+    let (value, after) = varint(mem, at)
+    (std.order.min(value, 0xffff_ffff), after)
+}
+
 pub fn short(word: u64) -> (u64, u64) noalloc {
     if word >> 63 == 0 {
         return (word >> 56, 1)

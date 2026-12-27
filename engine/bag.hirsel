@@ -15,7 +15,7 @@ pub type Bag {
     order: List[u32],
     sorted: bool,
     limit: u64,
-    kept: bool,
+    heap: List[u32],
     nulls: bool,
     at: u64
 }
@@ -34,7 +34,7 @@ pub fn bag(width: u64, fields: List[record.Field]) -> Bag {
         order: list.new(),
         sorted: false,
         limit: int.U64_MAX,
-        kept: false,
+        heap: list.new(),
         nulls: false,
         at: 0,
     )
@@ -50,7 +50,7 @@ pub fn clear(mut b: Bag, mut text: Bytes) {
     list.clear(mut b.follow)
     list.clear(mut b.order)
     b.sorted = false
-    b.kept = false
+    list.clear(mut b.heap)
     b.nulls = false
     b.at = 0
     list.clear(mut text)
@@ -494,14 +494,49 @@ fn sort_run(b: Bag, text: Bytes, mut run: List[u32], from: u64) {
     )
 }
 
+fn sink(mut b: Bag, text: Bytes, from: u64) noalloc {
+    let n = list.len(b.heap)
+    let row = b.heap[from]
+    let mut at = from
+    while at * 2 + 1 < n {
+        let mut child = at * 2 + 1
+        if child + 1 < n && after(b, text, b.heap[child + 1], b.heap[child]) {
+            child += 1
+        }
+        if !after(b, text, b.heap[child], row) {
+            break
+        }
+        b.heap[at] = b.heap[child]
+        at = child
+    }
+    b.heap[at] = row
+}
+
+fn after(b: Bag, text: Bytes, x: u32, y: u32) -> bool noalloc {
+    match order_rows(b, text, x, y, 0) {
+        Equal => x > y,
+        Less => false,
+        Greater => true,
+    }
+}
+
 fn trim(mut b: Bag, mut text: Bytes) {
-    b.sorted = false
-    sort(mut b, text)
     let mut cells: List[record.Reg] = list.new()
     let mut kept: Bytes = list.new()
-    let n = std.order.min(b.rows, b.limit)
-    for i in 0 .. n {
-        let row: u64 = int.widen(b.order[i])
+    list.sort_stable(
+        mut b.heap,
+        fn(x: u32, y: u32) -> Order {
+            if x < y {
+                Less
+            } else if x > y {
+                Greater
+            } else {
+                Equal
+            }
+        },
+    )
+    for x in b.heap {
+        let row: u64 = int.widen(x)
         for k in 0 .. b.width {
             let r = b.cells[row * b.width + k]
             if r.tag >= record.TEXT {
@@ -515,30 +550,44 @@ fn trim(mut b: Bag, mut text: Bytes) {
     }
     b.cells = cells
     text = kept
-    b.rows = n
-    list.clear(mut b.order)
-    b.sorted = false
-    b.kept = n == b.limit
+    b.rows = list.len(b.heap)
+    list.clear(mut b.heap)
+}
+
+pub fn worth(mut b: Bag, text: Bytes, row: List[record.Reg], source: Bytes) -> bool {
+    if b.rows < b.limit {
+        return true
+    }
+    if b.limit == 0 {
+        return false
+    }
+    if list.is_empty(b.heap) {
+        for i in 0 .. b.rows {
+            list.push(mut b.heap, int.truncate(i))
+        }
+        let mut i = b.rows / 2
+        while i > 0 {
+            i -= 1
+            sink(mut b, text, i)
+        }
+    }
+    order_new(b, text, int.widen(b.heap[0]), row, source) == Greater
 }
 
 pub fn offer(mut b: Bag, mut text: Bytes, row: List[record.Reg], source: Bytes) {
-    if b.limit == 0 {
+    push(mut b, mut text, row, source)
+    if list.is_empty(b.heap) {
         return
     }
-    if b.kept {
-        match order_new(b, text, b.limit - 1, row, source) {
-            Greater => {},
-            Less | Equal => return,
-        }
-    }
-    push(mut b, mut text, row, source)
-    if b.rows >= b.limit && b.rows - b.limit > b.limit + 64 {
+    b.heap[0] = int.truncate(b.rows - 1)
+    sink(mut b, text, 0)
+    if b.rows - b.limit > b.limit + 64 {
         trim(mut b, mut text)
     }
 }
 
 pub fn settle(mut b: Bag, mut text: Bytes) {
-    if b.limit != int.U64_MAX && b.rows > b.limit {
+    if b.rows > b.limit {
         trim(mut b, mut text)
     }
     sort(mut b, text)

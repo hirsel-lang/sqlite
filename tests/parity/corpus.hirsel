@@ -3928,3 +3928,20 @@ pub const PLANNED: String =
     #|----
     #|-9.0e+999
     #|
+    #|query II nosort
+    #|SELECT CAST(9223372036854775807 AS REAL) IN (SELECT 9223372036854775787), CAST(9223372036854775807 AS REAL) IN (9223372036854775787)
+    #|----
+    #|1
+    #|0
+    #|
+    #|statement ok
+    #|CREATE TABLE w(k INTEGER, n INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO w VALUES(1, -5), (2, -9223372036854775808)
+    #|
+    #|query I nosort
+    #|SELECT abs(n) FROM w ORDER BY k LIMIT 1
+    #|----
+    #|5
+    #|

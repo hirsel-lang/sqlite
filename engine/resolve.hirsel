@@ -264,6 +264,9 @@ pub fn calls(t: ast.Tree, id: u32) -> bool {
         if let Call(call: _) = n {
             return true
         }
+        if let Collate(a: _, collation: _) = n {
+            continue
+        }
         operands(t, e, mut stack)
     }
     false

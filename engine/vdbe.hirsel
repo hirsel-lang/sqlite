@@ -78,6 +78,7 @@ pub type Op =
     | BagAdd(b: u32, at: u32, len: u32)
     | BagInsert(b: u32, at: u32, len: u32)
     | BagDistinct(b: u32, at: u32, to: u32)
+    | BagWorth(b: u32, at: u32, to: u32)
     | BagOffer(b: u32, at: u32, len: u32)
     | BagLimit(b: u32, limit: u32, offset: u32)
     | BagSort(b: u32)
@@ -632,13 +633,20 @@ fn bitwise(op: u32, a: i64, b: i64) -> i64 noalloc {
 }
 
 fn affine(mem: Bytes, heaps: List[Bytes], r: record.Reg, kind: u32) -> record.Reg noalloc {
-    if kind < parse.AS_NUMERIC
-        || r.tag == record.INTEGER
-        || r.tag == record.NULL
-        || r.tag == record.BLOB {
+    if kind < parse.AS_NUMERIC || r.tag == record.NULL || r.tag == record.BLOB {
         return r
     }
-    if r.tag == record.REAL {
+    if kind == parse.AS_STORED_REAL {
+        let x = affine(mem, heaps, r, parse.AS_REAL)
+        return if x.tag == record.INTEGER {
+            record.real(as_real(mem, heaps, x))
+        } else {
+            x
+        }
+    }
+    if r.tag == record.INTEGER {
+        r
+    } else if r.tag == record.REAL {
         value.integral(record.as_real(r))
     } else {
         numeric(mem, heaps, r, true)
@@ -908,7 +916,7 @@ fn decode(
         let mut lead: u64 = int.widen(mem[body])
         head = body + 1
         if lead >= 128 {
-            let (long, after) = record.varint(mem, body)
+            let (long, after) = record.varint32(mem, body)
             lead = long
             head = after
         }
@@ -932,7 +940,7 @@ fn decode(
             serial = int.widen(mem[head])
             head += 1
             if serial >= 128 {
-                let (long, next) = record.varint(mem, head - 1)
+                let (long, next) = record.varint32(mem, head - 1)
                 serial = long
                 head = next
             }
@@ -984,14 +992,14 @@ fn special(mem: Bytes, serial: u64, place: u64, real: bool) -> record.Reg noallo
 }
 
 fn extent(mem: Bytes, body: u64, wants: List[Want], from: u64, len: u64) -> u64 noalloc {
-    let (head, first) = record.varint(mem, body)
+    let (head, first) = record.varint32(mem, body)
     let last = wants[from + len - 1].column
     let stop = body + head
     let mut place = first
     let mut data = head
     let mut column: u32 = 0
     while column <= last && place < stop {
-        let (serial, next) = record.varint(mem, place)
+        let (serial, next) = record.varint32(mem, place)
         place = next
         data += record.width(serial)
         column += 1
@@ -1753,6 +1761,13 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                     == bag.NONE {
                     bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
                 } else {
+                    pc = at(to)
+                }
+            },
+            BagWorth(b, at: from, to) => {
+                let k = at(b)
+                gather(p.mem, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
+                if !bag.worth(mut vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch) {
                     pc = at(to)
                 }
             },

@@ -327,12 +327,14 @@ fn root_of(s: Schema, rows: List[Row], name: Bytes) -> u32 noalloc {
     0
 }
 
-fn define(mut s: Schema, rows: List[Row], row: Row, descending: bool) {
+fn define(mut s: Schema, rows: List[Row], stored: Row, descending: bool) {
     let mut sql: Bytes = list.new()
-    list.append(mut sql, text(s, row.sql))
+    list.append(mut sql, text(s, stored.sql))
     let mut p = parse.parser(sql, ast.tree())
     match parse.create(mut p) {
         Ok(d) => {
+            let mut row = stored
+            row.name = keep(mut s, ast.name(p.tree, d.name))
             if d.select != ast.NONE {
                 add_view(mut s, d, p.tree, row)
             } else if !list.is_empty(d.columns) {
@@ -345,9 +347,11 @@ fn define(mut s: Schema, rows: List[Row], row: Row, descending: bool) {
             }
         },
         Error(_) => {
-            let mut t = blank(row.name, row.sql)
-            t.root = row.root
-            list.push(mut s.tables, t)
+            if stored.name.len != ast.NONE {
+                let mut t = blank(stored.name, stored.sql)
+                t.root = stored.root
+                list.push(mut s.tables, t)
+            }
         },
     }
 }
@@ -744,9 +748,15 @@ fn clustered(mut s: Schema, table_id: u32) {
         s.tables[at].supported = false
         return
     }
+    let old = index(s, main)
+    for i in 0u32 .. old.keys {
+        if part(s, old, i).column >= t.columns_len {
+            s.tables[at].supported = false
+            return
+        }
+    }
     s.tables[at].primary = main
     let id: u64 = int.widen(main)
-    let old = index(s, main)
     let from = ast.size(s.parts)
     let mut keys: u32 = 0
     for i in 0u32 .. old.keys {

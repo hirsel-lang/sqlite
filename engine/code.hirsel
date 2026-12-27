@@ -36,7 +36,7 @@ type Gen {
 
 type Sink =
     Rows
-    | Fill(bag: u32)
+    | Fill(bag: u32, lazy: bool)
     | Merge(bag: u32)
     | Set(bag: u32, kind: u32)
     | Value(reg: u32)
@@ -705,8 +705,8 @@ fn pairs(
     skip: Skip,
     to: u32,
 ) -> Result[(u32, u32, u32), pager.Fault] {
-    let left = nested(t, a)
-    let right = nested(t, b)
+    let left = weighty(t, a)
+    let right = weighty(t, b)
     if skip == Never || !(left || right) {
         let x = expr(mut g, mut t, s, a)?
         let y = expr(mut g, mut t, s, b)?
@@ -914,7 +914,12 @@ fn keep(mut g: Gen, b: u32, kind: u32, r: u32) {
     let mut x = r
     if kind >= parse.AS_TEXT {
         x = reg(mut g)
-        push(mut g, Affinity(a: r, kind: kind, d: x))
+        let stored = if kind == parse.AS_REAL {
+            parse.AS_STORED_REAL
+        } else {
+            kind
+        }
+        push(mut g, Affinity(a: r, kind: stored, d: x))
     }
     let from = listed(mut g, [x])
     push(mut g, BagInsert(b: b, at: from, len: 1))
@@ -1030,7 +1035,7 @@ fn jump(
     if given_reg(g, t, id) == ast.NONE {
         match ast.node(t, id) {
             Binary(op, a, b) => {
-                let swap = op != Is && op != IsNot && nested(t, a) && !nested(t, b)
+                let swap = op != Is && op != IsNot && weighty(t, a) && !weighty(t, b)
                 if op == And || op == Or {
                     let (a, b) = if swap {
                         (b, a)
@@ -1060,7 +1065,7 @@ fn jump(
                     let mut x: u32 = 0
                     if !swap {
                         x = expr(mut g, mut t, s, a)?
-                        if strict && nested(t, b) {
+                        if strict && weighty(t, b) {
                             push(mut g, IsNull(r: x, to: away))
                         }
                     }
@@ -1745,6 +1750,24 @@ fn alone(t: ast.Tree, id: u32, source: u32) -> bool {
     !nested(t, id)
 }
 
+fn weighty(t: ast.Tree, id: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        let n = ast.node(t, e)
+        if let Collate(a: _, collation: _) = n {
+            continue
+        }
+        if let Exists(select: _) | Scalar(select: _) | InSelect(a: _, select: _) = n {
+            return true
+        }
+        resolve.children(t, e, mut stack)
+    }
+    false
+}
+
 fn nested(t: ast.Tree, id: u32) -> bool {
     let mut stack: List[u32] = [id]
     while let Some(e) = list.pop(mut stack) {
@@ -2010,7 +2033,7 @@ fn several(
         need_ready(mut g, t, s, c.expr, from_at, ready)
         if i == at(x.either)
             || (c.op == 0 && !c.equivalent && c.either == ast.NONE)
-            || nested(t, c.expr) {
+            || weighty(t, c.expr) {
             continue
         }
         if v.left && (c.outer == ast.NONE || (1u64 << int.widen(c.outer)) & ~(ready | x.own) != 0) {
@@ -2323,6 +2346,7 @@ fn materialize(
 ) -> Result[(List[i64], List[bool]), pager.Fault] {
     let mut rows: List[i64] = list.new()
     let mut correlated: List[bool] = list.new()
+    let kinds = plan.joins(t, c.from_at, c.from_len)
     for i in 0u32 .. c.from_len {
         let id = c.from_at + i
         let x = t.sources[at(id)]
@@ -2339,7 +2363,8 @@ fn materialize(
         }
         let (_, done) = once(mut g, t, x.select)
         push(mut g, BagClear(b: b))
-        let n = select_into(mut g, mut t, s, x.select, Fill(bag: b))?
+        let lazy = plan.flows(t, c.from_at, kinds, i)
+        let n = select_into(mut g, mut t, s, x.select, Fill(bag: b, lazy: lazy))?
         place(mut g, done)
         list.push(mut rows, n)
         g.places[at(id)].bag = b
@@ -2359,7 +2384,7 @@ fn finish_row(mut g: Gen, regs: List[u32], sink: Sink, tail: Tail) {
             let from = listed(mut g, regs)
             push(mut g, Row(at: from, len: ast.size(regs)))
         },
-        Fill(bag: b) => {
+        Fill(bag: b, lazy: _) => {
             let from = listed(mut g, regs)
             push(mut g, BagAdd(b: b, at: from, len: ast.size(regs)))
         },
@@ -2492,7 +2517,7 @@ fn produce(
     if direct && out.distinct == ast.NONE {
         skip_row(mut g, tail, cont)
     }
-    if !is_flag(sink) || out.distinct != ast.NONE {
+    if (direct && !is_flag(sink)) || out.distinct != ast.NONE {
         for i in 0u32 .. c.items_len {
             let r = value(mut g, mut t, s, t.items[at(c.items_at + i)].expr)?
             list.push(mut regs, r)
@@ -2519,14 +2544,39 @@ fn produce(
         }
         list.push(mut row, r)
     }
-    for i in 0 .. list.len(regs) {
-        if at(out.spots[i]) >= list.len(row) {
-            list.push(mut row, regs[i])
+    let keys = ast.size(row)
+    let limited = tail.limit != ast.NONE
+    let early = limited && defers(sink)
+    if early {
+        let from = listed(mut g, row)
+        push(mut g, BagWorth(b: out.sorter, at: from, to: cont))
+    }
+    for i in 0u32 .. c.items_len {
+        if out.spots[at(i)] < keys {
+            continue
         }
+        list.push(
+            mut row,
+            if out.distinct == ast.NONE {
+                value(mut g, mut t, s, t.items[at(c.items_at + i)].expr)?
+            } else {
+                regs[at(i)]
+            },
+        )
     }
     let from = listed(mut g, row)
+    if limited && !early {
+        push(mut g, BagWorth(b: out.sorter, at: from, to: cont))
+    }
     push(mut g, BagOffer(b: out.sorter, at: from, len: out.width))
     Ok(())
+}
+
+fn defers(sink: Sink) -> bool noalloc {
+    match sink {
+        Fill(bag: _, lazy) => lazy,
+        Rows | Merge(bag: _) | Set(..) | Value(reg: _) | Flag(reg: _) => true,
+    }
 }
 
 fn drain(mut g: Gen, out: Output, sink: Sink, tail: Tail) {
@@ -3318,7 +3368,7 @@ fn compound(
             let sink = if op == Except || op == Intersect {
                 Merge(bag: into)
             } else {
-                Fill(bag: into)
+                Fill(bag: into, lazy: true)
             }
             let near = nearby(mut t, s, q, order, i)
             let n = core(mut g, mut t, s, q.cores_at + i, near, -1, sink, open)?
@@ -3477,6 +3527,9 @@ fn arrange(
     let b = out.sorter
     g.x.bags[at(b)].width = ast.size(row)
     let from = listed(mut g, row)
+    if tail.limit != ast.NONE {
+        push(mut g, BagWorth(b: b, at: from, to: next))
+    }
     push(mut g, BagOffer(b: b, at: from, len: ast.size(row)))
     place(mut g, next)
     push(mut g, BagNext(b: whole, to: top))
@@ -3564,6 +3617,7 @@ fn aimed(op: vdbe.Op, to: List[u32]) -> vdbe.Op noalloc {
         NextSame(c, k, to: x) => NextSame(c: c, k: k, to: to[at(x)]),
         KeyStop(c, k, to: x) => KeyStop(c: c, k: k, to: to[at(x)]),
         BagDistinct(b, at: y, to: x) => BagDistinct(b: b, at: y, to: to[at(x)]),
+        BagWorth(b, at: y, to: x) => BagWorth(b: b, at: y, to: to[at(x)]),
         BagFirst(b, to: x) => BagFirst(b: b, to: to[at(x)]),
         BagNext(b, to: x) => BagNext(b: b, to: to[at(x)]),
         BagLast(b, to: x) => BagLast(b: b, to: to[at(x)]),

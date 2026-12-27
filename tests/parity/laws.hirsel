@@ -241,6 +241,18 @@ fn broken_files_are_reported(f: Foreign[sqlite.Sqlite], d: Dir) waits {
         damage.set_word(mut hurt, at, x)
         expect_corrupt(d, hurt, sql, name)
     }
+
+    let branch: u16 = list.word_be(good, t + 12)
+    let child: u32 = list.word_be(good, t + int.widen(branch))
+    let leaf: u64 = (int.widen(child) - 1) * 1024
+    let row: u16 = list.word_be(good, leaf + 8)
+    let body = leaf + int.widen(row) + 2
+    assert(good[leaf] == 13 && good[body - 2] == 9 && good[body] == 4)
+    let mut hurt = damage.copy_of(good)
+    for i in 0u64 .. 9 {
+        hurt[body + i] = 255
+    }
+    expect_corrupt(d, hurt, SCAN, "record header of 2^64 - 1 bytes")
 }
 
 /// oracle: SQLite's rule that a journal whose first byte is not zero is hot.

@@ -395,6 +395,7 @@ fn compare(
             bind_outer(b.fixed, mut d)
             list.push(mut b.clauses, d)
         } else {
+            d.small = (op == Equal || op == Is) && is_small(t, left)
             c = d
         }
     } else if l == None && is_column(t, left) {
@@ -1210,13 +1211,25 @@ fn scan(
     mut found: List[(u32, bool)],
 ) {
     let column = probe_column(s, x, part)
-    let mut cursors: List[(u32, u32)] = [(source, column)]
     let mut held = parse.AS_INTEGER
     let mut how = ast.NONE
     if !x.rowid && column < table.columns_len {
         held = schema.column(s, table, column).affinity
         how = schema.part(s, schema.index(s, x.index), part).collation
     }
+    trace(b, source, column, held, how, ops, mut found)
+}
+
+fn trace(
+    b: Builder,
+    source: u32,
+    column: u32,
+    held: u32,
+    how: u32,
+    ops: u32,
+    mut found: List[(u32, bool)],
+) {
+    let mut cursors: List[(u32, u32)] = [(source, column)]
     let mut at: u64 = 0
     while at < list.len(cursors) {
         let (cursor, place) = cursors[at]
@@ -1939,14 +1952,23 @@ type Path {
     loops: List[u32]
 }
 
-fn find_fixed(b: Builder, cursor: u32, column: u32, ready: u64, ops: u32) -> u32 noalloc {
-    for k in 0 .. list.len(b.clauses) {
-        let c = b.clauses[k]
-        if c.cursor == cursor && c.column == column && c.op & ops != 0 && c.right & ~(ready) == 0 {
-            return int.truncate(k)
+fn find_fixed(b: Builder, cursor: u32, column: u32, ready: u64, ops: u32) -> u32 {
+    let mut found: List[(u32, bool)] = list.new()
+    trace(b, cursor, column, parse.AS_INTEGER, ast.NONE, ops, mut found)
+    let mut first = ast.NONE
+    for (k, _) in found {
+        let c = b.clauses[int.widen(k)]
+        if c.right & ~(ready) != 0 {
+            continue
+        }
+        if c.right == 0 && c.op & ops & (EQ | IS) != 0 {
+            return k
+        }
+        if first == ast.NONE {
+            first = k
         }
     }
-    ast.NONE
+    first
 }
 
 fn order_collation(t: ast.Tree, s: schema.Schema, id: u32) -> u32 noalloc {
@@ -2021,7 +2043,11 @@ fn last_nulls(x: ast.Term) -> bool noalloc {
 }
 
 fn streamed(t: ast.Tree, b: Builder, source: u32) -> bool noalloc {
-    let x = t.sources[int.widen(b.from_at + source)]
+    flows(t, b.from_at, b.kinds, source)
+}
+
+pub fn flows(t: ast.Tree, from_at: u32, kinds: List[ast.Join], source: u32) -> bool noalloc {
+    let x = t.sources[int.widen(from_at + source)]
     if x.cte != ast.NONE && t.ctes[int.widen(x.cte)].uses > 1 {
         return false
     }
@@ -2029,8 +2055,8 @@ fn streamed(t: ast.Tree, b: Builder, source: u32) -> bool noalloc {
         return true
     }
     for i in 0u32 .. source + 1 {
-        let y = t.sources[int.widen(b.from_at + i)]
-        if (i > 0 && (b.kinds[int.widen(i)] == Left || y.join == Cross))
+        let y = t.sources[int.widen(from_at + i)]
+        if (i > 0 && (kinds[int.widen(i)] == Left || y.join == Cross))
             || (i < source && y.select != ast.NONE) {
             return false
         }
@@ -2140,7 +2166,7 @@ fn satisfies(
                 }
                 let right = resolve.affinity(t, s, c.value)
                 if (right != parse.NO_AFFINITY || reads_column(t, c.value))
-                    && right != resolve.column_affinity(t, s, b.from_at + cursor, column) {
+                    && right != resolve.column_affinity(t, s, b.from_at + c.cursor, c.column) {
                     continue
                 }
             }
@@ -3734,7 +3760,7 @@ fn promote(mut t: ast.Tree, s: schema.Schema, core: u32) {
     let mut late = c.late
     let mut having = ast.NONE
     for x in terms {
-        if grouped(t, s, c, x.expr) {
+        if !parse.zero(t, x.expr) && grouped(t, s, c, x.expr) {
             late = resolve.both(mut t, late, x.expr)
         } else {
             having = resolve.both(mut t, having, x.expr)
