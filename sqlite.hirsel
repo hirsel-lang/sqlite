@@ -202,7 +202,7 @@ fn check_bind(i: u32) -> Result[(), SqliteError] {
 fn rewound(s: Stmt) -> bool {
     match s.state {
         Rewound => true,
-        _ => false,
+        Ready | OnRow | Finished | Failed => false,
     }
 }
 
@@ -235,7 +235,7 @@ fn queue(mut s: Stmt, i: u32, size: u64) -> Result[bool, SqliteError] waits {
     check_bind(i)?
     match s.state {
         Ready | Rewound => {},
-        _ => return Ok(false),
+        OnRow | Finished | Failed => return Ok(false),
     }
     if i > s.parameters || size > HELD - BIND_HEAD {
         settle(mut s)?
@@ -353,11 +353,11 @@ pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteE
     out.columns = s.columns
     match s.state {
         OnRow => reset(mut s)?,
-        _ => {},
+        Ready | Rewound | Finished | Failed => {},
     }
     let rewind = match s.state {
         Ready => 0u32,
-        _ => 1u32,
+        Rewound | OnRow | Finished | Failed => 1u32,
     }
     let room = if s.columns == 0 {
         0
@@ -435,7 +435,7 @@ pub fn row_i64(r: Rows, row: u64, column: u32) -> Option[i64] {
     let at = value(r, row, column)
     match kind_of(list.word_le(r.data, at + 12)) {
         Integer => Some(list.word_le(r.data, at)),
-        _ => None,
+        Float | Text | Blob | Null => None,
     }
 }
 
@@ -444,7 +444,7 @@ pub fn row_f64(r: Rows, row: u64, column: u32) -> Option[f64] {
     let at = value(r, row, column)
     match kind_of(list.word_le(r.data, at + 12)) {
         Float => Some(float.from_bits64(list.word_le(r.data, at))),
-        _ => None,
+        Integer | Text | Blob | Null => None,
     }
 }
 
@@ -458,7 +458,7 @@ pub fn row_bytes(r: Rows, row: u64, column: u32) -> Option[View[Bytes]] in r {
             let first = list.len(r.data) - from_end
             Some(list.slice(r.data, first, first + int.widen(length)))
         },
-        _ => None,
+        Integer | Float | Null => None,
     }
 }
 
@@ -466,7 +466,7 @@ pub fn row_bytes(r: Rows, row: u64, column: u32) -> Option[View[Bytes]] in r {
 fn cell(s: Stmt, i: u32) -> u64 {
     match s.state {
         OnRow => {},
-        _ => fail("sqlite: no current row"),
+        Ready | Rewound | Finished | Failed => fail("sqlite: no current row"),
     }
     if i >= s.columns {
         fail("sqlite: column index out of range")
@@ -497,7 +497,7 @@ pub fn column_i64(mut s: Stmt, i: u32) -> i64 waits {
     let at = cell(s, i)
     match kind_at(s.row, at) {
         Integer => list.word_le(s.row, at),
-        _ => native.column_i64(s.f, s.p, i),
+        Float | Text | Blob | Null => native.column_i64(s.f, s.p, i),
     }
 }
 
@@ -505,7 +505,7 @@ pub fn column_f64(mut s: Stmt, i: u32) -> f64 waits {
     let at = cell(s, i)
     match kind_at(s.row, at) {
         Float => float.from_bits64(list.word_le(s.row, at)),
-        _ => native.column_f64(s.f, s.p, i),
+        Integer | Text | Blob | Null => native.column_f64(s.f, s.p, i),
     }
 }
 
@@ -550,7 +550,7 @@ fn hold_more(mut s: Stmt, at: u64, size: u64) {
         Integer | Float => {
             s.numbers_as_text = true
         },
-        _ => {
+        Text | Blob | Null => {
             let held = list.len(s.row) - CELL * int.widen(s.columns)
             let more = if held > size {
                 held
@@ -576,7 +576,7 @@ pub fn reset(mut s: Stmt) -> Result[(), SqliteError] waits {
             s.state = Rewound
             return Ok(())
         },
-        _ => {},
+        OnRow | Failed => {},
     }
     let rc = native.reset(s.f, s.p, mut s.row)
     s.state = Ready
@@ -760,7 +760,7 @@ pub fn enqueue(mut batch: Batch, index: u64, parameters: List[Parameter]) {
             + match parameter {
                 TextValue(v) => list.len(string.as_bytes(v)),
                 BlobValue(v) => list.len(v),
-                _ => 0,
+                IntValue(..) | FloatValue(..) | NullValue => 0,
             }
     }
     list.reserve(mut batch.commands, room)

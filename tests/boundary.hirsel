@@ -13,7 +13,7 @@ fn read_row(mut db: sqlite.Db) waits {
         Row => if sqlite.column_i64(mut statement, 0) != 19 {
             fail("database row changed")
         },
-        _ => fail("database row is missing"),
+        sqlite.Done => fail("database row is missing"),
     }
     result.unwrap(sqlite.finalize(take statement))
 }

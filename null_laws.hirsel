@@ -37,7 +37,10 @@ fn rows(
                         fail(string.from(id))
                     }
                 },
-                _ => fail(string.from(id)),
+                (
+                    _,
+                    sqlite.Integer | sqlite.Float | sqlite.Text | sqlite.Blob | sqlite.Null
+                ) => fail(string.from(id)),
             }
             at += 1
         }

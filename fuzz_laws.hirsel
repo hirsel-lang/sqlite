@@ -1954,14 +1954,20 @@ fn fuzz_sql_lexer_parser_expr_oracle(
                 Float => if !float.eq(sqlite.column_f64(mut div_s, 0), 9223372036854775808.0) {
                     fail("i64::MIN / -1 float value mismatch")
                 },
-                _ => fail("i64::MIN / -1 did not promote to Float"),
+                sqlite.Integer
+                    | sqlite.Text
+                    | sqlite.Blob
+                    | sqlite.Null => fail("i64::MIN / -1 did not promote to Float"),
             }
             if sqlite.column_i64(mut div_s, 1) != 0 {
                 fail("i64::MIN % -1 arithmetic mismatch")
             }
             match sqlite.column_kind(mut div_s, 2) {
                 Null => {},
-                _ => fail("NaN bind did not normalize to NULL"),
+                sqlite.Integer
+                    | sqlite.Float
+                    | sqlite.Text
+                    | sqlite.Blob => fail("NaN bind did not normalize to NULL"),
             }
             if !float.eq(sqlite.column_f64(mut div_s, 3), pos_inf)
                 || !float.eq(sqlite.column_f64(mut div_s, 4), neg_inf) {
@@ -2236,7 +2242,10 @@ fn fuzz_sql_lexer_parser_expr_oracle(
             }
             match sqlite.row_kind(o.rows, 0, 1) {
                 Null => {},
-                _ => fail("edge batch NaN did not normalize to NULL"),
+                sqlite.Integer
+                    | sqlite.Float
+                    | sqlite.Text
+                    | sqlite.Blob => fail("edge batch NaN did not normalize to NULL"),
             }
             match sqlite.row_f64(o.rows, 0, 2) {
                 Some(v) => if !float.eq(v, pos_inf) {
@@ -2246,7 +2255,10 @@ fn fuzz_sql_lexer_parser_expr_oracle(
             }
             match sqlite.row_kind(o.rows, 0, 5) {
                 Null => {},
-                _ => fail("edge batch NULL changed kind"),
+                sqlite.Integer
+                    | sqlite.Float
+                    | sqlite.Text
+                    | sqlite.Blob => fail("edge batch NULL changed kind"),
             }
         },
         Error(_) => fail("edge batch failed"),
@@ -2544,7 +2556,10 @@ fn verify_db_matches_oracle(
                     fail("oracle tag text mismatch in step scan")
                 }
             },
-            _ => fail("oracle tag kind mismatch in step scan"),
+            (
+                _,
+                sqlite.Integer | sqlite.Float | sqlite.Text | sqlite.Blob | sqlite.Null
+            ) => fail("oracle tag kind mismatch in step scan"),
         }
         match sqlite.column_kind(mut s, 4) {
             Blob => {
@@ -2554,7 +2569,10 @@ fn verify_db_matches_oracle(
                     fail("oracle payload blob mismatch in step scan")
                 }
             },
-            _ => fail("oracle payload kind mismatch in step scan"),
+            sqlite.Integer
+                | sqlite.Float
+                | sqlite.Text
+                | sqlite.Null => fail("oracle payload kind mismatch in step scan"),
         }
     }
     match sqlite.step(mut s)? {
@@ -2576,7 +2594,10 @@ fn verify_db_matches_oracle(
         match want.tag {
             None => match sqlite.row_kind(collected, i, 2) {
                 Null => {},
-                _ => fail("collect expected NULL tag"),
+                sqlite.Integer
+                    | sqlite.Float
+                    | sqlite.Text
+                    | sqlite.Blob => fail("collect expected NULL tag"),
             },
             Some(
                 wtag,
@@ -2724,7 +2745,10 @@ fn run_diff_campaign(
                 (false, Error(e)) => if (e.code & 255) != 19 {
                     fail("duplicate insert returned non-constraint error")
                 },
-                _ => fail("insert outcome diverged from oracle"),
+                (
+                    _,
+                    Ok(sqlite.Row | sqlite.Done) | Error(..)
+                ) => fail("insert outcome diverged from oracle"),
             }
             if !active_tx {
                 committed_snapshot = clone_rows(oracle.rows)

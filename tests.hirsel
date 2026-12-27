@@ -37,7 +37,10 @@ fn fl8_blob_round_trip(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteErr
     expect_row(sqlite.step(mut select)?)
     match sqlite.column_kind(mut select, 0) {
         Blob => {},
-        _ => fail("empty blob changed kind"),
+        sqlite.Integer
+            | sqlite.Float
+            | sqlite.Text
+            | sqlite.Null => fail("empty blob changed kind"),
     }
     sqlite.column_bytes(mut select, 0, mut out)?
     if list.len(out) != 0 {
@@ -46,12 +49,12 @@ fn fl8_blob_round_trip(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteErr
     expect_row(sqlite.step(mut select)?)
     match sqlite.column_kind(mut select, 0) {
         Null => {},
-        _ => fail("NULL changed kind"),
+        sqlite.Integer | sqlite.Float | sqlite.Text | sqlite.Blob => fail("NULL changed kind"),
     }
     expect_row(sqlite.step(mut select)?)
     match sqlite.column_kind(mut select, 0) {
         Blob => {},
-        _ => fail("blob changed kind"),
+        sqlite.Integer | sqlite.Float | sqlite.Text | sqlite.Null => fail("blob changed kind"),
     }
     sqlite.column_bytes(mut select, 0, mut out)?
     if list.len(out) != 2 || out[0] != 0 || out[1] != 255 {
@@ -162,7 +165,9 @@ fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.S
         let same = match sqlite.column_kind(mut numbers, 0) {
             Integer => option.unwrap(whole) == sqlite.column_i64(mut numbers, 0) && !held,
             Float => float.eq(option.unwrap(real), sqlite.column_f64(mut numbers, 0)) && !held,
-            _ => held && option.is_none(whole) && option.is_none(real),
+            sqlite.Text
+                | sqlite.Blob
+                | sqlite.Null => held && option.is_none(whole) && option.is_none(real),
         }
         if !same {
             fail("a collected number changed")
@@ -181,7 +186,7 @@ fn fl8_every_route(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] 
 fn refused(take r: Result[(), sqlite.SqliteError], code: i32, text: String) {
     match r {
         Error(e) => expect_error(e, code, text),
-        _ => fail("SQLite took a bind it refuses"),
+        Ok(..) => fail("SQLite took a bind it refuses"),
     }
 }
 
@@ -215,7 +220,7 @@ fn fl19_bind_order(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] 
     expect_value(mut s, 8)?
     match sqlite.exec(mut db, "drop table t") {
         Error(e) => expect_error(e, 6, "database table is locked"),
-        _ => fail("a table was dropped under an open read"),
+        Ok(..) => fail("a table was dropped under an open read"),
     }
     sqlite.reset(mut s)?
     sqlite.exec(mut db, "drop table t")?
@@ -363,12 +368,12 @@ fn fl9_final_release_error(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlit
         Error(e) => if e.code != 1 {
             fail("expected a SQL error")
         },
-        _ => fail("expected a SQL error"),
+        Ok(..) => fail("expected a SQL error"),
     }
     sqlite.close(take db)?
     match sqlite.finalize(take s) {
         Error(e) => expect_error(e, 1, "SQL logic error"),
-        _ => fail("expected finalize to report the SQL error"),
+        Ok(..) => fail("expected finalize to report the SQL error"),
     }
     Ok(())
 }
@@ -378,7 +383,7 @@ fn denied(take r: Result[(), sqlite.SqliteError]) {
         Error(e) => if e.code != 23 {
             fail("expected SQLITE_AUTH")
         },
-        _ => fail("SQL unexpectedly obtained authority"),
+        Ok(..) => fail("SQL unexpectedly obtained authority"),
     }
 }
 
@@ -393,7 +398,10 @@ fn fl10_ambient_authority(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlite
     for i in 0u32 .. 3u32 {
         match sqlite.column_kind(mut s, i) {
             Null => {},
-            _ => fail("SQLite observed host time"),
+            sqlite.Integer
+                | sqlite.Float
+                | sqlite.Text
+                | sqlite.Blob => fail("SQLite observed host time"),
         }
     }
     sqlite.finalize(take s)?
@@ -401,7 +409,7 @@ fn fl10_ambient_authority(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlite
         Error(e) => if e.code != 23 {
             fail("expected SQLITE_AUTH")
         },
-        _ => fail("ATTACH unexpectedly succeeded"),
+        Ok(..) => fail("ATTACH unexpectedly succeeded"),
     }
     denied(sqlite.exec(mut db, "vacuum"))
     denied(sqlite.exec(mut db, "vacuum into 'x.db'"))
@@ -415,25 +423,25 @@ fn fl19_sql_validation(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteErr
     let mut db = sqlite.open_memory(f)?
     match sqlite.exec(mut db, "create table t(x); \0drop table t") {
         Error(e) => expect_error(e, 1, "sqlite: SQL holds a zero byte"),
-        _ => fail("SQL with zero byte was executed"),
+        Ok(..) => fail("SQL with zero byte was executed"),
     }
     match sqlite.prepare(mut db, "select * from t") {
         Error(e) => expect_error(e, 1, "no such table: t"),
-        _ => fail("SQL before the zero byte was executed"),
+        Ok(..) => fail("SQL before the zero byte was executed"),
     }
     match sqlite.prepare(mut db, "select 1; select 2") {
         Error(e) => expect_error(e, 1, "sqlite: prepare takes one statement"),
-        _ => fail("prepare accepted two statements"),
+        Ok(..) => fail("prepare accepted two statements"),
     }
     match sqlite.prepare(mut db, " -- c") {
         Error(e) => expect_error(e, 1, "sqlite: no statement"),
-        _ => fail("prepare returned a null statement"),
+        Ok(..) => fail("prepare returned a null statement"),
     }
     sqlite.exec(mut db, " -- c")?
     let mut s = sqlite.prepare(mut db, "select ?1")?
     match sqlite.bind_i64(mut s, 0, 1) {
         Error(e) => expect_error(e, 25, "sqlite: parameter index out of range"),
-        _ => fail("bind accepted parameter zero"),
+        Ok(..) => fail("bind accepted parameter zero"),
     }
     sqlite.finalize(take s)?
     sqlite.close(take db)
@@ -457,12 +465,19 @@ fn expect_failure(take outcome: Result[i64, JoinError], expected: String) {
                     Fail(text) => if text == expected {
                         return
                     },
-                    _ => {},
+                    Overflow
+                        | Bounds
+                        | Division
+                        | Unwrap
+                        | Cancelled
+                        | Capacity(..)
+                        | OutOfTime(..)
+                        | Stack => {},
                 }
                 break
             }
         },
-        _ => {},
+        Ok(..) | Error(Failed(..) | Cancelled(..)) => {},
     }
     fail("column read failed with the wrong cause")
 }
@@ -500,7 +515,7 @@ fn fl20_short_utf8_boundary(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqli
     let mut db = sqlite.open_memory(f)?
     match sqlite.prepare(mut db, name) {
         Error(e) => expect_error(e, 1, expected),
-        _ => fail("prepare unexpectedly resolved a table"),
+        Ok(..) => fail("prepare unexpectedly resolved a table"),
     }
     sqlite.close(take db)
 }
@@ -531,7 +546,12 @@ fn join_success(take outcome: Result[(), JoinError]) {
                     Fail(text) => fail(string.from(text)),
                     Capacity(_) => fail("SQLite test task exhausted its byte limit"),
                     Unwrap => fail("SQLite test task unwrapped an error"),
-                    _ => fail("unexpected SQLite test task cause"),
+                    Overflow
+                        | Bounds
+                        | Division
+                        | Cancelled
+                        | OutOfTime(..)
+                        | Stack => fail("unexpected SQLite test task cause"),
                 }
             }
             fail("SQLite test task failed without a cause")
@@ -556,7 +576,7 @@ fn duplicates(take s: sqlite.Stmt) waits {
     let mut stmt = take s
     match sqlite.step(mut stmt) {
         Error(e) => expect_error(e, 2067, "UNIQUE constraint failed: u.x"),
-        _ => fail("duplicate insert unexpectedly succeeded"),
+        Ok(..) => fail("duplicate insert unexpectedly succeeded"),
     }
 }
 
@@ -631,7 +651,7 @@ fn expect_cantopen(take opened: Result[sqlite.Db, sqlite.SqliteError]) {
         Error(e) => if e.code != 14 {
             fail("expected SQLITE_CANTOPEN")
         },
-        _ => fail("SQLite opened a refused name"),
+        Ok(..) => fail("SQLite opened a refused name"),
     }
 }
 
@@ -706,7 +726,7 @@ fn expect_code(take outcome: Result[(), sqlite.SqliteError], code: i32) {
         Error(e) => if e.code != code {
             fail("unexpected SQLite result code")
         },
-        _ => fail("SQLite unexpectedly succeeded"),
+        Ok(..) => fail("SQLite unexpectedly succeeded"),
     }
 }
 
@@ -793,27 +813,27 @@ fn batch_results(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteE
             || option.unwrap(sqlite.row_bytes(r.rows, 0, 1)) != b"nine" {
             fail("wrong first returning row")
         },
-        _ => fail("missing first insert"),
+        Error(..) => fail("missing first insert"),
     }
     match results[1] {
         Error(e) => expect_error(e, 2067, "UNIQUE constraint failed: t.name"),
-        _ => fail("duplicate name accepted"),
+        Ok(..) => fail("duplicate name accepted"),
     }
     match results[2] {
         Error(e) => expect_error(e, 787, "FOREIGN KEY constraint failed"),
-        _ => fail("foreign key accepted out of order"),
+        Ok(..) => fail("foreign key accepted out of order"),
     }
     match results[3] {
         Ok(r) => if sqlite.row_i64(r.rows, 0, 0) != Some(6) {
             fail("wrong second id")
         },
-        _ => fail("lost insert after constraint"),
+        Error(..) => fail("lost insert after constraint"),
     }
     match results[4] {
         Ok(r) => if r.changes != 1 || sqlite.row_count(r.rows) != 0 {
             fail("wrong change count")
         },
-        _ => fail("failed to reuse statement"),
+        Error(..) => fail("failed to reuse statement"),
     }
     match results[5] {
         Ok(
@@ -824,13 +844,13 @@ fn batch_results(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteE
             || option.unwrap(sqlite.row_bytes(r.rows, 1, 1)) != b"nine" {
             fail("incorrect read in batch")
         },
-        _ => fail("missing read"),
+        Error(..) => fail("missing read"),
     }
     match results[6] {
         Ok(r) => if r.changes != 0 || sqlite.row_count(r.rows) != 0 {
             fail("duplicate changed database")
         },
-        _ => fail("ignored conflict was an error"),
+        Error(..) => fail("ignored conflict was an error"),
     }
     sqlite.close(take reader)?
     sqlite.close(take db)
@@ -841,7 +861,7 @@ fn batch_error(mut batch: sqlite.Batch, code: i32) waits {
         Error(e) => if e.code != code {
             fail(string.from(e.message))
         },
-        _ => fail("broken batch committed"),
+        Ok(..) => fail("broken batch committed"),
     }
 }
 
@@ -888,7 +908,7 @@ fn batch_rollback(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.Sqlite
         Error(e) => if e.code != 23 {
             fail("wrong transaction control error")
         },
-        _ => fail("a command could commit early"),
+        Ok(..) => fail("a command could commit early"),
     }
     sqlite.enqueue(mut batch, 0, [IntValue(3)])
     let _ = sqlite.run_batch(mut batch, 16)?
@@ -930,7 +950,7 @@ fn batch_cancel(
     task.cancel(mut child)
     match task.join(take child) {
         Error(Cancelled(_)) => {},
-        _ => fail("worker did not observe cancellation"),
+        Ok(..) | Error(Failed(..) | Cancelled(..)) => fail("worker did not observe cancellation"),
     }
     sqlite.exec(mut db, "begin immediate; commit")?
     let n = one_int(mut db, "select count(*) from t")?
