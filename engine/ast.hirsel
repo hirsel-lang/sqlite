@@ -1,0 +1,285 @@
+pub const UNINDEXED: u32 = 0xffff_fffe
+
+pub const NONE: u32 = 0xffff_ffff
+
+pub const IMPLIED: u32 = 0x100
+
+pub type Span {
+    at: u32,
+    len: u32
+}
+
+pub const NOWHERE: Span = Span(at: 0, len: NONE)
+
+pub type Operator: key =
+    Add
+    | Subtract
+    | Multiply
+    | Divide
+    | Remainder
+    | Concat
+    | BitAnd
+    | BitOr
+    | ShiftLeft
+    | ShiftRight
+    | Equal
+    | Different
+    | Under
+    | AtMost
+    | Over
+    | AtLeast
+    | Is
+    | IsNot
+    | And
+    | Or
+
+pub type Prefix: key = Negate | Invert | Not | Plus | IsNull | NotNull
+
+pub type Node =
+    Null
+    | Int(value: i64)
+    | Real(value: f64)
+    | Text(at: u32, len: u32)
+    | Blob(at: u32, len: u32)
+    | Param(index: u32)
+    | Name(table: u32, name: u32, quoted: bool)
+    | Star(table: u32)
+    | Column(source: u32, column: u32)
+    | Unary(op: Prefix, a: u32)
+    | Binary(op: Operator, a: u32, b: u32)
+    | Between(a: u32, low: u32, high: u32)
+    | InList(a: u32, at: u32, len: u32)
+    | InSelect(a: u32, select: u32)
+    | Exists(select: u32)
+    | Scalar(select: u32)
+    | Case(base: u32, at: u32, len: u32)
+    | Call(call: u32)
+    | Cast(a: u32, affinity: u32)
+    | Collate(a: u32, collation: u32)
+    | Register(at: u32, like: u32)
+    | Present(mark: u32, a: u32)
+    | Fixed(a: u32, b: u32)
+
+pub type Function: key =
+    Unresolved
+    | Count
+    | Sum
+    | Total
+    | Avg
+    | Min
+    | Max
+    | GroupConcat
+    | Coalesce
+    | IfNull
+    | NullIf
+    | Iif
+    | Abs
+    | Length
+    | OctetLength
+    | Substr
+    | Lower
+    | Upper
+    | Like
+    | Glob
+    | TypeOf
+    | Round
+    | Printf
+    | Instr
+    | Trim
+    | LeftTrim
+    | RightTrim
+    | Replace
+    | Hex
+    | Quote
+    | Unicode
+    | Char
+    | Sign
+    | Likely
+
+pub type Call {
+    name: u32,
+    function: Function,
+    at: u32,
+    len: u32,
+    distinct: bool,
+    star: bool,
+    filter: u32
+}
+
+pub type Term {
+    expr: u32,
+    descending: bool,
+    nulls: u8,
+    item: u32
+}
+
+pub type Item {
+    expr: u32,
+    alias: u32,
+    label: u32
+}
+
+pub type Output {
+    name: u32,
+    affinity: u32,
+    collation: u32
+}
+
+pub type Join: key = Comma | Inner | Cross | Left
+
+pub type Source {
+    name: u32,
+    alias: u32,
+    select: u32,
+    join: Join,
+    natural: bool,
+    on: u32,
+    using_at: u32,
+    using_len: u32,
+    table: u32,
+    outputs_at: u32,
+    outputs_len: u32,
+    index: u32,
+    cte: u32,
+    exists: bool,
+    gathered: bool
+}
+
+pub type Compound: key = Single | UnionAll | Union | Except | Intersect
+
+pub type Core {
+    op: Compound,
+    distinct: bool,
+    values: bool,
+    items_at: u32,
+    items_len: u32,
+    from_at: u32,
+    from_len: u32,
+    filter: u32,
+    group_at: u32,
+    group_len: u32,
+    having: u32,
+    late: u32,
+    aggregate: bool
+}
+
+pub type Select {
+    cores_at: u32,
+    cores_len: u32,
+    order_at: u32,
+    order_len: u32,
+    limit: u32,
+    offset: u32,
+    ctes_at: u32,
+    ctes_len: u32,
+    collations_at: u32
+}
+
+pub type Cte {
+    name: u32,
+    body: Span,
+    columns_at: u32,
+    columns_len: u32,
+    uses: u32
+}
+
+pub type Tree {
+    nodes: List[Node],
+    links: List[u32],
+    names: List[Span],
+    text: Bytes,
+    calls: List[Call],
+    terms: List[Term],
+    items: List[Item],
+    outputs: List[Output],
+    sources: List[Source],
+    cores: List[Core],
+    selects: List[Select],
+    ctes: List[Cte],
+    params: u32,
+    param_names: List[u32]
+}
+
+pub fn tree() -> Tree {
+    Tree(
+        nodes: list.new(),
+        links: list.new(),
+        names: list.new(),
+        text: list.new(),
+        calls: list.new(),
+        terms: list.new(),
+        items: list.new(),
+        outputs: list.new(),
+        sources: list.new(),
+        cores: list.new(),
+        selects: list.new(),
+        ctes: list.new(),
+        params: 0,
+        param_names: list.new(),
+    )
+}
+
+pub fn size[T](xs: List[T]) -> u32 noalloc {
+    int.truncate(list.len(xs))
+}
+
+pub fn add(mut t: Tree, n: Node) -> u32 {
+    list.push(mut t.nodes, n)
+    size(t.nodes) - 1
+}
+
+pub fn node(t: Tree, id: u32) -> Node noalloc {
+    t.nodes[int.widen(id)]
+}
+
+pub fn intern(mut t: Tree, b: Bytes) -> u32 {
+    let at = size(t.text)
+    list.append(mut t.text, b)
+    list.push(mut t.names, Span(at: at, len: size(b)))
+    size(t.names) - 1
+}
+
+pub fn span(t: Tree, s: Span) -> View[Bytes] in t noalloc {
+    list.slice(t.text, int.widen(s.at), int.widen(s.at + s.len))
+}
+
+pub fn name(t: Tree, id: u32) -> View[Bytes] in t noalloc {
+    span(t, t.names[int.widen(id)])
+}
+
+pub fn same_name(a: Bytes, b: Bytes) -> bool noalloc {
+    if list.len(a) != list.len(b) {
+        return false
+    }
+    for i in 0 .. list.len(a) {
+        if record.fold(a[i]) != record.fold(b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn links(mut t: Tree, ids: List[u32]) -> u32 {
+    let at = size(t.links)
+    list.append(mut t.links, ids)
+    at
+}
+
+pub fn link(t: Tree, at: u32, i: u32) -> u32 noalloc {
+    t.links[int.widen(at + i)]
+}
+
+pub fn put(mut t: Tree, id: u32, n: Node) noalloc {
+    t.nodes[int.widen(id)] = n
+}
+
+pub fn both(mut t: Tree, a: u32, b: u32) -> u32 {
+    if a == NONE {
+        return b
+    }
+    if b == NONE {
+        a
+    } else {
+        add(mut t, Binary(op: And, a: a, b: b))
+    }
+}

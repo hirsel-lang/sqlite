@@ -1,0 +1,152 @@
+fn fuzz(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    out: Stdout,
+    seed: u64,
+    count: u64,
+    most: u64,
+    shown: u64,
+) waits {
+    let base = "fuzz-\(seed).db"
+    let mut c = result.unwrap(sqlite.open(f, d, base))
+    let page = 512u64 << (seed % 8)
+    for sql in generate.fixture(page, seed & 8 != 0) {
+        result.unwrap(sqlite.exec(mut c, sql))
+    }
+    let e = result.unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 20))
+    let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+    let mut rows = peer.none()
+    let mut r = generate.random(seed)
+    let (mut same, mut refused, mut different, mut empty) = (0u64, 0u64, 0u64, 0u64)
+    for i in 0 .. count {
+        let sql = generate.query(mut r)
+        if i >= shown {
+            result.unwrap(stdout.write_line(out, "\(i) \(sql)"))
+        }
+        let bad = match peer.compare(mut pair, sql, mut rows) {
+            Same => {
+                same += 1
+                if rows.count == 0 {
+                    empty += 1
+                }
+                None
+            },
+            Refused(why) => {
+                refused += 1
+                Some(why)
+            },
+            Different(why) => {
+                different += 1
+                Some(why)
+            },
+        }
+        if let Some(why) = bad {
+            if refused + different <= most {
+                result
+                    .unwrap(stdout.write_line(
+                    out, "@@ \(seed):\(i) \(why)\(peer.explain(mut pair, sql))\n    \(sql)",
+                ))
+            }
+        }
+    }
+    result
+        .unwrap(stdout.write_line(
+        out, "seed \(seed) same \(same) refused \(refused) different \(different) empty \(empty)",
+    ))
+    if count > 0 {
+        result.unwrap(std.file.remove(d, base))
+    }
+}
+
+pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] waits {
+    let most: u64 = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 0)), 10))
+    if args.get(argv, 1) == Some("fuzz") {
+        let seed = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 2)), 10))
+        let count = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 3)), 10))
+        let shown = match args.get(argv, 4) {
+            Some(n) => result.unwrap(std.int.parse_uint(n, 10)),
+            None => count,
+        }
+        fuzz(f, d, out, seed, count, most, shown)
+        return Ok(())
+    }
+    if args.get(argv, 1) == Some("damage") {
+        let seed = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 2)), 10))
+        let count = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 3)), 10))
+        let mut log = string.new()
+        let t = damage.sweep(f, d, seed, count, mut log)
+        result
+            .unwrap(stdout.write_line(
+            out, "\(log)seed \(seed) whole \(t.whole) caught \(t.caught) missed \(t.missed) stricter \(t.stricter) other \(t.other)",
+        ))
+        return Ok(())
+    }
+    let mut total = script.Tally(
+        queries: 0,
+        same: 0,
+        refused: 0,
+        different: 0,
+        expected: 0,
+        unexpected: 0,
+        statements: 0,
+    )
+    let mut fixed: Option[String] = None
+    for i in 1 .. args.len(argv) {
+        let name = option.unwrap(args.get(argv, i))
+        if string.ends_with(name, ".db") {
+            fixed = Some(clone(name))
+            continue
+        }
+        let mut text: Bytes = list.new()
+        result.unwrap(std.file.read(d, mut text, name))
+        let base = option.unwrap_or(clone(fixed), "parity-\(i).db")
+        let mut c = result.unwrap(sqlite.open(f, d, base))
+        if option.is_none(fixed) {
+            result
+                .unwrap(sqlite.exec(
+                mut c,
+                "PRAGMA page_size=1024; PRAGMA synchronous=OFF; CREATE TABLE parity_seed(x); DROP TABLE parity_seed",
+            ))
+        }
+        let file = result.unwrap(std.file.open(d, base, Read))
+        match pure.engine.open(take file, 1 << 22) {
+            Error(f) => {
+                result.unwrap(stdout.write_line(out, "\(name): open failed: \(peer.name(f))"))
+                return Error(Exit(status: 1))
+            },
+            Ok(e) => {
+                let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+                let mut t = script.Tally(
+                    queries: 0,
+                    same: 0,
+                    refused: 0,
+                    different: 0,
+                    expected: 0,
+                    unexpected: 0,
+                    statements: 0,
+                )
+                let mut log = string.new()
+                script.run(mut pair, name, take text, most, mut t, mut log)
+                result.unwrap(stdout.write(out, log))
+                result
+                    .unwrap(stdout.write_line(
+                    out, "\(name): queries \(t.queries) same \(t.same) refused \(t.refused) different \(t.different) recorded \(t.expected)/\(t.expected + t.unexpected)",
+                ))
+                total.queries += t.queries
+                total.same += t.same
+                total.refused += t.refused
+                total.different += t.different
+                total.expected += t.expected
+                total.unexpected += t.unexpected
+            },
+        }
+        if option.is_none(fixed) {
+            let _ = std.file.remove(d, base)
+        }
+    }
+    result
+        .unwrap(stdout.write_line(
+        out, "total: queries \(total.queries) same \(total.same) refused \(total.refused) different \(total.different) recorded \(total.expected)/\(total.expected + total.unexpected)",
+    ))
+    Ok(())
+}

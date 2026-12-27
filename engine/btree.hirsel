@@ -1,0 +1,911 @@
+pub const DEPTH: u64 = 20
+
+const ROOTED: Inline[u32, 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+pub type Cursor {
+    root: u32,
+    table: bool,
+    live: bool,
+    absent: bool,
+    leaf: bool,
+    depth: u64,
+    pages: Inline[u32, 20],
+    slots: Inline[u32, 20],
+    frame: u32,
+    base: u64,
+    array: u64,
+    lead: u64,
+    end: u64,
+    cells: u64,
+    slot: u64,
+    most: u64,
+    least: u64,
+    tail: u64,
+    body: u64,
+    size: u64,
+    local: u64,
+    steps: u64,
+    same: bool
+}
+
+pub fn cursor(p: pager.Pager, root: u32, table: bool) -> Cursor noalloc {
+    let least = (p.usable - 12) * 32 / 255 - 23
+    let most = if table {
+        p.usable - 35
+    } else {
+        (p.usable - 12) * 64 / 255 - 23
+    }
+    Cursor(
+        root: root,
+        table: table,
+        live: false,
+        absent: false,
+        leaf: false,
+        depth: 0,
+        pages: ROOTED,
+        slots: ROOTED,
+        frame: pager.NONE,
+        base: 0,
+        array: 0,
+        lead: 0,
+        end: 0,
+        cells: 0,
+        slot: 0,
+        most: most,
+        least: least,
+        tail: 0,
+        body: 0,
+        size: 0,
+        local: 0,
+        steps: 0,
+        same: false,
+    )
+}
+
+pub fn close(mut p: pager.Pager, mut c: Cursor) noalloc {
+    pager.unpin(mut p, c.frame)
+    c.frame = pager.NONE
+    c.live = false
+}
+
+fn here(p: pager.Pager, c: Cursor) -> pager.Fault noalloc {
+    let page = if c.frame == pager.NONE {
+        c.root
+    } else {
+        p.frames[int.widen(c.frame)].page
+    }
+    Corrupt(page: page)
+}
+
+fn enter(mut p: pager.Pager, mut c: Cursor, page: u32) -> Result[(), pager.Fault] waits {
+    let id = pager.fetch(mut p, page)?
+    let f: u64 = int.widen(id)
+    let kind = p.frames[f].kind
+    if (
+        if c.table {
+            kind != pager.LEAF_TABLE && kind != pager.INTERIOR_TABLE
+        } else {
+            kind != pager.LEAF_INDEX && kind != pager.INTERIOR_INDEX
+        }
+    ) {
+        return Error(Corrupt(page: page))
+    }
+    if id != c.frame {
+        pager.unpin(mut p, c.frame)
+        p.frames[f].pins += 1
+        c.frame = id
+    }
+    c.leaf = kind >= pager.LEAF_INDEX
+    c.base = f << p.shift
+    c.array = c.base + int.widen(p.frames[f].array)
+    c.end = c.base + p.usable
+    c.cells = int.widen(p.frames[f].cells)
+    c.lead = 0
+    if !c.leaf {
+        c.lead = 4
+        c.steps += 1
+        if c.steps > int.widen(p.page_count) {
+            return Error(Corrupt(page: page))
+        }
+    }
+    Ok(())
+}
+
+pub fn local_size(c: Cursor, usable: u64, size: u64) -> u64 noalloc {
+    if size <= c.most {
+        return size
+    }
+    let surplus = c.least + (size - c.least) % (usable - 4)
+    if surplus <= c.most {
+        surplus
+    } else {
+        c.least
+    }
+}
+
+fn settle(p: pager.Pager, mut c: Cursor) -> bool noalloc {
+    let offset: u16 = list.word_be(p.mem, c.array + (c.slot << 1))
+    let mut at = c.base + c.lead + int.widen(offset)
+    let word: u64 = list.word_be(p.mem, at)
+    let mut size = word >> 56
+    let mut rest = word << 8
+    at += 1
+    if size >= 128 {
+        let low = rest >> 56
+        if low >= 128 {
+            return settle_long(p, mut c, at - 1)
+        }
+        size = ((size & 127) << 7) | low
+        rest = rest << 8
+        at += 1
+    }
+    if c.table {
+        c.tail = at
+        let n = record.reach(rest)
+        if n > 6 {
+            return settle_long(
+                p,
+                mut c,
+                c.tail -
+                    if size < 128 {
+                        1
+                    } else {
+                        2
+                    },
+            )
+        }
+        at += n
+    }
+    c.size = size
+    c.body = at
+    c.local = size
+    size <= c.most && at + size <= c.end || size > c.most && settle_spill(p, mut c)
+}
+
+cold fn settle_long(p: pager.Pager, mut c: Cursor, at: u64) -> bool noalloc {
+    let (size, after) = record.varint(p.mem, at)
+    c.size = size
+    c.local = size
+    c.tail = after
+    c.body = after
+    if c.table {
+        let (_, body) = record.varint(p.mem, after)
+        c.body = body
+    }
+    if size <= c.most {
+        c.body + size <= c.end
+    } else {
+        settle_spill(p, mut c)
+    }
+}
+
+fn settle_spill(p: pager.Pager, mut c: Cursor) -> bool noalloc {
+    if c.size > record.LIMIT {
+        return false
+    }
+    c.local = local_size(c, p.usable, c.size)
+    c.body + c.local + 4 <= c.end
+}
+
+pub fn rowid(p: pager.Pager, c: Cursor) -> i64 noalloc {
+    if !c.table {
+        return 0
+    }
+    let (x, used) = record.short(list.word_be(p.mem, c.tail))
+    if used != 0 {
+        return int.truncate(x)
+    }
+    let (long, _) = record.varint(p.mem, c.tail)
+    int.truncate(long)
+}
+
+fn arrive(p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] noalloc {
+    if !settle(p, mut c) {
+        return Error(here(p, c))
+    }
+    c.live = true
+    c.absent = false
+    Ok(true)
+}
+
+fn child(p: pager.Pager, c: Cursor, slot: u64) -> u32 noalloc {
+    if slot >= c.cells {
+        return list.word_be(p.mem, c.array - 4)
+    }
+    let offset: u16 = list.word_be(p.mem, c.array + (slot << 1))
+    list.word_be(p.mem, c.base + int.widen(offset))
+}
+
+fn descend(mut p: pager.Pager, mut c: Cursor, slot: u64) -> Result[(), pager.Fault] waits {
+    let next = child(p, c, slot)
+    if c.depth + 1 >= DEPTH {
+        return Error(here(p, c))
+    }
+    c.pages[c.depth] = p.frames[int.widen(c.frame)].page
+    c.slots[c.depth] = int.truncate(slot)
+    c.depth += 1
+    enter(mut p, mut c, next)
+}
+
+fn start(mut p: pager.Pager, mut c: Cursor) -> Result[(), pager.Fault] waits {
+    c.depth = 0
+    c.steps = 0
+    c.live = false
+    c.absent = false
+    enter(mut p, mut c, c.root)
+}
+
+pub fn first(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    start(mut p, mut c)?
+    leftmost(mut p, mut c)
+}
+
+pub fn empty(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    start(mut p, mut c)?
+    Ok(c.leaf && c.cells == 0)
+}
+
+fn leftmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    while !c.leaf {
+        descend(mut p, mut c, 0)?
+    }
+    c.slot = 0
+    if c.cells == 0 {
+        if c.depth > 0 {
+            return Error(here(p, c))
+        }
+        c.live = false
+        return Ok(false)
+    }
+    arrive(p, mut c)
+}
+
+pub fn last(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    start(mut p, mut c)?
+    rightmost(mut p, mut c)
+}
+
+fn rightmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    while !c.leaf {
+        let cells = c.cells
+        descend(mut p, mut c, cells)?
+    }
+    if c.cells == 0 {
+        if c.depth > 0 {
+            return Error(here(p, c))
+        }
+        c.live = false
+        return Ok(false)
+    }
+    c.slot = c.cells - 1
+    arrive(p, mut c)
+}
+
+pub fn step(p: pager.Pager, mut c: Cursor) -> bool noalloc {
+    if !c.leaf || c.slot + 1 >= c.cells || !c.live {
+        return false
+    }
+    c.slot += 1
+    if settle(p, mut c) {
+        return true
+    }
+    c.slot -= 1
+    false
+}
+
+pub fn next(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    if !c.live {
+        return Ok(false)
+    }
+    if !c.leaf {
+        let slot = c.slot + 1
+        descend(mut p, mut c, slot)?
+        return leftmost(mut p, mut c)
+    }
+    if c.slot + 1 < c.cells {
+        c.slot += 1
+        return arrive(p, mut c)
+    }
+    climb(mut p, mut c)
+}
+
+fn climb(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    while c.depth > 0 {
+        c.depth -= 1
+        let slot: u64 = int.widen(c.slots[c.depth])
+        enter(mut p, mut c, c.pages[c.depth])?
+        if slot < c.cells {
+            if c.table {
+                descend(mut p, mut c, slot + 1)?
+                return leftmost(mut p, mut c)
+            }
+            c.slot = slot
+            return arrive(p, mut c)
+        }
+    }
+    c.live = false
+    Ok(false)
+}
+
+pub fn prev(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    if !c.live {
+        return Ok(false)
+    }
+    if !c.leaf {
+        let slot = c.slot
+        descend(mut p, mut c, slot)?
+        return rightmost(mut p, mut c)
+    }
+    if c.slot > 0 {
+        c.slot -= 1
+        return arrive(p, mut c)
+    }
+    retreat(mut p, mut c)
+}
+
+fn retreat(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    while c.depth > 0 {
+        c.depth -= 1
+        let slot: u64 = int.widen(c.slots[c.depth])
+        enter(mut p, mut c, c.pages[c.depth])?
+        if slot > 0 {
+            if c.table {
+                descend(mut p, mut c, slot - 1)?
+                return rightmost(mut p, mut c)
+            }
+            c.slot = slot - 1
+            return arrive(p, mut c)
+        }
+    }
+    c.live = false
+    Ok(false)
+}
+
+fn lower_rowid(p: pager.Pager, c: Cursor, key: i64) -> u64 noalloc {
+    let f: u64 = int.widen(c.frame)
+    let low = p.frames[f].low
+    if key <= low {
+        return 0
+    }
+    if key > p.frames[f].high {
+        return c.cells
+    }
+    let scale = p.frames[f].scale
+    if scale < 0.0 || key > record.NARROW {
+        return lower_plain(p, c, key)
+    }
+    let page = list.slice(p.mem, c.base, c.base + p.usable + pager.SLACK)
+    let array = c.array - c.base
+    let (lead, leaf) = (c.lead, c.leaf)
+    let want = record.pack(key)
+    let mut lo: u64 = 1
+    let mut hi = c.cells - 1
+    let reached: Result[u64, FloatError] = float.to_int(float.from_int(key - low) * scale)
+    let mut mid = std.order.min(std.order.max(result.unwrap_or(reached, 1), 1), hi)
+    let mut first = true
+    while lo < hi {
+        let offset: u16 = list.word_be(page, array + (mid << 1))
+        let at = lead + int.widen(offset)
+        let mut word: u64 = list.word_be(page, at)
+        if leaf {
+            word = list.word_be(page, at + record.reach(word))
+        }
+        let found = record.packed(word)
+        if found == want {
+            return mid
+        }
+        if found < want {
+            lo = mid + 1
+            mid = if first {
+                lo
+            } else {
+                (lo + hi) >> 1
+            }
+        } else {
+            hi = mid
+            mid = if first {
+                hi - 1
+            } else {
+                (lo + hi) >> 1
+            }
+        }
+        first = false
+    }
+    lo
+}
+
+fn lower_plain(p: pager.Pager, c: Cursor, key: i64) -> u64 noalloc {
+    let page = list.slice(p.mem, c.base, c.base + p.usable + pager.SLACK)
+    let mut lo: u64 = 0
+    let mut hi = c.cells
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        if record.rowid_at(page, c.array - c.base, c.leaf, mid) < key {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+pub fn seek_rowid(mut p: pager.Pager, mut c: Cursor, key: i64) -> Result[bool, pager.Fault] waits {
+    c.absent = false
+    if c.live && c.leaf {
+        if rowid(p, c) == key {
+            return Ok(true)
+        }
+        let f: u64 = int.widen(c.frame)
+        if p.frames[f].low <= key && key <= p.frames[f].high {
+            return land(p, mut c, key)
+        }
+    }
+    start(mut p, mut c)?
+    while !c.leaf {
+        let slot = lower_rowid(p, c, key)
+        descend(mut p, mut c, slot)?
+    }
+    if c.cells == 0 && c.depth > 0 {
+        return Error(here(p, c))
+    }
+    land(p, mut c, key)
+}
+
+fn land(p: pager.Pager, mut c: Cursor, key: i64) -> Result[bool, pager.Fault] noalloc {
+    c.slot = lower_rowid(p, c, key)
+    if c.slot >= c.cells {
+        c.live = false
+        return Ok(false)
+    }
+    let _ = arrive(p, mut c)?
+    Ok(rowid(p, c) == key)
+}
+
+pub type Bound = AtLeast | Above | AtMost | Below
+
+pub fn seek_range(
+    mut p: pager.Pager,
+    mut c: Cursor,
+    key: i64,
+    bound: Bound,
+) -> Result[bool, pager.Fault] waits {
+    let exact = seek_rowid(mut p, mut c, key)?
+    match bound {
+        AtLeast => {
+            if !c.live {
+                climb(mut p, mut c)
+            } else {
+                Ok(true)
+            }
+        },
+        Above => {
+            if !c.live {
+                climb(mut p, mut c)
+            } else if exact {
+                next(mut p, mut c)
+            } else {
+                Ok(true)
+            }
+        },
+        AtMost => {
+            if exact {
+                Ok(true)
+            } else {
+                before(mut p, mut c)
+            }
+        },
+        Below => before(mut p, mut c),
+    }
+}
+
+fn before(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+    if c.leaf {
+        if c.slot > 0 {
+            c.slot -= 1
+            return arrive(p, mut c)
+        }
+        return retreat(mut p, mut c)
+    }
+    descend(mut p, mut c, c.slot)?
+    rightmost(mut p, mut c)
+}
+
+pub fn read_payload(
+    mut p: pager.Pager,
+    c: Cursor,
+    from: u64,
+    count: u64,
+    mut out: Bytes,
+) -> Result[(), pager.Fault] waits {
+    if from + count > c.size {
+        return Error(here(p, c))
+    }
+    let mut skip = from
+    let mut left = count
+    if skip < c.local {
+        let n = std.order.min(left, c.local - skip)
+        list.append(mut out, list.slice(p.mem, c.body + skip, c.body + skip + n))
+        left -= n
+        skip = 0
+    } else {
+        skip -= c.local
+    }
+    if left == 0 {
+        return Ok(())
+    }
+    let room = p.usable - 4
+    let mut page: u32 = list.word_be(p.mem, c.body + c.local)
+    let mut tortoise = page
+    let mut power: u64 = 1
+    let mut lap: u64 = 0
+    while left > 0 {
+        let id = pager.fetch(mut p, page)?
+        let at = pager.base(p, id)
+        if skip < room {
+            let n = std.order.min(left, room - skip)
+            list.append(mut out, list.slice(p.mem, at + 4 + skip, at + 4 + skip + n))
+            left -= n
+            skip = 0
+        } else {
+            skip -= room
+        }
+        if left > 0 {
+            page = list.word_be(p.mem, at)
+            if page == tortoise {
+                return Error(Corrupt(page: page))
+            }
+            lap += 1
+            if lap == power {
+                tortoise = page
+                power = power * 2
+                lap = 0
+            }
+        }
+    }
+    Ok(())
+}
+
+fn order_cell(
+    mut p: pager.Pager,
+    c: Cursor,
+    slot: u64,
+    key: record.Key,
+    mut spill: Bytes,
+) -> Result[Order, pager.Fault] waits {
+    let mut probe = c
+    probe.slot = slot
+    if !settle(p, mut probe) {
+        return Error(here(p, c))
+    }
+    if probe.local == probe.size {
+        return option_order(record.compare(p.mem, probe.body, probe.size, key), p, c)
+    }
+    list.clear(mut spill)
+    read_payload(mut p, probe, 0, probe.size, mut spill)?
+    list.fill(mut spill, pager.PADDING, 0)
+    option_order(record.compare(spill, 0, probe.size, key), p, c)
+}
+
+fn option_order(o: Option[Order], p: pager.Pager, c: Cursor) -> Result[Order, pager.Fault] noalloc {
+    match o {
+        Some(x) => Ok(x),
+        None => Error(here(p, c)),
+    }
+}
+
+type Found {
+    lo: u64,
+    hi: u64,
+    stuck: bool,
+    near: Side
+}
+
+fn search(
+    p: pager.Pager,
+    c: Cursor,
+    key: record.Key,
+    past: bool,
+    from: u64,
+    to: u64,
+) -> Found noalloc {
+    let first = key.fields[0]
+    if first.tag == record.INTEGER {
+        return search_whole(p, c, key, past, from, to)
+    }
+    if first.tag == record.TEXT && key.order[0].collation == record.BINARY {
+        return search_words(p, c, key, past, from, to)
+    }
+    let page = list.slice(p.mem, c.base, c.base + p.usable + pager.SLACK)
+    let mut lo = from
+    let mut hi = to
+    let mut near: Side = Stuck
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        let side = weigh(page, p, c, mid, key, past)
+        match side {
+            Under => {
+                lo = mid + 1
+            },
+            Over | Same => {
+                hi = mid
+                near = side
+            },
+            Stuck => return Found(lo: lo, hi: hi, stuck: true, near: near),
+        }
+    }
+    Found(lo: lo, hi: hi, stuck: false, near: near)
+}
+
+type Side: key = Under | Over | Same | Stuck
+
+fn weigh(
+    page: Bytes,
+    p: pager.Pager,
+    c: Cursor,
+    slot: u64,
+    key: record.Key,
+    past: bool,
+) -> Side noalloc {
+    let offset: u16 = list.word_be(page, c.array - c.base + (slot << 1))
+    let at = c.lead + int.widen(offset)
+    let (size, used) = record.short(list.word_be(page, at))
+    if used == 0 || size > c.most || at + used + size > p.usable {
+        return Stuck
+    }
+    match record.compare(page, at + used, size, key) {
+        Some(Less) => Under,
+        Some(Greater) => Over,
+        Some(Equal) => if past {
+            Under
+        } else {
+            Same
+        },
+        None => Stuck,
+    }
+}
+
+const PLAIN: u64 = 0x8080_8000_0000_0000
+
+fn search_whole(
+    p: pager.Pager,
+    c: Cursor,
+    key: record.Key,
+    past: bool,
+    from: u64,
+    to: u64,
+) -> Found noalloc {
+    let page = list.slice(p.mem, c.base, c.base + p.usable + pager.SLACK)
+    let (array, usable, most, lead) = (c.array - c.base, p.usable, c.most, c.lead)
+    let want = record.as_integer(key.fields[0])
+    let alone = list.len(key.fields) == 1
+    let down = key.order[0].descending
+    let mut lo = from
+    let mut hi = to
+    let mut near: Side = Stuck
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        let offset: u16 = list.word_be(page, array + (mid << 1))
+        let at = lead + int.widen(offset)
+        let word: u64 = list.word_be(page, at)
+        let size = word >> 56
+        let serial = (word >> 40) & 0xff
+        let data = at + 1 + ((word >> 48) & 0xff)
+        let end = at + 1 + size
+        let mut side: Side = Stuck
+        let mut same = true
+        if word & PLAIN == 0
+            && serial != 0
+            && serial != 7
+            && serial < 10
+            && size <= most
+            && end <= usable
+            && data < end {
+            let x = record.small(page, serial, data)
+            if x != want && data + record.width(serial) <= end {
+                side = if (x < want) != down {
+                    Under
+                } else {
+                    Over
+                }
+                same = false
+            } else if alone && x == want && data + record.width(serial) <= end {
+                side = if past {
+                    Under
+                } else {
+                    Same
+                }
+                same = false
+            }
+        }
+        if same {
+            side = weigh(page, p, c, mid, key, past)
+        }
+        match side {
+            Under => {
+                lo = mid + 1
+            },
+            Over | Same => {
+                hi = mid
+                near = side
+            },
+            Stuck => return Found(lo: lo, hi: hi, stuck: true, near: near),
+        }
+    }
+    Found(lo: lo, hi: hi, stuck: false, near: near)
+}
+
+fn search_words(
+    p: pager.Pager,
+    c: Cursor,
+    key: record.Key,
+    past: bool,
+    from: u64,
+    to: u64,
+) -> Found noalloc {
+    let page = list.slice(p.mem, c.base, c.base + p.usable + pager.SLACK)
+    let (array, usable, most, lead) = (c.array - c.base, p.usable, c.most, c.lead)
+    let first = key.fields[0]
+    let text = list.slice(key.bytes, first.bits, first.bits + int.widen(first.len))
+    let (long, prefix) = record.prefix(text)
+    let alone = list.len(key.fields) == 1
+    let down = key.order[0].descending
+    let mut lo = from
+    let mut hi = to
+    let mut near: Side = Stuck
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        let offset: u16 = list.word_be(page, array + (mid << 1))
+        let at = lead + int.widen(offset)
+        let word: u64 = list.word_be(page, at)
+        let size = word >> 56
+        let serial = (word >> 40) & 0xff
+        let data = at + 1 + ((word >> 48) & 0xff)
+        let end = at + 1 + size
+        let mut side: Side = Stuck
+        let mut same = true
+        if word & PLAIN == 0 && serial & 1 == 1 && serial > 13 && size <= most && end <= usable {
+            let len = (serial - 13) >> 1
+            if data + len <= end {
+                let mut mine: u64 = list.word_be(page, data)
+                if len < 8 {
+                    mine = mine & (int.U64_MAX << (64 - (len << 3)))
+                }
+                if mine != prefix {
+                    side = if (mine < prefix) != down {
+                        Under
+                    } else {
+                        Over
+                    }
+                    same = false
+                } else if alone {
+                    let order = if long || len > 8 {
+                        list.compare_bytes(list.slice(page, data, data + len), text)
+                    } else {
+                        record.order_lengths(len, list.len(text))
+                    }
+                    side = match order {
+                        Less => if down {
+                            Over
+                        } else {
+                            Under
+                        },
+                        Greater => if down {
+                            Under
+                        } else {
+                            Over
+                        },
+                        Equal => if past {
+                            Under
+                        } else {
+                            Same
+                        },
+                    }
+                    same = false
+                }
+            }
+        }
+        if same {
+            side = weigh(page, p, c, mid, key, past)
+        }
+        match side {
+            Under => {
+                lo = mid + 1
+            },
+            Over | Same => {
+                hi = mid
+                near = side
+            },
+            Stuck => return Found(lo: lo, hi: hi, stuck: true, near: near),
+        }
+    }
+    Found(lo: lo, hi: hi, stuck: false, near: near)
+}
+
+fn note(mut c: Cursor, side: Side) noalloc {
+    if side != Stuck {
+        c.same = side == Same
+    }
+}
+
+pub fn seek_key(
+    mut p: pager.Pager,
+    mut c: Cursor,
+    key: record.Key,
+    bound: Bound,
+    mut spill: Bytes,
+) -> Result[bool, pager.Fault] waits {
+    let past = match bound {
+        AtLeast | Below => false,
+        Above | AtMost => true,
+    }
+    start(mut p, mut c)?
+    c.same = false
+    loop {
+        let mut found = search(p, c, key, past, 0, c.cells)
+        while found.stuck {
+            note(mut c, found.near)
+            let mid = (found.lo + found.hi) >> 1
+            let below = match order_cell(mut p, c, mid, key, mut spill)? {
+                Less => true,
+                Equal => {
+                    c.same = !past
+                    past
+                },
+                Greater => {
+                    c.same = false
+                    false
+                },
+            }
+            found = search(
+                p,
+                c,
+                key,
+                past,
+                if below {
+                    mid + 1
+                } else {
+                    found.lo
+                },
+                if below {
+                    found.hi
+                } else {
+                    mid
+                },
+            )
+        }
+        note(mut c, found.near)
+        if c.leaf {
+            c.slot = found.lo
+            break
+        }
+        descend(mut p, mut c, found.lo)?
+    }
+    match bound {
+        AtLeast | Above => {
+            if c.slot < c.cells {
+                arrive(p, mut c)
+            } else {
+                climb(mut p, mut c)
+            }
+        },
+        AtMost | Below => before(mut p, mut c),
+    }
+}
+
+pub fn count(mut p: pager.Pager, mut c: Cursor) -> Result[u64, pager.Fault] waits {
+    let mut total: u64 = 0
+    if !first(mut p, mut c)? {
+        return Ok(0)
+    }
+    loop {
+        if c.leaf {
+            total += c.cells - c.slot
+            c.slot = c.cells - 1
+        } else {
+            total += 1
+        }
+        if !next(mut p, mut c)? {
+            return Ok(total)
+        }
+    }
+}

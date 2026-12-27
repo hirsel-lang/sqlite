@@ -1,0 +1,232 @@
+pub type Kind: key = Null | Integer | Real | Text | Blob
+
+pub type Database {
+    pager: pager.Pager,
+    schema: schema.Schema,
+    version: u64
+}
+
+pub type Statement {
+    sql: Bytes,
+    program: vdbe.Program,
+    vm: vdbe.Machine,
+    names: Bytes,
+    ends: List[u64],
+    version: u64,
+    started: bool,
+    row: bool
+}
+
+pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Database, pager.Fault] waits {
+    let mut p = pager.open(take file, cache_bytes)?
+    let s = schema.load(mut p)?
+    Ok(Database(pager: take p, schema: take s, version: 0))
+}
+
+pub fn open_at(d: Dir, name: String, cache_bytes: u64) -> Result[Database, pager.Fault] waits {
+    let mut first: Bytes = list.with_capacity(1)
+    match std.file.open(d, "\(name)-journal", Read) {
+        Ok(journal) => {
+            let mut journal = journal
+            let _ = std.file.read_at(mut journal, 0, mut first) ?=> Io
+        },
+        Error(e) => match e {
+            NotFound => {},
+            Denied | Exists | Closed | NoSpace | Other(_) => return Error(Io(e)),
+        },
+    }
+    if !list.is_empty(first) && first[0] != 0 {
+        return Error(Unsupported(HotJournal))
+    }
+    let file = std.file.open(d, name, Read) ?=> Io
+    open(take file, cache_bytes)
+}
+
+pub fn refresh(mut db: Database) -> Result[bool, pager.Fault] waits {
+    if !pager.refresh(mut db.pager)? {
+        return Ok(false)
+    }
+    db.version += 1
+    let s = schema.load(mut db.pager)?
+    db.schema = s
+    Ok(true)
+}
+
+pub fn free_pages(mut db: Database) -> Result[u32, pager.Fault] waits {
+    pager.free_pages(mut db.pager)
+}
+
+fn compile(
+    db: Database,
+    sql: Bytes,
+    mut names: Bytes,
+    mut ends: List[u64],
+) -> Result[vdbe.Program, pager.Fault] {
+    let mut p = parse.parser(sql, ast.tree())
+    let id = parse.statement(mut p)?
+    let mut t = clone(p.tree)
+    resolve.statement(mut t, db.schema, id)?
+    let q = t.selects[int.widen(id)]
+    let c = t.cores[int.widen(q.cores_at)]
+    list.clear(mut names)
+    list.clear(mut ends)
+    for i in 0u32 .. c.items_len {
+        let item = t.items[int.widen(c.items_at + i)]
+        let name = resolve.output_name(mut t, db.schema, item)
+        list.append(mut names, ast.name(t, name))
+        list.push(mut ends, list.len(names))
+    }
+    plan.rewrite(mut t, db.schema, id)
+    code.compile(mut t, db.schema, id)
+}
+
+pub fn prepare(db: Database, sql: Bytes) -> Result[Statement, pager.Fault] {
+    let mut names: Bytes = list.new()
+    let mut ends: List[u64] = list.new()
+    let program = compile(db, sql, mut names, mut ends)?
+    let vm = vdbe.machine(db.pager, program)
+    let mut text: Bytes = list.new()
+    list.append(mut text, sql)
+    Ok(Statement(
+        sql: text,
+        program: take program,
+        vm: take vm,
+        names: names,
+        ends: ends,
+        version: db.version,
+        started: false,
+        row: false,
+    ))
+}
+
+pub fn step(mut db: Database, mut s: Statement) -> Result[bool, pager.Fault] waits {
+    if s.version != db.version {
+        if s.started {
+            return Error(Interrupted)
+        }
+        renew(db, mut s)?
+    }
+    if s.started && !s.row {
+        return Ok(false)
+    }
+    s.started = true
+    s.row = false
+    s.row = vdbe.run(mut db.pager, mut s.vm, s.program)?
+    Ok(s.row)
+}
+
+fn renew(db: Database, mut s: Statement) -> Result[(), pager.Fault] {
+    let program = compile(db, s.sql, mut s.names, mut s.ends)?
+    let mut vm = vdbe.machine(db.pager, program)
+    vdbe.inherit(mut vm, s.vm)
+    s.program = program
+    s.vm = vm
+    s.version = db.version
+    Ok(())
+}
+
+pub fn reset(mut db: Database, mut s: Statement) {
+    if s.version == db.version {
+        vdbe.reset(mut db.pager, mut s.vm, s.program)
+    }
+    s.started = false
+    s.row = false
+}
+
+pub fn parameters(s: Statement) -> u32 noalloc {
+    s.program.params
+}
+
+pub fn bind_null(mut s: Statement, i: u32) -> bool {
+    bind(mut s, i, record.EMPTY, [])
+}
+
+pub fn bind_integer(mut s: Statement, i: u32, x: i64) -> bool {
+    bind(mut s, i, record.integer(x), [])
+}
+
+pub fn bind_real(mut s: Statement, i: u32, x: f64) -> bool {
+    bind(mut s, i, record.real(x), [])
+}
+
+pub fn bind_text(mut s: Statement, i: u32, x: Bytes) -> bool {
+    bind(mut s, i, record.Reg(tag: record.TEXT, len: ast.size(x), bits: 0), x)
+}
+
+pub fn bind_blob(mut s: Statement, i: u32, x: Bytes) -> bool {
+    bind(mut s, i, record.Reg(tag: record.BLOB, len: ast.size(x), bits: 0), x)
+}
+
+fn bind(mut s: Statement, i: u32, r: record.Reg, x: Bytes) -> bool {
+    i > 0 && !s.started && vdbe.bind(mut s.vm, int.widen(i - 1), r, x)
+}
+
+pub fn clear_bindings(mut s: Statement) {
+    if !s.started {
+        vdbe.unbind(mut s.vm)
+    }
+}
+
+pub fn columns(s: Statement) -> u32 noalloc {
+    ast.size(s.ends)
+}
+
+pub fn column_name(s: Statement, i: u32) -> View[Bytes] in s {
+    let at: u64 = int.widen(i)
+    list.slice(
+        s.names,
+        if at == 0 {
+            0
+        } else {
+            s.ends[at - 1]
+        },
+        s.ends[at],
+    )
+}
+
+fn cell(s: Statement, i: u32) -> record.Reg noalloc {
+    if !s.row || i >= s.vm.len {
+        return record.EMPTY
+    }
+    s.vm.regs[int.widen(s.program.lists[int.widen(s.vm.at + i)])]
+}
+
+pub fn kind(s: Statement, i: u32) -> Kind noalloc {
+    let tag = cell(s, i).tag
+    if tag == record.NULL {
+        Null
+    } else if tag == record.INTEGER {
+        Integer
+    } else if tag == record.REAL {
+        Real
+    } else if tag == record.TEXT {
+        Text
+    } else {
+        Blob
+    }
+}
+
+pub fn integer(s: Statement, i: u32) -> i64 noalloc {
+    let r = cell(s, i)
+    if r.tag == record.INTEGER {
+        record.as_integer(r)
+    } else {
+        0
+    }
+}
+
+pub fn real(s: Statement, i: u32) -> f64 noalloc {
+    let r = cell(s, i)
+    if r.tag == record.REAL {
+        record.as_real(r)
+    } else {
+        0.0
+    }
+}
+
+pub fn append(db: Database, s: Statement, i: u32, mut out: Bytes) {
+    let r = cell(s, i)
+    if r.tag != record.NULL {
+        vdbe.append_bytes(db.pager.mem, s.vm.heaps, r, mut out)
+    }
+}

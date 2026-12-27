@@ -1,0 +1,60 @@
+const SHIFTS: Inline[u32, 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+
+pub fn hex(data: Bytes) -> String {
+    let mut sines: List[u32] = list.new()
+    for i in 1u64 .. 65 {
+        let x: Result[
+            u64,
+            FloatError,
+        ] = float.to_int(float.abs(std.float.sin(float.from_int(i))) * 4294967296.0)
+        list.push(mut sines, int.truncate(result.unwrap(x)))
+    }
+    let mut b: Bytes = list.new()
+    list.append(mut b, data)
+    list.push(mut b, 0x80)
+    while list.len(b) % 64 != 56 {
+        list.push(mut b, 0)
+    }
+    list.put_word_le(mut b, list.len(data) * 8)
+    let mut s: Inline[u32, 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    let mut at = 0u64
+    while at < list.len(b) {
+        let mut a = s[0]
+        let mut x = s[1]
+        let mut c = s[2]
+        let mut d = s[3]
+        for i in 0u64 .. 64 {
+            let mut f = 0u32
+            let mut g = 0u64
+            if i < 16 {
+                f = (x & c) | (~x & d)
+                g = i
+            } else if i < 32 {
+                f = (d & x) | (~d & c)
+                g = (5 * i + 1) % 16
+            } else if i < 48 {
+                f = x ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else {
+                f = c ^ (x | ~d)
+                g = (7 * i) % 16
+            }
+            let word: u32 = list.word_le(b, at + g * 4)
+            let sum = int.wrapping_add(int.wrapping_add(a, f), int.wrapping_add(sines[i], word))
+            a = d
+            d = c
+            c = x
+            x = int.wrapping_add(x, int.rotate_left(sum, int.widen(SHIFTS[(i / 16) * 4 + i % 4])))
+        }
+        s[0] = int.wrapping_add(s[0], a)
+        s[1] = int.wrapping_add(s[1], x)
+        s[2] = int.wrapping_add(s[2], c)
+        s[3] = int.wrapping_add(s[3], d)
+        at += 64
+    }
+    let mut out: Bytes = list.new()
+    for w in s {
+        list.put_word_le(mut out, w)
+    }
+    std.hex.encode(out)
+}

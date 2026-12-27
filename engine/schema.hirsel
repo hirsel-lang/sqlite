@@ -1,0 +1,926 @@
+pub const ROWID: u32 = 0xffff_fffe
+
+pub const PRESENT: u32 = 0xffff_fffd
+
+pub const EXPRESSION: u32 = 0xffff_fffd
+
+pub type Column {
+    name: ast.Span,
+    affinity: u32,
+    collation: u32,
+    required: bool,
+    primary: bool,
+    generated: bool,
+    size: u64,
+    default: record.Reg
+}
+
+pub type Part {
+    column: u32,
+    collation: u32,
+    descending: bool
+}
+
+pub type Index {
+    name: ast.Span,
+    table: u32,
+    root: u32,
+    parts_at: u32,
+    parts_len: u32,
+    keys: u32,
+    unique: bool,
+    required: bool,
+    primary: bool,
+    usable: bool,
+    covering: bool,
+    next: u32,
+    rows_at: u32,
+    width: i64,
+    unordered: bool,
+    measured: bool
+}
+
+pub type Table {
+    name: ast.Span,
+    root: u32,
+    is_view: bool,
+    sql: ast.Span,
+    columns_at: u32,
+    columns_len: u32,
+    rowid: u32,
+    indexes: u32,
+    primary: u32,
+    rows: i64,
+    width: i64,
+    measured: bool,
+    supported: bool
+}
+
+pub type Schema {
+    text: Bytes,
+    tables: List[Table],
+    columns: List[Column],
+    indexes: List[Index],
+    parts: List[Part],
+    rows: List[i64]
+}
+
+fn empty() -> Schema {
+    Schema(
+        text: list.new(),
+        tables: list.new(),
+        columns: list.new(),
+        indexes: list.new(),
+        parts: list.new(),
+        rows: list.new(),
+    )
+}
+
+pub fn text(s: Schema, at: ast.Span) -> View[Bytes] in s noalloc {
+    list.slice(s.text, int.widen(at.at), int.widen(at.at + at.len))
+}
+
+pub fn table(s: Schema, id: u32) -> Table noalloc {
+    s.tables[int.widen(id)]
+}
+
+pub fn index(s: Schema, id: u32) -> Index noalloc {
+    s.indexes[int.widen(id)]
+}
+
+pub fn column(s: Schema, t: Table, i: u32) -> Column noalloc {
+    s.columns[int.widen(t.columns_at + i)]
+}
+
+pub fn part(s: Schema, x: Index, i: u32) -> Part noalloc {
+    s.parts[int.widen(x.parts_at + i)]
+}
+
+pub fn find(s: Schema, name: Bytes) -> Option[u32] noalloc {
+    if ast.same_name(name, b"sqlite_schema") {
+        return Some(0)
+    }
+    for i in 0 .. list.len(s.tables) {
+        if ast.same_name(text(s, s.tables[i].name), name) {
+            return Some(int.truncate(i))
+        }
+    }
+    None
+}
+
+pub fn find_column(s: Schema, t: Table, name: Bytes) -> Option[u32] noalloc {
+    for i in 0u32 .. t.columns_len {
+        if ast.same_name(text(s, column(s, t, i).name), name) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn keep(mut s: Schema, b: Bytes) -> ast.Span {
+    let at = ast.size(s.text)
+    list.append(mut s.text, b)
+    ast.Span(at: at, len: ast.size(b))
+}
+
+fn size_of(declared: Bytes, affinity: u32) -> u64 noalloc {
+    if affinity != parse.AS_TEXT && affinity != parse.AS_BLOB {
+        return 1
+    }
+    let mut from = list.len(declared)
+    let mut h: u32 = 0
+    for i in 0 .. list.len(declared) {
+        h = (h << 8) + int.widen(record.fold(declared[i]))
+        if h == 0x63686172
+            || (h == 0x626c6f62 && i + 1 < list.len(declared) && declared[i + 1] == b'(') {
+            from = i + 1
+        }
+    }
+    if from == list.len(declared) && h != 0x63686172 {
+        return 5
+    }
+    while from < list.len(declared) && !number.is_digit(declared[from]) {
+        from += 1
+    }
+    let stated = number.parse_int(list.slice(declared, from, list.len(declared))).value
+    let v: u64 = if stated > 0 && stated <= 0x7fffffff {
+        int.truncate(stated)
+    } else {
+        0
+    }
+    std.order.min(v / 4 + 1, 255)
+}
+
+fn constant(mut s: Schema, t: ast.Tree, node: u32, affinity: u32) -> record.Reg {
+    if node == ast.NONE {
+        return record.EMPTY
+    }
+    match ast.node(t, node) {
+        Int(value) => coerce(record.integer(value), affinity),
+        Real(value) => coerce(record.real(value), affinity),
+        Text(at, len) => {
+            let content = ast.span(t, ast.Span(at: at, len: len))
+            if affinity >= parse.AS_NUMERIC {
+                match value.numeric(content, true) {
+                    Some(r) => return coerce(r, affinity),
+                    None => {},
+                }
+            }
+            let kept = keep(mut s, content)
+            record.Reg(tag: record.TEXT, len: len, bits: int.widen(kept.at))
+        },
+        Blob(at, len) => {
+            let kept = keep(mut s, ast.span(t, ast.Span(at: at, len: len)))
+            record.Reg(tag: record.BLOB, len: len, bits: int.widen(kept.at))
+        },
+        Unary(op, a) => {
+            let inner = constant(mut s, t, a, affinity)
+            if op != Negate {
+                return inner
+            }
+            if inner.tag == record.INTEGER {
+                record.integer(int.wrapping_neg(record.as_integer(inner)))
+            } else if inner.tag == record.REAL {
+                record.real(-record.as_real(inner))
+            } else {
+                inner
+            }
+        },
+        Null
+            | Param(..)
+            | Name(..)
+            | Star(..)
+            | Column(..)
+            | Binary(..)
+            | Between(..)
+            | InList(..)
+            | InSelect(..)
+            | Exists(..)
+            | Scalar(..)
+            | Case(..)
+            | Call(..)
+            | Cast(..)
+            | Collate(..)
+            | Register(..)
+            | Present(..)
+            | Fixed(..) => record.EMPTY,
+    }
+}
+
+fn coerce(r: record.Reg, affinity: u32) -> record.Reg noalloc {
+    if affinity == parse.AS_REAL && r.tag == record.INTEGER {
+        return record.real(float.from_int(record.as_integer(r)))
+    }
+    if (affinity == parse.AS_INTEGER || affinity == parse.AS_NUMERIC) && r.tag == record.REAL {
+        return value.integral(record.as_real(r))
+    }
+    r
+}
+
+type Row {
+    kind: record.Reg,
+    name: ast.Span,
+    table: ast.Span,
+    root: u32,
+    sql: ast.Span
+}
+
+fn cell(mut s: Schema, mem: Bytes, r: record.Reg) -> ast.Span {
+    if r.tag != record.TEXT {
+        return ast.NOWHERE
+    }
+    keep(mut s, list.slice(mem, r.bits, r.bits + int.widen(r.len)))
+}
+
+pub fn fields(mem: Bytes, body: u64, size: u64, mut out: List[record.Reg]) -> bool noalloc {
+    let (head, first) = record.varint(mem, body)
+    if head > size {
+        return false
+    }
+    let mut at = first
+    let mut data = body + head
+    for i in 0 .. list.len(out) {
+        if at >= body + head {
+            return true
+        }
+        let (serial, next) = record.varint(mem, at)
+        at = next
+        let wide = record.width(serial)
+        if wide > body + size - data {
+            return false
+        }
+        out[i] = record.load(mem, serial, data)
+        data += wide
+    }
+    true
+}
+
+pub fn load(mut p: pager.Pager) -> Result[Schema, pager.Fault] waits {
+    let mut s = empty()
+    let mut raw: Bytes = list.new()
+    let mut rows: List[Row] = list.new()
+    let mut c = btree.cursor(p, 1, true)
+    let mut more = btree.first(mut p, mut c)?
+    while more {
+        list.clear(mut raw)
+        btree.read_payload(mut p, c, 0, c.size, mut raw)?
+        list.fill(mut raw, pager.PADDING, 0)
+        let mut row: List[record.Reg] = list.new()
+        list.fill(mut row, 5, record.EMPTY)
+        if !fields(raw, 0, c.size, mut row) {
+            btree.close(mut p, mut c)
+            return Error(Corrupt(page: 1))
+        }
+        let root = record.as_integer(row[3])
+        let name = cell(mut s, raw, row[1])
+        let on = cell(mut s, raw, row[2])
+        let sql = cell(mut s, raw, row[4])
+        let known = row[3].tag == record.INTEGER && root > 0 && root <= int.widen(p.page_count)
+        list.push(
+            mut rows,
+            Row(
+                kind: row[0],
+                name: name,
+                table: on,
+                root: if known {
+                    int.truncate(root)
+                } else {
+                    0
+                },
+                sql: sql,
+            ),
+        )
+        more = btree.next(mut p, mut c)?
+    }
+    btree.close(mut p, mut c)
+    master(mut s)
+    for row in rows {
+        if row.sql.len != ast.NONE {
+            define(mut s, rows, row, p.header.schema_format >= 4)
+        }
+    }
+    statistics(mut p, mut s)?
+    Ok(s)
+}
+
+fn master(mut s: Schema) {
+    let sql: Bytes =
+        b"CREATE TABLE sqlite_master(type TEXT,name TEXT,tbl_name TEXT,rootpage INT,sql TEXT)"
+    let mut p = parse.parser(sql, ast.tree())
+    match parse.create(mut p) {
+        Ok(d) => {
+            let name = keep(mut s, b"sqlite_master")
+            add_table(mut s, [], d, p.tree, name, 1, true)
+        },
+        Error(_) => {},
+    }
+}
+
+fn root_of(s: Schema, rows: List[Row], name: Bytes) -> u32 noalloc {
+    for row in rows {
+        if row.name.len != ast.NONE
+            && row.sql.len == ast.NONE
+            && ast.same_name(text(s, row.name), name) {
+            return row.root
+        }
+    }
+    0
+}
+
+fn define(mut s: Schema, rows: List[Row], row: Row, descending: bool) {
+    let mut sql: Bytes = list.new()
+    list.append(mut sql, text(s, row.sql))
+    let mut p = parse.parser(sql, ast.tree())
+    match parse.create(mut p) {
+        Ok(d) => {
+            if d.select != ast.NONE {
+                add_view(mut s, d, p.tree, row)
+            } else if !list.is_empty(d.columns) {
+                add_table(mut s, rows, d, p.tree, row.name, row.root, descending)
+            } else {
+                match find(s, ast.name(p.tree, d.table)) {
+                    Some(t) => add_index(mut s, d, p.tree, row, t, descending),
+                    None => {},
+                }
+            }
+        },
+        Error(_) => {
+            let mut t = blank(row.name, row.sql)
+            t.root = row.root
+            list.push(mut s.tables, t)
+        },
+    }
+}
+
+fn blank(name: ast.Span, sql: ast.Span) -> Table noalloc {
+    Table(
+        name: name,
+        root: 0,
+        is_view: false,
+        sql: sql,
+        columns_at: 0,
+        columns_len: 0,
+        rowid: ast.NONE,
+        indexes: ast.NONE,
+        primary: ast.NONE,
+        rows: 200,
+        width: 0,
+        measured: false,
+        supported: false,
+    )
+}
+
+fn add_view(mut s: Schema, d: parse.Definition, tree: ast.Tree, row: Row) {
+    let mut t = blank(row.name, row.sql)
+    t.is_view = true
+    t.supported = true
+    t.columns_at = ast.size(s.columns)
+    t.columns_len = ast.size(d.names)
+    for n in d.names {
+        let name = keep(mut s, ast.name(tree, n))
+        list.push(
+            mut s.columns,
+            Column(
+                name: name,
+                affinity: parse.AS_BLOB,
+                collation: record.BINARY,
+                required: false,
+                primary: false,
+                generated: false,
+                size: 1,
+                default: record.EMPTY,
+            ),
+        )
+    }
+    list.push(mut s.tables, t)
+}
+
+fn add_table(
+    mut s: Schema,
+    rows: List[Row],
+    d: parse.Definition,
+    tree: ast.Tree,
+    name: ast.Span,
+    root: u32,
+    descending: bool,
+) {
+    let mut t = blank(name, ast.NOWHERE)
+    t.root = root
+    t.supported = root != 0
+    t.columns_at = ast.size(s.columns)
+    t.columns_len = ast.size(d.columns)
+    let mut total: u64 = 0
+    for c in d.columns {
+        let declared = ast.span(tree, c.declared)
+        let affinity = if c.declared.len == 0 {
+            parse.AS_BLOB
+        } else {
+            parse.affinity(declared)
+        }
+        let size = if c.declared.len == 0 {
+            1
+        } else {
+            size_of(declared, affinity)
+        }
+        let default = constant(mut s, tree, c.default, affinity)
+        let label = keep(mut s, ast.name(tree, c.name))
+        total += size
+        if c.generated {
+            t.supported = false
+        }
+        list.push(
+            mut s.columns,
+            Column(
+                name: label,
+                affinity: affinity,
+                collation: c.collation,
+                required: c.required,
+                primary: c.primary,
+                generated: c.generated,
+                size: size,
+                default: default,
+            ),
+        )
+    }
+    let id = ast.size(s.tables)
+    list.push(mut s.tables, t)
+    let at: u64 = int.widen(id)
+    let mut made: u32 = 0
+    for k in d.constraints {
+        let first = d.parts[int.widen(k.at)]
+        let column = part_column(s, t, d, tree, first)
+        if k.primary
+            && k.len == 1
+            && column < t.columns_len
+            && !(
+                first.descending
+                    && first.expr < t.columns_len
+                    && d.columns[int.widen(column)].primary
+            ) {
+            if ast.same_name(ast.span(tree, d.columns[int.widen(column)].declared), b"integer") {
+                t.rowid = column
+                s.columns[int.widen(t.columns_at + column)].primary = true
+                continue
+            }
+        }
+        let parts_at = ast.size(s.parts)
+        for i in 0u32 .. k.len {
+            let mut x = d.parts[int.widen(k.at + i)]
+            push_part(mut s, t, d, tree, x, descending)
+            if k.primary {
+                let c = part_column(s, t, d, tree, x)
+                if c < t.columns_len {
+                    s.columns[int.widen(t.columns_at + c)].primary = true
+                }
+            }
+        }
+        if duplicate(mut s, t, parts_at, k.len, k.primary) {
+            list.truncate(mut s.parts, int.widen(parts_at))
+            continue
+        }
+        made += 1
+        let label = automatic(mut s, name, made)
+        let place = root_of(s, rows, text(s, label))
+        let x = new_index(s, id, t, label, place, parts_at, k.len, true, k.primary)
+        t.indexes = ast.size(s.indexes)
+        list.push(mut s.indexes, x)
+    }
+    t.width = value.log_estimate(
+        (
+            total
+                + if t.rowid == ast.NONE {
+                    1
+                } else {
+                    0
+                }
+        )
+            * 4,
+    )
+    s.tables[at] = t
+    if d.without_rowid {
+        clustered(mut s, id)
+    } else {
+        let mut x = t.indexes
+        while x != ast.NONE {
+            let next = index(s, x).next
+            extend(mut s, x)
+            x = next
+        }
+    }
+}
+
+fn automatic(mut s: Schema, table: ast.Span, n: u32) -> ast.Span {
+    let mut b: Bytes = list.new()
+    list.append(mut b, b"sqlite_autoindex_")
+    list.append(mut b, text(s, table))
+    list.push(mut b, b'_')
+    number.append_unsigned(mut b, int.widen(n))
+    keep(mut s, b)
+}
+
+fn part_column(
+    s: Schema,
+    t: Table,
+    d: parse.Definition,
+    tree: ast.Tree,
+    x: parse.Indexed,
+) -> u32 noalloc {
+    if x.name == ast.NONE {
+        return EXPRESSION
+    }
+    match find_column(s, t, ast.name(tree, x.name)) {
+        Some(c) => c,
+        None => EXPRESSION,
+    }
+}
+
+fn push_part(
+    mut s: Schema,
+    t: Table,
+    d: parse.Definition,
+    tree: ast.Tree,
+    x: parse.Indexed,
+    descending: bool,
+) {
+    let c = part_column(s, t, d, tree, x)
+    let own = if c < t.columns_len {
+        column(s, t, c).collation
+    } else {
+        record.BINARY
+    }
+    list.push(
+        mut s.parts,
+        Part(
+            column: c,
+            collation: if x.collation == ast.NONE {
+                own
+            } else {
+                x.collation
+            },
+            descending: x.descending && descending,
+        ),
+    )
+}
+
+fn duplicate(mut s: Schema, t: Table, at: u32, len: u32, primary: bool) -> bool noalloc {
+    let mut x = t.indexes
+    while x != ast.NONE {
+        let other = index(s, x)
+        let mut same = other.keys == len
+        if same {
+            for i in 0u32 .. len {
+                let a = part(s, other, i)
+                let b = s.parts[int.widen(at + i)]
+                if a.column != b.column || a.collation != b.collation {
+                    same = false
+                }
+            }
+        }
+        if same {
+            if primary {
+                s.indexes[int.widen(x)].primary = true
+            }
+            return true
+        }
+        x = other.next
+    }
+    false
+}
+
+fn new_index(
+    s: Schema,
+    table: u32,
+    t: Table,
+    name: ast.Span,
+    root: u32,
+    at: u32,
+    len: u32,
+    unique: bool,
+    primary: bool,
+) -> Index noalloc {
+    let mut usable = root != 0
+    let mut required = unique
+    for i in 0u32 .. len {
+        let c = s.parts[int.widen(at + i)].column
+        if c >= t.columns_len {
+            usable = false
+            required = false
+        } else if !column(s, t, c).required {
+            required = false
+        }
+    }
+    Index(
+        name: name,
+        table: table,
+        root: root,
+        parts_at: at,
+        parts_len: len,
+        keys: len,
+        unique: unique,
+        required: required,
+        primary: primary,
+        usable: usable,
+        covering: false,
+        next: t.indexes,
+        rows_at: 0,
+        width: 0,
+        unordered: false,
+        measured: false,
+    )
+}
+
+fn has_part(s: Schema, x: Index, among: u32, column: u32, collation: u32) -> bool noalloc {
+    for i in 0u32 .. among {
+        let p = part(s, x, i)
+        if p.column == column && (p.collation == collation || collation == ast.NONE) {
+            return true
+        }
+    }
+    false
+}
+
+fn relocate(mut s: Schema, id: u32) {
+    let x = index(s, id)
+    if x.parts_at + x.parts_len == ast.size(s.parts) {
+        return
+    }
+    let at = ast.size(s.parts)
+    for i in 0u32 .. x.parts_len {
+        let p = part(s, x, i)
+        list.push(mut s.parts, p)
+    }
+    s.indexes[int.widen(id)].parts_at = at
+}
+
+fn extend(mut s: Schema, id: u32) {
+    relocate(mut s, id)
+    let x = index(s, id)
+    let t = table(s, x.table)
+    let mut extra: List[Part] = list.new()
+    if t.primary == ast.NONE {
+        list.push(mut extra, Part(column: ROWID, collation: record.BINARY, descending: false))
+    } else {
+        let main = index(s, t.primary)
+        for i in 0u32 .. main.keys {
+            let p = part(s, main, i)
+            if !has_part(s, x, x.keys, p.column, p.collation) {
+                list.push(mut extra, p)
+            }
+        }
+    }
+    list.append(mut s.parts, extra)
+    s.indexes[int.widen(id)].parts_len += ast.size(extra)
+    finish(mut s, id)
+}
+
+fn finish(mut s: Schema, id: u32) {
+    let x = index(s, id)
+    let t = table(s, x.table)
+    let mut total: u64 = 0
+    for i in 0u32 .. x.parts_len {
+        let c = part(s, x, i).column
+        total += if c < t.columns_len {
+            column(s, t, c).size
+        } else {
+            1
+        }
+    }
+    let mut covering = true
+    for c in 0u32 .. t.columns_len {
+        if c != t.rowid && !has_part(s, x, x.parts_len, c, ast.NONE) {
+            covering = false
+        }
+    }
+    let at: u64 = int.widen(id)
+    s.indexes[at].width = value.log_estimate(total * 4)
+    s.indexes[at].covering = covering
+    s.indexes[at].rows_at = ast.size(s.rows)
+    estimate(mut s, id)
+}
+
+fn estimate(mut s: Schema, id: u32) {
+    let defaults: Inline[i64, 5] = [33, 32, 30, 28, 26]
+    let x = index(s, id)
+    let at: u64 = int.widen(x.rows_at)
+    list.push(mut s.rows, std.order.max(table(s, x.table).rows, 99))
+    for i in 0u64 .. int.widen(x.keys) {
+        list.push(
+            mut s.rows,
+            if i < 5 {
+                defaults[i]
+            } else {
+                23
+            },
+        )
+    }
+    if x.unique {
+        s.rows[at + int.widen(x.keys)] = 0
+    }
+}
+
+fn clustered(mut s: Schema, table_id: u32) {
+    let at: u64 = int.widen(table_id)
+    let t = s.tables[at]
+    let mut main = ast.NONE
+    if t.rowid != ast.NONE {
+        let parts_at = ast.size(s.parts)
+        list.push(mut s.parts, Part(column: t.rowid, collation: record.BINARY, descending: false))
+        let mut x = new_index(s, table_id, t, t.name, t.root, parts_at, 1, true, true)
+        x.required = true
+        main = ast.size(s.indexes)
+        list.push(mut s.indexes, x)
+        s.tables[at].indexes = main
+        s.tables[at].rowid = ast.NONE
+    } else {
+        let mut x = t.indexes
+        while x != ast.NONE {
+            if index(s, x).primary {
+                main = x
+            }
+            x = index(s, x).next
+        }
+    }
+    if main == ast.NONE {
+        s.tables[at].supported = false
+        return
+    }
+    s.tables[at].primary = main
+    let id: u64 = int.widen(main)
+    let old = index(s, main)
+    let from = ast.size(s.parts)
+    let mut keys: u32 = 0
+    for i in 0u32 .. old.keys {
+        let p = part(s, old, i)
+        s.columns[int.widen(t.columns_at + p.column)].required = true
+        let mut seen = false
+        for k in 0u32 .. keys {
+            let q = s.parts[int.widen(from + k)]
+            if q.column == p.column && q.collation == p.collation {
+                seen = true
+            }
+        }
+        if !seen {
+            list.push(mut s.parts, p)
+            keys += 1
+        }
+    }
+    s.indexes[id].parts_at = from
+    s.indexes[id].keys = keys
+    s.indexes[id].parts_len = keys
+    s.indexes[id].root = t.root
+    s.indexes[id].usable = true
+    s.indexes[id].required = true
+    for c in 0u32 .. t.columns_len {
+        let x = index(s, main)
+        if !has_part(s, x, x.parts_len, c, ast.NONE) {
+            let collation = column(s, t, c).collation
+            list.push(mut s.parts, Part(column: c, collation: collation, descending: false))
+            s.indexes[id].parts_len += 1
+        }
+    }
+    finish(mut s, main)
+    s.indexes[id].covering = true
+    let mut x = s.tables[at].indexes
+    while x != ast.NONE {
+        let next = index(s, x).next
+        if x != main {
+            extend(mut s, x)
+        }
+        x = next
+    }
+}
+
+fn add_index(
+    mut s: Schema,
+    d: parse.Definition,
+    tree: ast.Tree,
+    row: Row,
+    table_id: u32,
+    descending: bool,
+) {
+    let t = table(s, table_id)
+    if t.is_view {
+        return
+    }
+    let at = ast.size(s.parts)
+    for x in d.parts {
+        push_part(mut s, t, d, tree, x, descending)
+    }
+    let unique = is_unique(text(s, row.sql))
+    let mut x = new_index(s, table_id, t, row.name, row.root, at, ast.size(d.parts), unique, false)
+    if d.partial != ast.NONE {
+        x.usable = false
+    }
+    let id = ast.size(s.indexes)
+    list.push(mut s.indexes, x)
+    s.tables[int.widen(table_id)].indexes = id
+    extend(mut s, id)
+}
+
+fn is_unique(sql: Bytes) -> bool {
+    let tokens = lex.tokens(sql)
+    list.len(tokens) > 1 && tokens[1].word == Unique
+}
+
+fn find_index(s: Schema, t: Table, name: Bytes) -> u32 noalloc {
+    if ast.same_name(text(s, t.name), name) {
+        return t.primary
+    }
+    let mut x = t.indexes
+    while x != ast.NONE && !ast.same_name(text(s, index(s, x).name), name) {
+        x = index(s, x).next
+    }
+    x
+}
+
+fn statistics(mut p: pager.Pager, mut s: Schema) -> Result[(), pager.Fault] waits {
+    let Some(id) = find(s, b"sqlite_stat1") else {
+        return Ok(())
+    }
+    let mut raw: Bytes = list.new()
+    let mut c = btree.cursor(p, table(s, id).root, true)
+    let mut more = btree.first(mut p, mut c)?
+    while more {
+        list.clear(mut raw)
+        btree.read_payload(mut p, c, 0, c.size, mut raw)?
+        list.fill(mut raw, pager.PADDING, 0)
+        let mut row: List[record.Reg] = list.new()
+        list.fill(mut row, 3, record.EMPTY)
+        if fields(raw, 0, c.size, mut row)
+            && row[0].tag == record.TEXT
+            && row[2].tag == record.TEXT {
+            measure(mut s, raw, row)
+        }
+        more = btree.next(mut p, mut c)?
+    }
+    btree.close(mut p, mut c)
+    let mut i: u64 = 0
+    while i < list.len(s.indexes) {
+        let x = s.indexes[i]
+        if !x.measured {
+            s.indexes[i].rows_at = ast.size(s.rows)
+            estimate(mut s, int.truncate(i))
+        }
+        i += 1
+    }
+    Ok(())
+}
+
+fn measure(mut s: Schema, raw: Bytes, row: List[record.Reg]) {
+    let name = list.slice(raw, row[0].bits, row[0].bits + int.widen(row[0].len))
+    let Some(table_id) = find(s, name) else {
+        return
+    }
+    let t = table(s, table_id)
+    let stat = list.slice(raw, row[2].bits, row[2].bits + int.widen(row[2].len))
+    if row[1].tag != record.TEXT {
+        s.tables[int.widen(table_id)].rows = value.log_estimate(first_number(stat, 0))
+        s.tables[int.widen(table_id)].measured = true
+        return
+    }
+    let id = find_index(s, t, list.slice(raw, row[1].bits, row[1].bits + int.widen(row[1].len)))
+    if id == ast.NONE {
+        return
+    }
+    let x = index(s, id)
+    let mut at: u64 = 0
+    let mut n: u32 = 0
+    while at < list.len(stat) && n <= x.keys {
+        s.rows[int.widen(x.rows_at + n)] = value.log_estimate(first_number(stat, at))
+        while at < list.len(stat) && number.is_digit(stat[at]) {
+            at += 1
+        }
+        if at < list.len(stat) && stat[at] == b' ' {
+            at += 1
+        }
+        n += 1
+    }
+    s.indexes[int.widen(id)].measured = true
+    s.indexes[int.widen(id)].unordered = has_word(stat, b"unordered")
+    if x.usable || x.primary {
+        s.tables[int.widen(table_id)].rows = s.rows[int.widen(x.rows_at)]
+        s.tables[int.widen(table_id)].measured = true
+    }
+}
+
+fn first_number(b: Bytes, from: u64) -> u64 noalloc {
+    let mut v: u64 = 0
+    let mut i = from
+    while i < list.len(b) && number.is_digit(b[i]) {
+        v = int.wrapping_add(int.wrapping_mul(v, 10), int.widen(b[i] - 48))
+        i += 1
+    }
+    v
+}
+
+fn has_word(b: Bytes, w: Bytes) -> bool noalloc {
+    let n = list.len(w)
+    let mut i: u64 = 0
+    while i + n <= list.len(b) {
+        if list.compare_bytes(list.slice(b, i, i + n), w) == Equal {
+            return true
+        }
+        i += 1
+    }
+    false
+}

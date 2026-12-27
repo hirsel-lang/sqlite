@@ -1,0 +1,128 @@
+pub fn integral(x: f64) -> record.Reg noalloc {
+    let i = number.real_to_int(x)
+    let back: f64 = float.from_int(i)
+    if float.eq(back, x) && i > int.I64_MIN && i < int.I64_MAX {
+        record.integer(i)
+    } else {
+        record.real(x)
+    }
+}
+
+pub fn numeric(z: Bytes, whole: bool) -> Option[record.Reg] noalloc {
+    let n = number.parse_real(z)
+    if n.state == 0 || !n.clean {
+        return None
+    }
+    if n.state & number.POINT == 0 {
+        let i = number.real_to_int(n.value)
+        if number.same_as_int(n.value, i) {
+            return Some(record.integer(i))
+        }
+        let w = number.parse_int(z)
+        if w.code == 0 {
+            return Some(record.integer(w.value))
+        }
+    }
+    Some(
+        if whole {
+            integral(n.value)
+        } else {
+            record.real(n.value)
+        },
+    )
+}
+
+pub fn operand(z: Bytes) -> record.Reg noalloc {
+    let n = number.parse_real(z)
+    if n.state & number.POINT == 0 {
+        let w = number.parse_int(z)
+        if w.code == 0 || (w.code < 2 && !n.clean) {
+            return record.integer(w.value)
+        }
+    }
+    record.real(n.value)
+}
+
+pub fn lenient(z: Bytes) -> record.Reg noalloc {
+    let n = number.parse_real(z)
+    let w = number.parse_int(z)
+    if n.state & number.POINT == 0 && w.code < 2 {
+        return record.integer(w.value)
+    }
+    let i = number.real_to_int(n.value)
+    if number.same_as_int(n.value, i) {
+        record.integer(i)
+    } else {
+        record.real(n.value)
+    }
+}
+
+pub fn append_text(mut out: Bytes, r: record.Reg) {
+    if r.tag == record.INTEGER {
+        number.append_int(mut out, record.as_integer(r))
+    } else if r.tag == record.REAL {
+        number.append_real(mut out, record.as_real(r))
+    }
+}
+
+pub fn log_estimate(x: u64) -> i64 noalloc {
+    if x < 2 {
+        return 0
+    }
+    let small: Inline[i64, 8] = [0, 2, 3, 5, 6, 7, 8, 9]
+    if x < 8 {
+        let up: u64 = int.widen(int.leading_zeros(x) - 60)
+        return small[(x << up) & 7] + 30 - int.truncate(up) * 10
+    }
+    let down: u64 = int.widen(60 - int.leading_zeros(x))
+    small[(x >> down) & 7] + 30 + int.truncate(down) * 10
+}
+
+pub fn log_sum(a: i64, b: i64) -> i64 noalloc {
+    let high = std.order.max(a, b)
+    let gap = high - std.order.min(a, b)
+    if gap > 49 {
+        return high
+    }
+    if gap > 31 {
+        return high + 1
+    }
+    let steps: Inline[
+        u8,
+        32,
+    ] = [
+        10,
+        10,
+        9,
+        9,
+        8,
+        8,
+        7,
+        7,
+        7,
+        6,
+        6,
+        6,
+        5,
+        5,
+        5,
+        4,
+        4,
+        4,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+    ]
+    high + int.widen(steps[int.truncate(gap)])
+}

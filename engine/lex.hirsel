@@ -1,0 +1,493 @@
+pub type Word: key =
+    NoWord
+    | Select
+    | From
+    | Where
+    | Group
+    | By
+    | Having
+    | Order
+    | Limit
+    | Offset
+    | Distinct
+    | All
+    | As
+    | On
+    | Using
+    | InnerWord
+    | LeftWord
+    | Right
+    | Full
+    | Outer
+    | CrossWord
+    | Natural
+    | Join
+    | UnionWord
+    | ExceptWord
+    | IntersectWord
+    | Values
+    | With
+    | Recursive
+    | AndWord
+    | OrWord
+    | NotWord
+    | InWord
+    | IsWord
+    | NullWord
+    | Isnull
+    | Notnull
+    | BetweenWord
+    | LikeWord
+    | GlobWord
+    | Regexp
+    | MatchWord
+    | Escape
+    | CaseWord
+    | When
+    | Then
+    | Else
+    | End
+    | CastWord
+    | CollateWord
+    | ExistsWord
+    | Asc
+    | Desc
+    | Nulls
+    | FirstWord
+    | LastWord
+    | Create
+    | Table
+    | IndexWord
+    | ViewWord
+    | Unique
+    | Primary
+    | KeyWord
+    | Foreign
+    | References
+    | Constraint
+    | Check
+    | DefaultWord
+    | Autoincrement
+    | Conflict
+    | Rollback
+    | Abort
+    | Fail
+    | Ignore
+    | ReplaceWord
+    | Without
+    | Rowid
+    | Strict
+    | Generated
+    | Always
+    | Temp
+    | Temporary
+    | If
+    | Indexed
+    | Over
+    | Filter
+    | Raise
+    | Begin
+    | Commit
+    | Insert
+    | Update
+    | Delete
+    | Drop
+    | SetWord
+    | IntoWord
+    | AddWord
+    | Alter
+    | To
+    | Transaction
+    | Deferrable
+    | Virtual
+    | Explain
+    | Pragma
+    | Stored
+
+pub type Sort: key = End | Name | Quoted | Str | HexBlob | Whole | Decimal | Variable | Mark | Bad
+
+pub type Token {
+    sort: Sort,
+    word: Word,
+    mark: Punct,
+    at: u32,
+    end: u32
+}
+
+pub type Punct: key =
+    NoMark
+    | OpenParen
+    | CloseParen
+    | CommaMark
+    | Semicolon
+    | Dot
+    | StarMark
+    | PlusMark
+    | Minus
+    | Slash
+    | Percent
+    | Ampersand
+    | Pipe
+    | Tilde
+    | EqualMark
+    | DifferentMark
+    | UnderMark
+    | AtMostMark
+    | OverMark
+    | AtLeastMark
+    | Joined
+    | LeftShift
+    | RightShift
+    | Arrow
+    | Strange
+
+fn word_of(b: Bytes) -> Word noalloc {
+    match b {
+        b"select" => Select,
+        b"from" => From,
+        b"where" => Where,
+        b"group" => Group,
+        b"by" => By,
+        b"having" => Having,
+        b"order" => Order,
+        b"limit" => Limit,
+        b"offset" => Offset,
+        b"distinct" => Distinct,
+        b"all" => All,
+        b"as" => As,
+        b"on" => On,
+        b"using" => Using,
+        b"inner" => InnerWord,
+        b"left" => LeftWord,
+        b"right" => Right,
+        b"full" => Full,
+        b"outer" => Outer,
+        b"cross" => CrossWord,
+        b"natural" => Natural,
+        b"join" => Join,
+        b"union" => UnionWord,
+        b"except" => ExceptWord,
+        b"intersect" => IntersectWord,
+        b"values" => Values,
+        b"with" => With,
+        b"recursive" => Recursive,
+        b"and" => AndWord,
+        b"or" => OrWord,
+        b"not" => NotWord,
+        b"in" => InWord,
+        b"is" => IsWord,
+        b"null" => NullWord,
+        b"isnull" => Isnull,
+        b"notnull" => Notnull,
+        b"between" => BetweenWord,
+        b"like" => LikeWord,
+        b"glob" => GlobWord,
+        b"regexp" => Regexp,
+        b"match" => MatchWord,
+        b"escape" => Escape,
+        b"case" => CaseWord,
+        b"when" => When,
+        b"then" => Then,
+        b"else" => Else,
+        b"end" => End,
+        b"cast" => CastWord,
+        b"collate" => CollateWord,
+        b"exists" => ExistsWord,
+        b"asc" => Asc,
+        b"desc" => Desc,
+        b"nulls" => Nulls,
+        b"first" => FirstWord,
+        b"last" => LastWord,
+        b"create" => Create,
+        b"table" => Table,
+        b"index" => IndexWord,
+        b"view" => ViewWord,
+        b"unique" => Unique,
+        b"primary" => Primary,
+        b"key" => KeyWord,
+        b"foreign" => Foreign,
+        b"references" => References,
+        b"constraint" => Constraint,
+        b"check" => Check,
+        b"default" => DefaultWord,
+        b"autoincrement" => Autoincrement,
+        b"conflict" => Conflict,
+        b"rollback" => Rollback,
+        b"abort" => Abort,
+        b"fail" => Fail,
+        b"ignore" => Ignore,
+        b"replace" => ReplaceWord,
+        b"without" => Without,
+        b"rowid" => Rowid,
+        b"strict" => Strict,
+        b"generated" => Generated,
+        b"always" => Always,
+        b"temp" => Temp,
+        b"temporary" => Temporary,
+        b"if" => If,
+        b"indexed" => Indexed,
+        b"over" => Over,
+        b"filter" => Filter,
+        b"raise" => Raise,
+        b"begin" => Begin,
+        b"commit" => Commit,
+        b"insert" => Insert,
+        b"update" => Update,
+        b"delete" => Delete,
+        b"drop" => Drop,
+        b"set" => SetWord,
+        b"into" => IntoWord,
+        b"add" => AddWord,
+        b"alter" => Alter,
+        b"to" => To,
+        b"transaction" => Transaction,
+        b"deferrable" => Deferrable,
+        b"virtual" => Virtual,
+        b"explain" => Explain,
+        b"pragma" => Pragma,
+        b"stored" => Stored,
+        _ => NoWord,
+    }
+}
+
+pub fn is_name_start(b: u8) -> bool noalloc {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == b'_' || b >= 128
+}
+
+fn is_name_part(b: u8) -> bool noalloc {
+    is_name_start(b) || number.is_digit(b) || b == b'$'
+}
+
+fn at(sql: Bytes, i: u64) -> u8 noalloc {
+    if i < list.len(sql) {
+        sql[i]
+    } else {
+        0
+    }
+}
+
+fn name_end(sql: Bytes, from: u64) -> u64 noalloc {
+    let mut i = from
+    while i < list.len(sql) && is_name_part(sql[i]) {
+        i += 1
+    }
+    i
+}
+
+fn quoted_end(sql: Bytes, from: u64, close: u8) -> Option[u64] noalloc {
+    let mut i = from + 1
+    while i < list.len(sql) {
+        if sql[i] == close {
+            if close == b']' || at(sql, i + 1) != close {
+                return Some(i + 1)
+            }
+            i += 1
+        }
+        i += 1
+    }
+    None
+}
+
+fn number_end(sql: Bytes, from: u64) -> (u64, Sort) noalloc {
+    let mut i = from
+    if sql[i] == b'0' && at(sql, i + 1) | 32 == b'x' {
+        let end = name_end(sql, i + 2)
+        return (end, Whole)
+    }
+    let mut sort: Sort = Whole
+    while number.is_digit(at(sql, i)) {
+        i += 1
+    }
+    if at(sql, i) == b'.' {
+        sort = Decimal
+        i += 1
+        while number.is_digit(at(sql, i)) {
+            i += 1
+        }
+    }
+    if at(sql, i) | 32 == b'e' {
+        let sign = at(sql, i + 1) == b'-' || at(sql, i + 1) == b'+'
+        let digits = if sign {
+            i + 2
+        } else {
+            i + 1
+        }
+        if number.is_digit(at(sql, digits)) {
+            sort = Decimal
+            i = digits
+            while number.is_digit(at(sql, i)) {
+                i += 1
+            }
+        }
+    }
+    if is_name_part(at(sql, i)) {
+        return (name_end(sql, i), Bad)
+    }
+    (i, sort)
+}
+
+fn skip(sql: Bytes, from: u64) -> u64 noalloc {
+    let mut i = from
+    loop {
+        while number.is_space(at(sql, i)) {
+            i += 1
+        }
+        if at(sql, i) == b'-' && at(sql, i + 1) == b'-' {
+            while i < list.len(sql) && sql[i] != 10 {
+                i += 1
+            }
+        } else if at(sql, i) == b'/' && at(sql, i + 1) == b'*' {
+            i += 2
+            while i < list.len(sql) && !(sql[i] == b'*' && at(sql, i + 1) == b'/') {
+                i += 1
+            }
+            i = std.order.min(i + 2, list.len(sql))
+        } else {
+            return i
+        }
+    }
+}
+
+fn mark(sql: Bytes, i: u64) -> (Punct, u64) noalloc {
+    let b = at(sql, i + 1)
+    match sql[i] {
+        b'(' => (OpenParen, 1),
+        b')' => (CloseParen, 1),
+        b',' => (CommaMark, 1),
+        b';' => (Semicolon, 1),
+        b'.' => (Dot, 1),
+        b'*' => (StarMark, 1),
+        b'+' => (PlusMark, 1),
+        b'/' => (Slash, 1),
+        b'%' => (Percent, 1),
+        b'&' => (Ampersand, 1),
+        b'~' => (Tilde, 1),
+        b'=' => (
+            EqualMark,
+            if b == b'=' {
+                2
+            } else {
+                1
+            },
+        ),
+        b'!' => if b == b'=' {
+            (DifferentMark, 2)
+        } else {
+            (Strange, 1)
+        },
+        b'<' => {
+            if b == b'=' {
+                (AtMostMark, 2)
+            } else if b == b'>' {
+                (DifferentMark, 2)
+            } else if b == b'<' {
+                (LeftShift, 2)
+            } else {
+                (UnderMark, 1)
+            }
+        },
+        b'>' => {
+            if b == b'=' {
+                (AtLeastMark, 2)
+            } else if b == b'>' {
+                (RightShift, 2)
+            } else {
+                (OverMark, 1)
+            }
+        },
+        b'|' => if b == b'|' {
+            (Joined, 2)
+        } else {
+            (Pipe, 1)
+        },
+        b'-' => if b == b'>' {
+            (Arrow, 2)
+        } else {
+            (Minus, 1)
+        },
+        _ => (Strange, 1),
+    }
+}
+
+pub fn tokens(sql: Bytes) -> List[Token] {
+    let mut out: List[Token] = list.with_capacity(list.len(sql) / 4 + 8)
+    let mut lower: Bytes = list.with_capacity(16)
+    let mut i = skip(sql, 0)
+    while i < list.len(sql) && sql[i] != 0 {
+        let b = sql[i]
+        let start = i
+        let mut sort: Sort = Mark
+        let mut word: Word = NoWord
+        let mut code: Punct = NoMark
+        if (b | 32) == b'x' && at(sql, i + 1) == b'\'' {
+            sort = HexBlob
+            match quoted_end(sql, i + 1, b'\'') {
+                Some(end) => {
+                    i = end
+                },
+                None => {
+                    sort = Bad
+                    i = list.len(sql)
+                },
+            }
+        } else if is_name_start(b) {
+            i = name_end(sql, i)
+            sort = Name
+            if i - start <= 13 {
+                list.clear(mut lower)
+                for k in start .. i {
+                    list.push(mut lower, record.fold(sql[k]))
+                }
+                word = word_of(lower)
+            }
+        } else if number.is_digit(b) || (b == b'.' && number.is_digit(at(sql, i + 1))) {
+            let (end, kind) = number_end(sql, i)
+            i = end
+            sort = kind
+        } else if b == b'\'' || b == b'"' || b == b'`' || b == b'[' {
+            sort = if b == b'\'' {
+                Str
+            } else {
+                Quoted
+            }
+            match quoted_end(
+                sql,
+                i,
+                if b == b'[' {
+                    b']'
+                } else {
+                    b
+                },
+            ) {
+                Some(end) => {
+                    i = end
+                },
+                None => {
+                    sort = Bad
+                    i = list.len(sql)
+                },
+            }
+        } else if b == b'?' || b == b':' || b == b'@' || b == b'$' || b == b'#' {
+            sort = Variable
+            i = name_end(sql, i + 1)
+        } else {
+            let (value, wide) = mark(sql, i)
+            code = value
+            i += wide
+        }
+        list.push(
+            mut out,
+            Token(
+                sort: sort,
+                word: word,
+                mark: code,
+                at: int.truncate(start),
+                end: int.truncate(i),
+            ),
+        )
+        i = skip(sql, i)
+    }
+    let end: u32 = int.truncate(list.len(sql))
+    list.push(mut out, Token(sort: End, word: NoWord, mark: NoMark, at: end, end: end))
+    out
+}

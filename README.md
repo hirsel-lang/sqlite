@@ -24,6 +24,29 @@ for row in 0u64 .. sqlite.row_count(rows) {
 }
 ```
 
+## The Hirsel engine
+
+[engine](engine/engine.hirsel) is `hirsel.ai/sqlite_engine`, a SQLite 3 reader written in Hirsel.
+It opens the same `.db` files with a granted `Dir`, makes no foreign calls and runs `SELECT`:
+
+```hirsel unbuilt
+let mut db = engine.open_at(d, "orders.db", 1 << 24)?     // 16 MiB of page cache
+let mut s = engine.prepare(db, b"SELECT id, total FROM orders WHERE customer = ?1")?
+let _ = engine.bind_integer(mut s, 1, customer)
+while engine.step(mut db, mut s)? {
+    let total = engine.integer(s, 1)
+}
+```
+
+It reads UTF-8 databases in rollback mode. WAL and UTF-16 databases, hot journals, writes, recursive common table
+expressions, `RIGHT` and `FULL` joins, window functions and JSON end in an error. Readers take no
+file locks, so nothing may write to the file while a statement runs; `refresh` picks up changes made
+between statements.
+
+[tests/parity](tests/parity/laws.hirsel) compares it with SQLite 3.54.1 on the same files. Its program
+runs whole sqllogictest scripts and longer fuzz campaigns; [tests/bench](tests/bench/main.hirsel) and
+[native.c](tests/bench/native.c) time the same workload on both.
+
 The checked-in archives target Linux x86_64, Linux aarch64 and macOS arm64.
 [build.sh](build.sh) regenerates them using SQLite 3.54.1, the pinned LLVM
 toolchain, Linux sysroots for both architectures with the headers of Debian's

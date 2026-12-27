@@ -1,0 +1,151 @@
+pub type Tally {
+    whole: u64,
+    caught: u64,
+    missed: u64,
+    stricter: u64,
+    other: u64
+}
+
+const QUERIES: Inline[
+    String,
+    6,
+] = [
+    "SELECT count(*), sum(length(t)), sum(length(b)) FROM a",
+    "SELECT id, i, r, t, n, x FROM a WHERE id BETWEEN 20 AND 90",
+    "SELECT id, t FROM a WHERE i = 3",
+    "SELECT i, count(*) FROM a WHERE i > 0 GROUP BY i",
+    "SELECT k, j, v FROM w WHERE k = 'abc'",
+    "SELECT d.p, a.t FROM d JOIN a ON a.id = d.p ORDER BY 1, 2",
+]
+
+pub fn image(f: Foreign[sqlite.Sqlite], d: Dir, page: u64) -> Bytes waits {
+    let mut c = result.unwrap(sqlite.open(f, d, "whole.db"))
+    for sql in generate.fixture(page, false) {
+        result.unwrap(sqlite.exec(mut c, sql))
+    }
+    result.unwrap(sqlite.exec(mut c, "DELETE FROM a WHERE id > 200"))
+    result.unwrap(sqlite.close(take c))
+    let mut out: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut out, "whole.db"))
+    result.unwrap(std.file.remove(d, "whole.db"))
+    out
+}
+
+fn put(d: Dir, name: String, image: Bytes) waits {
+    result.unwrap(std.file.write(d, name, image))
+}
+
+pub fn copy_of(image: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, image)
+    out
+}
+
+pub fn set_word(mut image: Bytes, at: u64, x: u32) {
+    for i in 0u64 .. 4 {
+        image[at + i] = int.truncate(x >> int.truncate(24 - i * 8))
+    }
+}
+
+pub fn open(d: Dir, image: Bytes) -> Result[pure.engine.Database, pure.pager.Fault] waits {
+    put(d, "damaged.db", image)
+    pure.engine.open(result.unwrap(std.file.open(d, "damaged.db", Read)), 1 << 16)
+}
+
+pub fn read(d: Dir, image: Bytes, sql: String) -> Result[u64, pure.pager.Fault] waits {
+    let mut e = open(d, image)?
+    let mut rows = peer.none()
+    peer.collect(mut e, string.as_bytes(sql), mut rows)?
+    Ok(rows.count)
+}
+
+fn mutate(mut r: generate.Random, mut image: Bytes, page: u64, mut log: String) {
+    let pages = list.len(image) / page
+    if generate.below(mut r, 12) == 0 {
+        list.truncate(mut image, generate.below(mut r, list.len(image)))
+        return
+    }
+    for _ in 0 .. 1 + generate.below(mut r, 3) {
+        let base = generate.below(mut r, pages) * page
+        let reach: u64 = match generate.below(mut r, 3) {
+            0 => 12,
+            1 => 64,
+            _ => page,
+        }
+        let x: u8 = match generate.below(mut r, 4) {
+            0 => 0,
+            1 => 255,
+            _ => int.truncate(generate.below(mut r, 256)),
+        }
+        let at = base + generate.below(mut r, reach)
+        string.push(mut log, "  page \(at / page + 1) at \(at % page): \(image[at]) -> \(x)\n")
+        image[at] = x
+    }
+}
+
+pub fn sweep(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    seed: u64,
+    count: u64,
+    mut log: String,
+) -> Tally waits {
+    let page = 512u64 << (seed % 4)
+    let whole = image(f, d, page)
+    let mut r = generate.random(seed)
+    let mut out = Tally(whole: 0, caught: 0, missed: 0, stricter: 0, other: 0)
+    for i in 0 .. count {
+        let mut image = copy_of(whole)
+        mutate(mut r, mut image, page, mut log)
+        let mut e = open(d, image)
+        for sql in QUERIES {
+            let mut rows = peer.none()
+            let ours: Result[(), pure.pager.Fault] = match e {
+                Error(x) => Error(x),
+                Ok(mut db) => peer.collect(mut db, string.as_bytes(sql), mut rows),
+            }
+            let mut theirs = sqlite.rows()
+            let c = peer_read(f, d, sql, mut theirs)
+            match ours {
+                Ok(_) => match c {
+                    Ok(_) => match peer.same(theirs, rows) {
+                        None => {
+                            out.whole += 1
+                        },
+                        Some(why) => {
+                            out.other += 1
+                            string.push(mut log, "\(seed):\(i) \(why): \(sql)\n")
+                        },
+                    },
+                    Error(x) => {
+                        out.missed += 1
+                        string.push(
+                            mut log, "\(seed):\(i) C \(x.message), Hirsel \(rows.count) rows: \(sql)\n",
+                        )
+                    },
+                },
+                Error(_) => match c {
+                    Ok(_) => {
+                        out.stricter += 1
+                    },
+                    Error(_) => {
+                        out.caught += 1
+                    },
+                },
+            }
+        }
+    }
+    out
+}
+
+fn peer_read(
+    f: Foreign[sqlite.Sqlite],
+    d: Dir,
+    sql: String,
+    mut rows: sqlite.Rows,
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut c = sqlite.open(f, d, "damaged.db")?
+    let r = peer.run_peer(mut c, sql, mut rows)
+    let _ = sqlite.close(take c)
+    r
+}

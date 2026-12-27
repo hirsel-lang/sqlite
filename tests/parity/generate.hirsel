@@ -1,0 +1,369 @@
+pub type Random {
+    state: u64
+}
+
+type Scope {
+    columns: List[String],
+    depth: u32,
+    aggregate: bool
+}
+
+pub fn random(seed: u64) -> Random noalloc {
+    Random(state: int.wrapping_mul(seed, 0x9e37_79b9_7f4a_7c15) ^ 0x2545_f491_4f6c_dd1d)
+}
+
+pub fn below(mut r: Random, n: u64) -> u64 noalloc {
+    let mut x = r.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    r.state = x
+    (int.wrapping_mul(x, 0x2545_f491_4f6c_dd1d) >> 33) % n
+}
+
+fn chance(mut r: Random, percent: u64) -> bool noalloc {
+    below(mut r, 100) < percent
+}
+
+fn one(mut r: Random, words: List[String]) -> String {
+    clone(words[below(mut r, list.len(words))])
+}
+
+pub fn fixture(page: u64, analyzed: bool) -> List[String] {
+    let mut out: List[
+        String,
+    ] = [
+        "PRAGMA page_size=\(page)",
+        "PRAGMA synchronous=OFF",
+        "CREATE TABLE a(id INTEGER PRIMARY KEY, i INT, r REAL, t TEXT, n NUMERIC, b BLOB, x)",
+        "CREATE TABLE w(k TEXT, j INTEGER, v, z TEXT COLLATE NOCASE, PRIMARY KEY(k DESC, j)) WITHOUT ROWID",
+        "CREATE TABLE d(p INT, q TEXT COLLATE NOCASE)",
+        "CREATE TABLE e(f, g INT UNIQUE)",
+        "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<150) INSERT INTO a SELECT CASE WHEN i%29=0 THEN i*5000000000 ELSE i*2-40 END, CASE i%13 WHEN 0 THEN NULL WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN -i WHEN 4 THEN i*300 WHEN 5 THEN i*70000 WHEN 6 THEN i*30000000 WHEN 7 THEN i*1000000000000 WHEN 8 THEN 9223372036854775807-i ELSE i%7 END, CASE i%7 WHEN 0 THEN NULL WHEN 1 THEN i WHEN 2 THEN i*0.25 WHEN 3 THEN -i/3.0 WHEN 4 THEN 1e300*i ELSE i%5 END, CASE i%9 WHEN 0 THEN NULL WHEN 1 THEN '' WHEN 2 THEN substr('AbCdefGHij',i%8+1,3) WHEN 3 THEN i WHEN 4 THEN printf('%.*c',i*17,'q') WHEN 5 THEN 'abc' WHEN 6 THEN CASE i%4 WHEN 0 THEN CAST(x'71a171c3ff8080' AS TEXT)||i ELSE 'é'||i END ELSE 'x'||(i%6) END, CASE i%6 WHEN 0 THEN NULL WHEN 1 THEN '12' WHEN 2 THEN '7.50' WHEN 3 THEN 'zz' WHEN 4 THEN i%9 ELSE x'3132' END, CASE i%8 WHEN 0 THEN NULL WHEN 1 THEN x'' WHEN 2 THEN zeroblob(i*31) WHEN 3 THEN 'abc' WHEN 4 THEN 3 WHEN 5 THEN x'616263' ELSE x'00ff' END, CASE i%10 WHEN 0 THEN NULL WHEN 1 THEN 1 WHEN 2 THEN 1.0 WHEN 3 THEN '1' WHEN 4 THEN x'31' WHEN 5 THEN 2.5 WHEN 6 THEN 'ABC' WHEN 7 THEN 'abc' ELSE i%4 END FROM s",
+        "INSERT OR IGNORE INTO w SELECT coalesce(t,'none'), id%5, x, n FROM a",
+        "INSERT INTO d SELECT i, x FROM a WHERE id%3=0",
+        "ALTER TABLE d ADD COLUMN u INT DEFAULT 5",
+        "ALTER TABLE d ADD COLUMN y TEXT DEFAULT 'late'",
+        "INSERT INTO d SELECT id%6, t, id%4, n FROM a WHERE id%5=0",
+        "CREATE INDEX ai ON a(i)",
+        "CREATE INDEX at ON a(t COLLATE NOCASE, i DESC)",
+        "CREATE INDEX ar ON a(r, x)",
+        "CREATE INDEX wv ON w(v)",
+        "CREATE INDEX dp ON d(p, q, u)",
+        "CREATE VIEW va AS SELECT id, i+1 AS i1, t, x FROM a WHERE id>0",
+        "CREATE VIEW vd AS SELECT p, count(*) AS c, max(q) AS m FROM d GROUP BY p",
+    ]
+    if analyzed {
+        list.push(mut out, "ANALYZE")
+    }
+    out
+}
+
+fn table(mut r: Random, alias: String) -> (String, List[String]) {
+    let (name, columns): (String, List[String]) = match below(mut r, 10) {
+        0 | 1 | 2 => ("a", ["id", "i", "r", "t", "n", "b", "x"]),
+        3 | 4 => ("w", ["k", "j", "v", "z"]),
+        5 | 6 => ("d", ["p", "q", "u", "y"]),
+        7 => ("va", ["id", "i1", "t", "x"]),
+        8 => if chance(mut r, 50) {
+            ("vd", ["p", "c", "m"])
+        } else {
+            ("e", ["f", "g"])
+        },
+        _ => if chance(mut r, 50) {
+            ("(SELECT DISTINCT x AS s1, typeof(n) AS s2 FROM a)", ["s1", "s2"])
+        } else {
+            (
+                "(SELECT i AS s1, t AS s2, id AS s3 FROM a WHERE id<90 ORDER BY t, id LIMIT 40)",
+                ["s1", "s2", "s3"],
+            )
+        },
+    }
+    let mut named: List[String] = list.new()
+    for c in columns {
+        list.push(mut named, "\(alias).\(c)")
+    }
+    ("\(name) AS \(alias)", named)
+}
+
+fn literal(mut r: Random) -> String {
+    match below(mut r, 12) {
+        0 => "NULL",
+        1 | 2 | 3 => "\(below(mut r, 60))",
+        4 => "-\(below(mut r, 400))",
+        5 => one(
+            mut r,
+            ["9223372036854775807", "4294967296", "-9223372036854775808", "70000", "300"],
+        ),
+        6 => one(mut r, ["0.0", "1.0", "2.5", "-0.5", "1e300", "7.5", "0.25"]),
+        7
+            | 8 => one(
+            mut r,
+            ["'abc'", "'ABC'", "'x1'", "'x3'", "'1'", "''", "'12'", "'q'", "'late'", "'none'"],
+        ),
+        9 => one(mut r, ["x'31'", "x'616263'", "x''", "x'00ff'", "x'3132'"]),
+        10 => one(mut r, ["' 12 '", "'1e2'", "'0x10'", "'7.50'", "'-3abc'", "'é9'"]),
+        _ => "\(below(mut r, 5))",
+    }
+}
+
+fn column(mut r: Random, s: Scope) -> String {
+    if list.is_empty(s.columns) || chance(mut r, 4) {
+        literal(mut r)
+    } else {
+        one(mut r, s.columns)
+    }
+}
+
+fn extend(mut out: List[String], more: List[String]) {
+    for x in more {
+        list.push(mut out, clone(x))
+    }
+}
+
+fn deeper(s: Scope) -> Scope {
+    Scope(columns: clone(s.columns), depth: s.depth + 1, aggregate: s.aggregate)
+}
+
+fn value(mut r: Random, s: Scope) -> String {
+    if s.aggregate && chance(mut r, 35) {
+        return aggregate(mut r, s)
+    }
+    if s.depth > 3 || chance(mut r, 45) {
+        return if chance(mut r, 72) {
+            column(mut r, s)
+        } else {
+            literal(mut r)
+        }
+    }
+    let n = deeper(s)
+    match below(mut r, 22) {
+        0 | 1 | 2 => {
+            let op = one(mut r, ["+", "-", "*", "/", "%", "||", "&", "|", "<<", ">>"])
+            "(\(value(mut r, n)) \(op) \(value(mut r, n)))"
+        },
+        3 => "(\(one(mut r, ["-", "~", "+", "NOT "]))\(value(mut r, n)))",
+        4 => "CASE WHEN \(condition(mut r, n)) THEN \(value(mut r, n)) ELSE \(value(mut r, n)) END",
+        5 => "CASE \(value(mut r, n)) WHEN \(literal(mut r)) THEN \(value(mut r, n)) WHEN \(value(mut r, n)) THEN \(literal(mut r)) END",
+        6
+            | 7 => "CAST(\(value(mut r, n)) AS \(one(mut r, ["INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC"])))",
+        8 => "coalesce(\(value(mut r, n)), \(value(mut r, n)))",
+        9 => "\(one(mut r, ["abs", "length", "lower", "upper", "typeof", "hex", "quote", "trim", "unicode", "sign", "octet_length"]))(\(value(mut r, n)))",
+        10 => "substr(\(value(mut r, n)), \(value(mut r, n)), \(literal(mut r)))",
+        11 => "\(one(mut r, ["ifnull", "nullif", "instr", "max", "min", "round", "ltrim", "rtrim"]))(\(value(mut r, n)), \(value(mut r, n)))",
+        12 => "replace(\(value(mut r, n)), \(literal(mut r)), \(literal(mut r)))",
+        13 => "printf('\(one(mut r, ["%d", "%5d", "%-6s|", "%.3f", "%g", "%x", "%q", "%Q", "%08.2f", "%,d", "%!.15g", "%e"]))', \(value(mut r, n)))",
+        14 => "iif(\(condition(mut r, n)), \(value(mut r, n)), \(value(mut r, n)))",
+        15 | 16 => scalar(mut r, n),
+        17 | 18 => "(\(condition(mut r, n)))",
+        _ => column(mut r, s),
+    }
+}
+
+fn scalar(mut r: Random, s: Scope) -> String {
+    if s.depth > 2 {
+        return literal(mut r)
+    }
+    let alias = "s\(s.depth)\(below(mut r, 90))"
+    let (from, columns) = table(mut r, alias)
+    let mut inner = Scope(columns: clone(columns), depth: s.depth + 2, aggregate: false)
+    let item = if chance(mut r, 60) {
+        aggregate(mut r, inner)
+    } else {
+        value(mut r, inner)
+    }
+    extend(mut inner.columns, s.columns)
+    "(SELECT \(item) FROM \(from) WHERE \(condition(mut r, inner)))"
+}
+
+fn aggregate(mut r: Random, s: Scope) -> String {
+    let n = Scope(columns: clone(s.columns), depth: s.depth + 2, aggregate: false)
+    let how = if chance(mut r, 20) {
+        "DISTINCT "
+    } else {
+        ""
+    }
+    let tail = if chance(mut r, 10) {
+        " FILTER (WHERE \(condition(mut r, n)))"
+    } else {
+        ""
+    }
+    match below(mut r, 9) {
+        0 | 1 => "count(*)\(tail)",
+        2 => "count(\(how)\(value(mut r, n)))\(tail)",
+        3 => "group_concat(\(value(mut r, n)), '/')\(tail)",
+        _ => "\(one(mut r, ["sum", "total", "avg", "min", "max", "min", "max"]))(\(how)\(value(mut r, n)))\(tail)",
+    }
+}
+
+fn condition(mut r: Random, s: Scope) -> String {
+    let n = deeper(s)
+    if s.depth < 4 && chance(mut r, 30) {
+        let a = condition(mut r, n)
+        let b = condition(mut r, n)
+        return match below(mut r, 5) {
+            0 | 1 => "(\(a) AND \(b))",
+            2 | 3 => "(\(a) OR \(b))",
+            _ => "NOT (\(a))",
+        }
+    }
+    let a = if chance(mut r, 75) {
+        column(mut r, s)
+    } else {
+        value(mut r, n)
+    }
+    let b = if chance(mut r, 60) {
+        literal(mut r)
+    } else if chance(mut r, 60) {
+        column(mut r, s)
+    } else {
+        value(mut r, n)
+    }
+    match below(mut r, 16) {
+        0 | 1 | 2 | 3 => "\(a) = \(b)",
+        4 | 5 => "\(a) \(one(mut r, ["<", "<=", ">", ">=", "<>", "!=", "=="])) \(b)",
+        6 => "\(a) \(one(mut r, ["<", "<=", ">", ">="])) \(b)",
+        7 => "\(a) \(one(mut r, ["IS NULL", "IS NOT NULL", "NOTNULL", "ISNULL"]))",
+        8 => "\(a) \(one(mut r, ["IS", "IS NOT"])) \(b)",
+        9 | 10 => "\(a) \(one(mut r, ["", "", "NOT "]))BETWEEN \(b) AND \(literal(mut r))",
+        11
+            | 12 => "\(a) \(one(mut r, ["", "", "NOT "]))IN (\(b), \(literal(mut r)), \(literal(mut r)))",
+        13 => "\(a) \(one(mut r, ["", "NOT "]))\(one(mut r, ["LIKE", "GLOB"])) \(one(mut r, ["'a%'", "'%b%'", "'x_'", "'x*'", "'[a-q]*'", "'ABC'", "'%'", "'1%'", "'q?*'"]))",
+        14 => "\(a) COLLATE \(one(mut r, ["NOCASE", "BINARY", "RTRIM"])) \(one(mut r, ["=", "<", ">="])) \(b)",
+        _ => if s.depth > 2 {
+            "\(a) = \(b)"
+        } else {
+            let alias = "x\(s.depth)\(below(mut r, 90))"
+            let (from, columns) = table(mut r, alias)
+            let mut inner = Scope(columns: clone(columns), depth: s.depth + 2, aggregate: false)
+            if chance(mut r, 60) {
+                let item = one(mut r, columns)
+                "\(a) \(one(mut r, ["", "NOT "]))IN (SELECT \(item) FROM \(from) WHERE \(condition(mut r, inner)))"
+            } else {
+                extend(mut inner.columns, s.columns)
+                "\(one(mut r, ["", "NOT "]))EXISTS (SELECT 1 FROM \(from) WHERE \(condition(mut r, inner)))"
+            }
+        },
+    }
+}
+
+fn join(parts: List[String], between: String) -> String {
+    let mut out = string.new()
+    for i in 0 .. list.len(parts) {
+        if i > 0 {
+            string.push(mut out, between)
+        }
+        string.push(mut out, parts[i])
+    }
+    out
+}
+
+fn core(mut r: Random, width: u64) -> String {
+    let mut s = Scope(columns: list.new(), depth: 0, aggregate: false)
+    let mut from = string.new()
+    let count = match below(mut r, 10) {
+        0 | 1 | 2 | 3 | 4 => 1u64,
+        5 | 6 | 7 | 8 => 2,
+        _ => 3,
+    }
+    for i in 0 .. count {
+        let (name, columns) = table(mut r, "t\(i)")
+        if i == 0 {
+            from = name
+            extend(mut s.columns, columns)
+            continue
+        }
+        let link = "\(one(mut r, columns)) = \(one(mut r, s.columns))"
+        extend(mut s.columns, columns)
+        let on = if chance(mut r, 70) {
+            link
+        } else {
+            "\(link) AND \(condition(mut r, s))"
+        }
+        from = match below(mut r, 8) {
+            0 | 1 | 2 => "\(from) JOIN \(name) ON \(on)",
+            3 | 4 | 5 => "\(from) LEFT JOIN \(name) ON \(on)",
+            6 => "\(from) CROSS JOIN \(name) ON \(on)",
+            _ => "\(from) JOIN \(name) ON (\(on)) OR \(condition(mut r, s))",
+        }
+    }
+    let filter = if chance(mut r, 75) {
+        " WHERE \(condition(mut r, s))"
+    } else {
+        ""
+    }
+    let mut items: List[String] = list.new()
+    if chance(mut r, 30) {
+        let mut keys: List[String] = list.new()
+        for _ in 0 .. below(mut r, 3) {
+            list.push(
+                mut keys,
+                if chance(mut r, 70) {
+                    column(mut r, s)
+                } else {
+                    value(mut r, deeper(s))
+                },
+            )
+        }
+        let mut a = deeper(s)
+        a.columns = clone(keys)
+        a.aggregate = true
+        for i in 0 .. width {
+            list.push(
+                mut items,
+                if i < list.len(keys) {
+                    clone(keys[i])
+                } else {
+                    aggregate(mut r, s)
+                },
+            )
+        }
+        let having = if chance(mut r, 25) {
+            " HAVING \(condition(mut r, a))"
+        } else {
+            ""
+        }
+        let by = if list.is_empty(keys) {
+            ""
+        } else {
+            " GROUP BY \(join(keys, ", "))\(having)"
+        }
+        return "SELECT \(join(items, ", ")) FROM \(from)\(filter)\(by)"
+    }
+    for _ in 0 .. width {
+        list.push(
+            mut items,
+            if chance(mut r, 60) {
+                column(mut r, s)
+            } else {
+                value(mut r, s)
+            },
+        )
+    }
+    "SELECT \(if chance(mut r, 15) { "DISTINCT " } else { "" })\(join(items, ", ")) FROM \(from)\(filter)"
+}
+
+pub fn query(mut r: Random) -> String {
+    let width = below(mut r, 3) + 1
+    let mut out = core(mut r, width)
+    let compound = chance(mut r, 8)
+    if compound {
+        out = "\(out) \(one(mut r, ["UNION ALL", "UNION", "INTERSECT", "EXCEPT"])) \(core(mut r, width))"
+    }
+    if chance(mut r, 50) {
+        let mut terms: List[String] = list.new()
+        for _ in 0 .. below(mut r, 2) + 1 {
+            list.push(
+                mut terms, "\(below(mut r, width) + 1)\(one(mut r, ["", " DESC", " ASC", if compound { " NULLS FIRST" } else { " COLLATE NOCASE" }, " NULLS LAST", " DESC NULLS FIRST"]))",
+            )
+        }
+        out = "\(out) ORDER BY \(join(terms, ", "))"
+    }
+    if chance(mut r, 25) {
+        out = "\(out) LIMIT \(below(mut r, 12))"
+        if chance(mut r, 40) {
+            out = "\(out) OFFSET \(below(mut r, 9))"
+        }
+    }
+    out
+}

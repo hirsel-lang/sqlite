@@ -1,0 +1,24 @@
+pkg_v1.Package(
+    name: "local/sqlite_parity",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("md5.hirsel", "md5"), ("peer.hirsel", "peer"), ("script.hirsel", "script"), ("generate.hirsel", "generate"), ("damage.hirsel", "damage"), ("main.hirsel", "main")],
+    dependencies: [
+        ("sqlite", Path(package: "hirsel.ai/sqlite", major: 1, path: "../..", authority: [Dir, Foreign])),
+        ("pure", Path(package: "hirsel.ai/sqlite_engine", major: 0, path: "../../engine", authority: [Dir])),
+        ("speedtest1", Path(package: "local/sqlite_speedtest1", major: 1, path: "../speedtest1", authority: [Args, Clock, Foreign, Stdout])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    program: Some(Program(
+        module: Some("main"),
+        grants: Some([Foreign("hirsel.ai/sqlite@1/sqlite/Sqlite"), Dir("."), Args, Stdout]),
+    )),
+    build: Some(Build(root_limit: Some(4294967296))),
+    tests: Some(Tests(
+        sources: [("corpus.hirsel", "corpus"), ("laws.hirsel", "laws")],
+        root_limit: Some(1073741824),
+        grants: [Foreign("hirsel.ai/sqlite@1/sqlite/Sqlite"), Dir("."), Clock],
+        runs: [],
+    )),
+)

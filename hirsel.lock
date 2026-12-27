@@ -8,6 +8,20 @@ pkg_v1.Lock(
             ),
             edges: [],
         )),
+        ("hirsel.ai/sqlite_engine@0", LockRow(
+            kind: Member(
+                version: "0.1.0",
+                dir: "engine",
+            ),
+            edges: ["std@1"],
+        )),
+        ("local/sqlite_bench@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tests/bench",
+            ),
+            edges: ["hirsel.ai/sqlite_engine@0", "std@1"],
+        )),
         ("local/sqlite_boundary@1", LockRow(
             kind: Member(
                 version: "1.0.0",
@@ -21,6 +35,13 @@ pkg_v1.Lock(
                 dir: "tests/journal",
             ),
             edges: ["std@1"],
+        )),
+        ("local/sqlite_parity@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tests/parity",
+            ),
+            edges: ["hirsel.ai/sqlite@1", "hirsel.ai/sqlite_engine@0", "local/sqlite_speedtest1@1", "std@1"],
         )),
         ("local/sqlite_speedtest1@1", LockRow(
             kind: Member(

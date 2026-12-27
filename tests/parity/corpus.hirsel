@@ -1,0 +1,3930 @@
+// sqllogictest at c93ac416f05635ff5cc490009add936d9753d01d.
+
+// select1.test
+pub const SELECT1: String =
+    #|statement ok
+    #|CREATE TABLE t1(a INTEGER, b INTEGER, c INTEGER, d INTEGER, e INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,c,b,d,a) VALUES(103,102,100,101,104)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(a,c,d,e,b) VALUES(107,106,108,109,105)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,d,b,a,c) VALUES(110,114,112,111,113)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(d,c,e,a,b) VALUES(116,119,117,115,118)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(c,d,b,e,a) VALUES(123,122,124,120,121)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(a,d,b,e,c) VALUES(127,128,129,126,125)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,c,a,d,b) VALUES(132,134,131,133,130)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(a,d,b,e,c) VALUES(138,136,139,135,137)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,c,d,a,b) VALUES(144,141,140,142,143)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,a,e,d,c) VALUES(145,149,146,148,147)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,c,a,d,e) VALUES(151,150,153,154,152)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(c,e,a,d,b) VALUES(155,157,159,156,158)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(c,b,a,d,e) VALUES(161,160,163,164,162)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,d,a,e,c) VALUES(167,169,168,165,166)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(d,b,c,e,a) VALUES(171,170,172,173,174)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,c,a,d,b) VALUES(177,176,179,178,175)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,e,a,d,c) VALUES(181,180,182,183,184)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(c,a,b,e,d) VALUES(187,188,186,189,185)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(d,b,c,e,a) VALUES(190,194,193,192,191)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(a,e,b,d,c) VALUES(199,197,198,196,195)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,c,d,a,e) VALUES(200,202,203,201,204)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(c,e,a,b,d) VALUES(208,209,205,206,207)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(c,e,a,d,b) VALUES(214,210,213,212,211)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,c,a,d,e) VALUES(218,215,216,217,219)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(b,e,d,a,c) VALUES(223,221,222,220,224)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(d,e,b,a,c) VALUES(226,227,228,229,225)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(a,c,b,e,d) VALUES(234,231,232,230,233)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,b,a,c,d) VALUES(237,236,239,235,238)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,c,b,a,d) VALUES(242,244,240,243,241)
+    #|
+    #|statement ok
+    #|INSERT INTO t1(e,d,c,b,a) VALUES(246,248,247,249,245)
+    #|
+    #|query I nosort
+    #|SELECT CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END
+    #|  FROM t1
+    #| ORDER BY 1
+    #|----
+    #|30 values hashing to 3c13dee48d9356ae19af2515e05e6b54
+    #|
+    #|query IIIII nosort
+    #|SELECT a+b*2,
+    #|       a+b*2+c*3,
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       c,
+    #|       CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END
+    #|  FROM t1
+    #| WHERE d>e
+    #|   AND (c<=d-2 OR c>=d+2)
+    #|   AND b>c
+    #| ORDER BY 2,3,1,5,4
+    #|----
+    #|25 values hashing to d26c6a15ff9231615a949e9c2412fc2b
+    #|
+    #|query IIIII nosort
+    #|SELECT CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END,
+    #|       a+b*2+c*3+d*4+e*5,
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       a+b*2+c*3+d*4,
+    #|       a+b*2
+    #|  FROM t1
+    #| WHERE d>e
+    #| ORDER BY 3,4,1,2,5
+    #|----
+    #|80 values hashing to dda48f2f14d6eef074c866167931274f
+    #|
+    #|query II nosort
+    #|SELECT a-b,
+    #|       CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END
+    #|  FROM t1
+    #| WHERE c BETWEEN b-2 AND d+2
+    #|   AND b>c
+    #|   AND (a>b-2 AND a<b+2)
+    #| ORDER BY 1,2
+    #|----
+    #|-1
+    #|222
+    #|-1
+    #|222
+    #|1
+    #|333
+    #|
+    #|query II nosort
+    #|SELECT a+b*2+c*3,
+    #|       a
+    #|  FROM t1
+    #| WHERE (e>c OR e<d)
+    #|    OR a>b
+    #| ORDER BY 1,2
+    #|----
+    #|56 values hashing to fedff1b28e56669aacb1dc79b927abf9
+    #|
+    #|query IIII nosort
+    #|SELECT e,
+    #|       a+b*2+c*3+d*4+e*5,
+    #|       CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END,
+    #|       a-b
+    #|  FROM t1
+    #| WHERE a>b
+    #|    OR c BETWEEN b-2 AND d+2
+    #| ORDER BY 3,2,4,1
+    #|----
+    #|104 values hashing to 57317371c67d5ca0360d9860ff06b5f6
+    #|
+    #|query IIII nosort
+    #|SELECT abs(b-c),
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       b,
+    #|       a
+    #|  FROM t1
+    #| WHERE b>c
+    #|   AND d>e
+    #| ORDER BY 4,1,3,2
+    #|----
+    #|32 values hashing to 3ff228db977b596ebd4901df4462b000
+    #|
+    #|query II nosort
+    #|SELECT (a+b+c+d+e)/5,
+    #|       a+b*2+c*3
+    #|  FROM t1
+    #| WHERE b>c
+    #|    OR d NOT BETWEEN 110 AND 150
+    #|    OR c BETWEEN b-2 AND d+2
+    #| ORDER BY 2,1
+    #|----
+    #|58 values hashing to 689847f49b3867b87e7c46dfeb0da7c1
+    #|
+    #|query IIIII nosort
+    #|SELECT CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       a+b*2+c*3+d*4,
+    #|       CASE a+1 WHEN b THEN 111 WHEN c THEN 222
+    #|        WHEN d THEN 333  WHEN e THEN 444 ELSE 555 END,
+    #|       a+b*2+c*3+d*4+e*5,
+    #|       c-d
+    #|  FROM t1
+    #| ORDER BY 4,1,2,3,5
+    #|----
+    #|150 values hashing to 00fcc8fc925a74eb4ec0f853929e555f
+    #|
+    #|query IIIIII nosort
+    #|SELECT (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       a,
+    #|       a+b*2+c*3,
+    #|       abs(b-c),
+    #|       c-d,
+    #|       a+b*2+c*3+d*4
+    #|  FROM t1
+    #| WHERE (e>a AND e<b)
+    #| ORDER BY 3,2,6,4,5,1
+    #|----
+    #|24 values hashing to f58bc57bc11bb9db10f81aa30edc7829
+    #|
+    #|query II nosort
+    #|SELECT a+b*2+c*3+d*4+e*5,
+    #|       a+b*2
+    #|  FROM t1
+    #| WHERE c BETWEEN b-2 AND d+2
+    #|    OR e+d BETWEEN a+b-10 AND c+130
+    #| ORDER BY 1,2
+    #|----
+    #|48 values hashing to 431151c60a9de2bc6ff9aa315143615e
+    #|
+    #|query IIIIII nosort
+    #|SELECT abs(a),
+    #|       a-b,
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       a+b*2+c*3+d*4,
+    #|       b-c
+    #|  FROM t1
+    #| ORDER BY 6,1,3,5,4,2
+    #|----
+    #|180 values hashing to 58102a16454762090d8cca488692e7fa
+    #|
+    #|query IIIII nosort
+    #|SELECT c-d,
+    #|       (a+b+c+d+e)/5,
+    #|       abs(b-c),
+    #|       c,
+    #|       d
+    #|  FROM t1
+    #| WHERE c>d
+    #|    OR a>b
+    #| ORDER BY 4,2,3,1,5
+    #|----
+    #|130 values hashing to 621684d11a2a5694126393ed924fd34b
+    #|
+    #|query IIII nosort
+    #|SELECT (SELECT count(*) FROM t1 AS x WHERE x.c>t1.c AND x.d<t1.d),
+    #|       CASE a+1 WHEN b THEN 111 WHEN c THEN 222
+    #|        WHEN d THEN 333  WHEN e THEN 444 ELSE 555 END,
+    #|       d,
+    #|       (a+b+c+d+e)/5
+    #|  FROM t1
+    #| WHERE (e>a AND e<b)
+    #|   AND (c<=d-2 OR c>=d+2)
+    #| ORDER BY 3,2,1,4
+    #|----
+    #|12 values hashing to fae09a9a32247b430470a8b81fbc6cc9
+    #|
+    #|query III nosort
+    #|SELECT d,
+    #|       (a+b+c+d+e)/5,
+    #|       CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END
+    #|  FROM t1
+    #| WHERE b>c
+    #| ORDER BY 1,3,2
+    #|----
+    #|42 values hashing to adb133664f189e7397ae8b901fdafabc
+    #|
+    #|query I nosort
+    #|SELECT (SELECT count(*) FROM t1 AS x WHERE x.c>t1.c AND x.d<t1.d)
+    #|  FROM t1
+    #| WHERE c BETWEEN b-2 AND d+2
+    #|    OR c>d
+    #| ORDER BY 1
+    #|----
+    #|25 values hashing to 3a8c1f92b5515a90e97181b7aaf6970b
+    #|
+    #|query IIIIIII nosort
+    #|SELECT CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       a+b*2,
+    #|       CASE a+1 WHEN b THEN 111 WHEN c THEN 222
+    #|        WHEN d THEN 333  WHEN e THEN 444 ELSE 555 END,
+    #|       (a+b+c+d+e)/5,
+    #|       abs(a),
+    #|       abs(b-c),
+    #|       c-d
+    #|  FROM t1
+    #| ORDER BY 3,7,1,4,6,2,5
+    #|----
+    #|210 values hashing to 83f9eb2c991235ceaf943aab7abde5f6
+    #|
+    #|query III nosort
+    #|SELECT (a+b+c+d+e)/5,
+    #|       e,
+    #|       b
+    #|  FROM t1
+    #| WHERE d>e
+    #|   AND (a>b-2 AND a<b+2)
+    #|   AND d NOT BETWEEN 110 AND 150
+    #| ORDER BY 1,3,2
+    #|----
+    #|167
+    #|165
+    #|167
+    #|182
+    #|180
+    #|181
+    #|
+    #|query III nosort
+    #|SELECT d-e,
+    #|       c-d,
+    #|       a
+    #|  FROM t1
+    #| WHERE b>c
+    #|   AND (e>a AND e<b)
+    #|   AND c>d
+    #| ORDER BY 1,2,3
+    #|----
+    #|-2
+    #|3
+    #|191
+    #|
+    #|query IIII nosort
+    #|SELECT b,
+    #|       a+b*2+c*3,
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       c-d
+    #|  FROM t1
+    #| WHERE EXISTS(SELECT 1 FROM t1 AS x WHERE x.b<t1.b)
+    #|    OR (e>c OR e<d)
+    #|    OR (c<=d-2 OR c>=d+2)
+    #| ORDER BY 1,3,2,4
+    #|----
+    #|120 values hashing to e4051c95ff9075750460d662b42d72d5
+    #|
+    #|query III nosort
+    #|SELECT abs(a),
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END
+    #|  FROM t1
+    #| WHERE (c<=d-2 OR c>=d+2)
+    #| ORDER BY 3,1,2
+    #|----
+    #|45 values hashing to 9bbac471733a3ae401dbe561ea2c5055
+    #|
+    #|query II nosort
+    #|SELECT CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       b-c
+    #|  FROM t1
+    #| WHERE b>c
+    #|    OR d NOT BETWEEN 110 AND 150
+    #| ORDER BY 2,1
+    #|----
+    #|52 values hashing to b2f2322e57f6b0850906b8c53b5a2ff9
+    #|
+    #|query I nosort
+    #|SELECT a-b
+    #|  FROM t1
+    #| WHERE (a>b-2 AND a<b+2)
+    #|   AND EXISTS(SELECT 1 FROM t1 AS x WHERE x.b<t1.b)
+    #|   AND c BETWEEN b-2 AND d+2
+    #| ORDER BY 1
+    #|----
+    #|-1
+    #|-1
+    #|-1
+    #|-1
+    #|1
+    #|1
+    #|1
+    #|1
+    #|
+    #|query II nosort
+    #|SELECT (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       d
+    #|  FROM t1
+    #| WHERE a>b
+    #|   AND e+d BETWEEN a+b-10 AND c+130
+    #|   AND (c<=d-2 OR c>=d+2)
+    #| ORDER BY 1,2
+    #|----
+    #|1
+    #|108
+    #|
+    #|query IIIIII nosort
+    #|SELECT a+b*2+c*3+d*4,
+    #|       a-b,
+    #|       a+b*2,
+    #|       abs(a),
+    #|       CASE a+1 WHEN b THEN 111 WHEN c THEN 222
+    #|        WHEN d THEN 333  WHEN e THEN 444 ELSE 555 END,
+    #|       a+b*2+c*3
+    #|  FROM t1
+    #| ORDER BY 1,5,4,2,6,3
+    #|----
+    #|180 values hashing to b5ab822caa140090fa0cd1d265333e1c
+    #|
+    #|query I nosort
+    #|SELECT (a+b+c+d+e)/5
+    #|  FROM t1
+    #| WHERE d NOT BETWEEN 110 AND 150
+    #|   AND d>e
+    #| ORDER BY 1
+    #|----
+    #|10 values hashing to aa2c9e190b3da5017e764235b4370941
+    #|
+    #|query IIII nosort
+    #|SELECT a+b*2,
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       a+b*2+c*3,
+    #|       a+b*2+c*3+d*4
+    #|  FROM t1
+    #| WHERE (c<=d-2 OR c>=d+2)
+    #| ORDER BY 2,4,3,1
+    #|----
+    #|60 values hashing to d2507af6237b5dfa47976be28455cdc2
+    #|
+    #|query III nosort
+    #|SELECT a+b*2+c*3,
+    #|       d-e,
+    #|       a-b
+    #|  FROM t1
+    #| WHERE (e>a AND e<b)
+    #|    OR d>e
+    #|    OR (e>c OR e<d)
+    #| ORDER BY 2,3,1
+    #|----
+    #|87 values hashing to 680b619be1265b7bc4eb9d45e3fcb324
+    #|
+    #|query IIIIII nosort
+    #|SELECT (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       d-e,
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       b-c,
+    #|       c,
+    #|       a+b*2+c*3+d*4+e*5
+    #|  FROM t1
+    #| WHERE EXISTS(SELECT 1 FROM t1 AS x WHERE x.b<t1.b)
+    #| ORDER BY 2,5,6,3,1,4
+    #|----
+    #|174 values hashing to bd1cf8c2ce872c289ac27e250ab8c77e
+    #|
+    #|query IIIII nosort
+    #|SELECT CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END,
+    #|       a+b*2+c*3+d*4,
+    #|       a-b,
+    #|       e,
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b)
+    #|  FROM t1
+    #| WHERE c BETWEEN b-2 AND d+2
+    #|   AND (a>b-2 AND a<b+2)
+    #|   AND e+d BETWEEN a+b-10 AND c+130
+    #| ORDER BY 1,3,4,5,2
+    #|----
+    #|222
+    #|1130
+    #|-1
+    #|110
+    #|2
+    #|
+    #|query IIIIII nosort
+    #|SELECT abs(a),
+    #|       e,
+    #|       c-d,
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.c>t1.c AND x.d<t1.d),
+    #|       CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END
+    #|  FROM t1
+    #| WHERE c BETWEEN b-2 AND d+2
+    #|   AND b>c
+    #| ORDER BY 5,3,6,1,4,2
+    #|----
+    #|48 values hashing to 603d52ce942c28eb4f224d7e9ea74524
+    #|
+    #|query IIIIIII nosort
+    #|SELECT a-b,
+    #|       c,
+    #|       a+b*2+c*3,
+    #|       b,
+    #|       d,
+    #|       CASE WHEN c>(SELECT avg(c) FROM t1) THEN a*2 ELSE b*10 END,
+    #|       c-d
+    #|  FROM t1
+    #| ORDER BY 4,3,5,6,2,1,7
+    #|----
+    #|210 values hashing to 97070114fe06bdcda7ac636afcb1201d
+    #|
+    #|query II nosort
+    #|SELECT a+b*2+c*3+d*4,
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b)
+    #|  FROM t1
+    #| WHERE e+d BETWEEN a+b-10 AND c+130
+    #|   AND d>e
+    #|   AND b>c
+    #| ORDER BY 2,1
+    #|----
+    #|1226
+    #|4
+    #|1272
+    #|5
+    #|
+    #|query II nosort
+    #|SELECT CASE WHEN a<b-3 THEN 111 WHEN a<=b THEN 222
+    #|        WHEN a<b+3 THEN 333 ELSE 444 END,
+    #|       c-d
+    #|  FROM t1
+    #| WHERE (c<=d-2 OR c>=d+2)
+    #|   AND (e>c OR e<d)
+    #| ORDER BY 1,2
+    #|----
+    #|24 values hashing to 5321af8590c0715986885546b3b2f12e
+    #|
+    #|query III nosort
+    #|SELECT e,
+    #|       d-e,
+    #|       a+b*2+c*3
+    #|  FROM t1
+    #| ORDER BY 2,3,1
+    #|----
+    #|90 values hashing to 77b9f35e0dae20699e29f95090443b31
+    #|
+    #|query II nosort
+    #|SELECT CASE a+1 WHEN b THEN 111 WHEN c THEN 222
+    #|        WHEN d THEN 333  WHEN e THEN 444 ELSE 555 END,
+    #|       d-e
+    #|  FROM t1
+    #| WHERE d>e
+    #|   AND (a>b-2 AND a<b+2)
+    #| ORDER BY 2,1
+    #|----
+    #|10 values hashing to a6bef4e5aecb8450ab3ccc03b43c85ee
+    #|
+    #|query IIIIIII nosort
+    #|SELECT abs(b-c),
+    #|       e,
+    #|       a-b,
+    #|       d-e,
+    #|       (SELECT count(*) FROM t1 AS x WHERE x.b<t1.b),
+    #|       a,
+    #|       b
+    #|  FROM t1
+    #| WHERE b>c
+    #|    OR c>d
+    #|    OR e+d BETWEEN a+b-10 AND c+130
+    #| ORDER BY 6,5,7,2,3,1,4
+    #|----
+    #|182 values hashing to 1e66a41fd384508140aef80d5ac47ef4
+    #|
+    #|query IIIIII nosort
+    #|SELECT a,
+    #|       c-d,
+    #|       c,
+    #|       (a+b+c+d+e)/5,
+    #|       abs(b-c),
+    #|       b
+    #|  FROM t1
+    #| ORDER BY 1,2,5,4,6,3
+    #|----
+    #|180 values hashing to 9df8e505f6af7d80e748782b27be48b2
+    #|
+    #|query I nosort
+    #|SELECT a+b*2+c*3+d*4
+    #|  FROM t1
+    #| WHERE (c<=d-2 OR c>=d+2)
+    #|    OR d NOT BETWEEN 110 AND 150
+    #| ORDER BY 1
+    #|----
+    #|24 values hashing to 72a0bad4364ab5cec9197874c8214b90
+    #|
+    #|query I nosort
+    #|SELECT abs(b-c)
+    #|  FROM t1
+    #| WHERE c BETWEEN b-2 AND d+2
+    #| ORDER BY 1
+    #|----
+    #|22 values hashing to a2ba0b24ef26c9654b970fe085456049
+    #|
+
+// evidence/slt_lang_aggfunc.test
+pub const AGGFUNC: String =
+    #|statement ok
+    #|CREATE TABLE t1( x INTEGER, y VARCHAR(8) )
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(1,'true')
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(0,'false')
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(NULL,'NULL')
+    #|
+    #|statement ok
+    #|CREATE INDEX t1i1 ON t1(x)
+    #|
+    #|query I nosort
+    #|SELECT count(DISTINCT x) FROM t1
+    #|----
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT avg(DISTINCT x) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT sum(DISTINCT x) FROM t1
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT total(DISTINCT x) FROM t1
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT min(DISTINCT x) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT max(DISTINCT x) FROM t1
+    #|----
+    #|1
+    #|
+    #|query T nosort
+    #|SELECT group_concat(DISTINCT x) FROM t1 NOT INDEXED
+    #|----
+    #|1,0
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(2,'true')
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(2,'true')
+    #|
+    #|query I nosort
+    #|SELECT count(DISTINCT x) FROM t1
+    #|----
+    #|3
+    #|
+    #|query I nosort
+    #|SELECT avg(x) FROM t1
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT count(y) FROM t1
+    #|----
+    #|5
+    #|
+    #|query I nosort
+    #|SELECT avg(y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT sum(y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT total(y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT min(y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT max(y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query T nosort
+    #|SELECT group_concat(y) FROM t1
+    #|----
+    #|true,false,NULL,true,true
+    #|
+    #|query I nosort
+    #|SELECT count(DISTINCT y) FROM t1
+    #|----
+    #|3
+    #|
+    #|query I nosort
+    #|SELECT avg(DISTINCT y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT sum(DISTINCT y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT total(DISTINCT y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT min(DISTINCT y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT max(DISTINCT y) FROM t1
+    #|----
+    #|0
+    #|
+    #|query T nosort
+    #|SELECT group_concat(DISTINCT y) FROM t1
+    #|----
+    #|true,false,NULL
+    #|
+    #|query R nosort
+    #|SELECT avg(x) FROM t1
+    #|----
+    #|1.250
+    #|
+    #|query R nosort
+    #|SELECT avg(DISTINCT x) FROM t1
+    #|----
+    #|1.000
+    #|
+    #|query I nosort label-NULL
+    #|SELECT avg(x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-NULL
+    #|SELECT avg(DISTINCT x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT count(x) FROM t1 WHERE y='null'
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT count(DISTINCT x) FROM t1 WHERE y='null'
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT count(x) FROM t1 WHERE y='false'
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT count(DISTINCT x) FROM t1 WHERE y='false'
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT count(*) FROM t1 WHERE y='false'
+    #|----
+    #|1
+    #|
+    #|statement error
+    #|SELECT count(DISTINCT *) FROM t1 WHERE y='false'
+    #|
+    #|query T nosort
+    #|SELECT group_concat(x) FROM t1 NOT INDEXED
+    #|----
+    #|1,0,2,2
+    #|
+    #|query T nosort
+    #|SELECT group_concat(DISTINCT x) FROM t1 NOT INDEXED
+    #|----
+    #|1,0,2
+    #|
+    #|query T nosort
+    #|SELECT group_concat(x,':') FROM t1 NOT INDEXED
+    #|----
+    #|1:0:2:2
+    #|
+    #|statement error
+    #|SELECT group_concat(DISTINCT x,':') FROM t1
+    #|
+    #|query T nosort
+    #|SELECT group_concat(x) FROM t1 NOT INDEXED
+    #|----
+    #|1,0,2,2
+    #|
+    #|query T nosort
+    #|SELECT group_concat(DISTINCT x) FROM t1 NOT INDEXED
+    #|----
+    #|1,0,2
+    #|
+    #|query I nosort
+    #|SELECT max(x) FROM t1
+    #|----
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT max(DISTINCT x) FROM t1
+    #|----
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT x FROM t1 WHERE x NOT NULL ORDER BY x
+    #|----
+    #|0
+    #|1
+    #|2
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT DISTINCT x FROM t1 WHERE x NOT NULL ORDER BY x
+    #|----
+    #|0
+    #|1
+    #|2
+    #|
+    #|query I nosort label-NULL
+    #|SELECT max(x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-NULL
+    #|SELECT max(DISTINCT x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT min(x) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT min(DISTINCT x) FROM t1
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT x FROM t1 WHERE x NOT NULL ORDER BY x
+    #|----
+    #|0
+    #|1
+    #|2
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT DISTINCT x FROM t1 WHERE x NOT NULL ORDER BY x
+    #|----
+    #|0
+    #|1
+    #|2
+    #|
+    #|query I nosort label-NULL
+    #|SELECT min(x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-NULL
+    #|SELECT min(DISTINCT x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-sum
+    #|SELECT sum(x) FROM t1
+    #|----
+    #|5
+    #|
+    #|query I nosort label-sum
+    #|SELECT total(x) FROM t1
+    #|----
+    #|5
+    #|
+    #|query I nosort label-sum-distinct
+    #|SELECT sum(DISTINCT x) FROM t1
+    #|----
+    #|3
+    #|
+    #|query I nosort label-sum-distinct
+    #|SELECT total(DISTINCT x) FROM t1
+    #|----
+    #|3
+    #|
+    #|query I nosort label-NULL
+    #|SELECT sum(x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-NULL
+    #|SELECT sum(DISTINCT x) FROM t1 WHERE y='null'
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-zero
+    #|SELECT total(x) FROM t1 WHERE y='null'
+    #|----
+    #|0
+    #|
+    #|query I nosort label-zero
+    #|SELECT total(DISTINCT x) FROM t1 WHERE y='null'
+    #|----
+    #|0
+    #|
+    #|query R nosort
+    #|SELECT total(x) FROM t1
+    #|----
+    #|5.000
+    #|
+    #|query R nosort
+    #|SELECT total(DISTINCT x) FROM t1
+    #|----
+    #|3.000
+    #|
+    #|query I nosort label-sum
+    #|SELECT sum(x) FROM t1
+    #|----
+    #|5
+    #|
+    #|query I nosort label-sum-distinct
+    #|SELECT sum(DISTINCT x) FROM t1
+    #|----
+    #|3
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(4.0,'true')
+    #|
+    #|query R nosort
+    #|SELECT sum(x) FROM t1
+    #|----
+    #|9.000
+    #|
+    #|query R nosort
+    #|SELECT sum(DISTINCT x) FROM t1
+    #|----
+    #|7.000
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(1<<63,'true');
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(1<<63,'true');
+    #|
+    #|statement ok
+    #|INSERT INTO t1 VALUES(-1,'true');
+    #|DROP INDEX t1i1;
+    #|
+    #|query R nosort
+    #|SELECT sum(x) FROM t1
+    #|----
+    #|
+    #|query R nosort
+    #|SELECT sum(DISTINCT x) FROM t1
+    #|----
+    #|-9223372036854776000.000
+    #|
+    #|query R nosort
+    #|SELECT total(x) FROM t1
+    #|----
+    #|-18446744073709550000.000
+    #|
+    #|query R nosort
+    #|SELECT total(DISTINCT x) FROM t1
+    #|----
+    #|-9223372036854776000.000
+    #|
+
+// evidence/in1.test
+pub const MEMBERSHIP: String =
+    #|query I nosort
+    #|SELECT 1 IN ()
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1 IN (2)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1 IN (2,3,4,5,6,7,8,9)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1 NOT IN ()
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 1 NOT IN (2)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 1 NOT IN (2,3,4,5,6,7,8,9)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT null IN ()
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT null NOT IN ()
+    #|----
+    #|1
+    #|
+    #|statement ok
+    #|CREATE TABLE t1(x INTEGER)
+    #|
+    #|query I nosort label-1
+    #|SELECT 1 IN t1
+    #|----
+    #|0
+    #|
+    #|query I nosort label-1
+    #|SELECT 1 IN (SELECT * FROM t1)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-2
+    #|SELECT 1 NOT IN t1
+    #|----
+    #|1
+    #|
+    #|query I nosort label-2
+    #|SELECT 1 NOT IN (SELECT * FROM t1)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-3
+    #|SELECT null IN t1
+    #|----
+    #|0
+    #|
+    #|query I nosort label-3
+    #|SELECT null IN (SELECT * FROM t1)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-4
+    #|SELECT null NOT IN t1
+    #|----
+    #|1
+    #|
+    #|query I nosort label-4
+    #|SELECT null NOT IN (SELECT * FROM t1)
+    #|----
+    #|1
+    #|
+    #|statement ok
+    #|CREATE TABLE t2(y INTEGER PRIMARY KEY)
+    #|
+    #|query I nosort label-5
+    #|SELECT 1 IN t2
+    #|----
+    #|0
+    #|
+    #|query I nosort label-5
+    #|SELECT 1 IN (SELECT * FROM t2)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-6
+    #|SELECT 1 NOT IN t2
+    #|----
+    #|1
+    #|
+    #|query I nosort label-6
+    #|SELECT 1 NOT IN (SELECT * FROM t2)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-7
+    #|SELECT null IN t2
+    #|----
+    #|0
+    #|
+    #|query I nosort label-7
+    #|SELECT null IN (SELECT * FROM t2)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-8
+    #|SELECT null NOT IN t2
+    #|----
+    #|1
+    #|
+    #|query I nosort label-8
+    #|SELECT null NOT IN (SELECT * FROM t2)
+    #|----
+    #|1
+    #|
+    #|statement ok
+    #|CREATE TABLE t3(z INTEGER UNIQUE)
+    #|
+    #|query I nosort label-9
+    #|SELECT 1 IN t3
+    #|----
+    #|0
+    #|
+    #|query I nosort label-9
+    #|SELECT 1 IN (SELECT * FROM t3)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-10
+    #|SELECT 1 NOT IN t3
+    #|----
+    #|1
+    #|
+    #|query I nosort label-10
+    #|SELECT 1 NOT IN (SELECT * FROM t3)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-11
+    #|SELECT null IN t3
+    #|----
+    #|0
+    #|
+    #|query I nosort label-11
+    #|SELECT null IN (SELECT * FROM t3)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-12
+    #|SELECT null NOT IN t3
+    #|----
+    #|1
+    #|
+    #|query I nosort label-12
+    #|SELECT null NOT IN (SELECT * FROM t3)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 1 IN (SELECT x+y FROM t1, t2)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1 NOT IN (SELECT x+y FROM t1,t2)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT null IN (SELECT x+y FROM t1,t2)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT null NOT IN (SELECT x+y FROM t1,t2)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 1.23 IN ()
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1.23 NOT IN ()
+    #|----
+    #|1
+    #|
+    #|query I nosort label-13
+    #|SELECT 1.23 IN t1
+    #|----
+    #|0
+    #|
+    #|query I nosort label-13
+    #|SELECT 1.23 IN (SELECT * FROM t1)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-14
+    #|SELECT 1.23 NOT IN t1
+    #|----
+    #|1
+    #|
+    #|query I nosort label-14
+    #|SELECT 1.23 NOT IN (SELECT * FROM t1)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 'hello' IN ()
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 'hello' NOT IN ()
+    #|----
+    #|1
+    #|
+    #|query I nosort label-15
+    #|SELECT 'hello' IN t1
+    #|----
+    #|0
+    #|
+    #|query I nosort label-15
+    #|SELECT 'hello' IN (SELECT * FROM t1)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-16
+    #|SELECT 'hello' NOT IN t1
+    #|----
+    #|1
+    #|
+    #|query I nosort label-16
+    #|SELECT 'hello' NOT IN (SELECT * FROM t1)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT x'303132' IN ()
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT x'303132' NOT IN ()
+    #|----
+    #|1
+    #|
+    #|query I nosort label-17
+    #|SELECT x'303132' IN t1
+    #|----
+    #|0
+    #|
+    #|query I nosort label-17
+    #|SELECT x'303132' IN (SELECT * FROM t1)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-18
+    #|SELECT x'303132' NOT IN t1
+    #|----
+    #|1
+    #|
+    #|query I nosort label-18
+    #|SELECT x'303132' NOT IN (SELECT * FROM t1)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 1 IN (2,3,4)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1 NOT IN (2,3,4)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 'a' IN ('b','c','d')
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 'a' NOT IN ('b','c','d')
+    #|----
+    #|1
+    #|
+    #|statement ok
+    #|CREATE TABLE t4(a INTEGER UNIQUE)
+    #|
+    #|statement ok
+    #|CREATE TABLE t5(b INTEGER PRIMARY KEY)
+    #|
+    #|statement ok
+    #|CREATE TABLE t6(c INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO t4 VALUES(2)
+    #|
+    #|statement ok
+    #|INSERT INTO t4 VALUES(3)
+    #|
+    #|statement ok
+    #|INSERT INTO t4 VALUES(4)
+    #|
+    #|statement ok
+    #|INSERT INTO t5 SELECT * FROM t4
+    #|
+    #|statement ok
+    #|INSERT INTO t6 SELECT * FROM t4
+    #|
+    #|statement ok
+    #|CREATE TABLE t4n(a INTEGER UNIQUE)
+    #|
+    #|statement ok
+    #|CREATE TABLE t6n(c INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO t4n SELECT * FROM t4
+    #|
+    #|statement ok
+    #|INSERT INTO t4n VALUES(null)
+    #|
+    #|statement ok
+    #|INSERT INTO t6n SELECT * FROM t4n
+    #|
+    #|statement ok
+    #|CREATE TABLE t7(a TEXT UNIQUE)
+    #|
+    #|statement ok
+    #|CREATE TABLE t8(c TEXT)
+    #|
+    #|statement ok
+    #|INSERT INTO t7 VALUES('b')
+    #|
+    #|statement ok
+    #|INSERT INTO t7 VALUES('c')
+    #|
+    #|statement ok
+    #|INSERT INTO t7 VALUES('d')
+    #|
+    #|statement ok
+    #|INSERT INTO t8 SELECT * FROM t7
+    #|
+    #|statement ok
+    #|CREATE TABLE t7n(a TEXT UNIQUE)
+    #|
+    #|statement ok
+    #|CREATE TABLE t8n(c TEXT)
+    #|
+    #|statement ok
+    #|INSERT INTO t7n SELECT * FROM t7
+    #|
+    #|statement ok
+    #|INSERT INTO t7n VALUES(null)
+    #|
+    #|statement ok
+    #|INSERT INTO t8n SELECT * FROM t7n
+    #|
+    #|query I nosort label-19
+    #|SELECT 1 IN t4
+    #|----
+    #|0
+    #|
+    #|query I nosort label-19
+    #|SELECT 1 IN (SELECT * FROM t4)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-20
+    #|SELECT 1 NOT IN t4
+    #|----
+    #|1
+    #|
+    #|query I nosort label-20
+    #|SELECT 1 NOT IN (SELECT * FROM t4)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-21
+    #|SELECT 1 IN t5
+    #|----
+    #|0
+    #|
+    #|query I nosort label-21
+    #|SELECT 1 IN (SELECT * FROM t5)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-22
+    #|SELECT 1 NOT IN t5
+    #|----
+    #|1
+    #|
+    #|query I nosort label-22
+    #|SELECT 1 NOT IN (SELECT * FROM t5)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-23
+    #|SELECT 1 IN t6
+    #|----
+    #|0
+    #|
+    #|query I nosort label-23
+    #|SELECT 1 IN (SELECT * FROM t6)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-24
+    #|SELECT 1 NOT IN t6
+    #|----
+    #|1
+    #|
+    #|query I nosort label-24
+    #|SELECT 1 NOT IN (SELECT * FROM t6)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-25
+    #|SELECT 'a' IN t7
+    #|----
+    #|0
+    #|
+    #|query I nosort label-25
+    #|SELECT 'a' IN (SELECT * FROM t7)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-26
+    #|SELECT 'a' NOT IN t7
+    #|----
+    #|1
+    #|
+    #|query I nosort label-26
+    #|SELECT 'a' NOT IN (SELECT * FROM t7)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-27
+    #|SELECT 'a' IN t8
+    #|----
+    #|0
+    #|
+    #|query I nosort label-27
+    #|SELECT 'a' IN (SELECT * FROM t8)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-28
+    #|SELECT 'a' NOT IN t8
+    #|----
+    #|1
+    #|
+    #|query I nosort label-28
+    #|SELECT 'a' NOT IN (SELECT * FROM t8)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 2 IN (2,3,4,null)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 3 NOT IN (2,3,4,null)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 4 IN (2,3,4)
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 2 NOT IN (2,3,4)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 'b' IN ('b','c','d')
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 'c' NOT IN ('b','c','d')
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 'd' IN ('b','c',null,'d')
+    #|----
+    #|1
+    #|
+    #|query I nosort
+    #|SELECT 'b' NOT IN (null,'b','c','d')
+    #|----
+    #|0
+    #|
+    #|query I nosort label-29
+    #|SELECT 2 IN t4
+    #|----
+    #|1
+    #|
+    #|query I nosort label-29
+    #|SELECT 2 IN (SELECT * FROM t4)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-30
+    #|SELECT 3 NOT IN t4
+    #|----
+    #|0
+    #|
+    #|query I nosort label-30
+    #|SELECT 3 NOT IN (SELECT * FROM t4)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-31
+    #|SELECT 4 IN t4n
+    #|----
+    #|1
+    #|
+    #|query I nosort label-31
+    #|SELECT 4 IN (SELECT * FROM t4n)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-32
+    #|SELECT 2 NOT IN t4n
+    #|----
+    #|0
+    #|
+    #|query I nosort label-32
+    #|SELECT 2 NOT IN (SELECT * FROM t4n)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-33
+    #|SELECT 2 IN t5
+    #|----
+    #|1
+    #|
+    #|query I nosort label-33
+    #|SELECT 2 IN (SELECT * FROM t5)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-34
+    #|SELECT 3 NOT IN t5
+    #|----
+    #|0
+    #|
+    #|query I nosort label-34
+    #|SELECT 3 NOT IN (SELECT * FROM t5)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-35
+    #|SELECT 2 IN t6
+    #|----
+    #|1
+    #|
+    #|query I nosort label-35
+    #|SELECT 2 IN (SELECT * FROM t6)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-36
+    #|SELECT 3 NOT IN t6
+    #|----
+    #|0
+    #|
+    #|query I nosort label-36
+    #|SELECT 3 NOT IN (SELECT * FROM t6)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-37
+    #|SELECT 4 IN t6n
+    #|----
+    #|1
+    #|
+    #|query I nosort label-37
+    #|SELECT 4 IN (SELECT * FROM t6n)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-38
+    #|SELECT 2 NOT IN t6n
+    #|----
+    #|0
+    #|
+    #|query I nosort label-38
+    #|SELECT 2 NOT IN (SELECT * FROM t6n)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-39
+    #|SELECT 'b' IN t7
+    #|----
+    #|1
+    #|
+    #|query I nosort label-39
+    #|SELECT 'b' IN (SELECT * FROM t7)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-40
+    #|SELECT 'c' NOT IN t7
+    #|----
+    #|0
+    #|
+    #|query I nosort label-40
+    #|SELECT 'c' NOT IN (SELECT * FROM t7)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-41
+    #|SELECT 'c' IN t7n
+    #|----
+    #|1
+    #|
+    #|query I nosort label-41
+    #|SELECT 'c' IN (SELECT * FROM t7n)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-42
+    #|SELECT 'd' NOT IN t7n
+    #|----
+    #|0
+    #|
+    #|query I nosort label-42
+    #|SELECT 'd' NOT IN (SELECT * FROM t7n)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-43
+    #|SELECT 'b' IN t8
+    #|----
+    #|1
+    #|
+    #|query I nosort label-43
+    #|SELECT 'b' IN (SELECT * FROM t8)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-44
+    #|SELECT 'c' NOT IN t8
+    #|----
+    #|0
+    #|
+    #|query I nosort label-44
+    #|SELECT 'c' NOT IN (SELECT * FROM t8)
+    #|----
+    #|0
+    #|
+    #|query I nosort label-45
+    #|SELECT 'c' IN t8n
+    #|----
+    #|1
+    #|
+    #|query I nosort label-45
+    #|SELECT 'c' IN (SELECT * FROM t8n)
+    #|----
+    #|1
+    #|
+    #|query I nosort label-46
+    #|SELECT 'd' NOT IN t8n
+    #|----
+    #|0
+    #|
+    #|query I nosort label-46
+    #|SELECT 'd' NOT IN (SELECT * FROM t8n)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT 1 IN (2,3,4,null)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT 1 NOT IN (2,3,4,null)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT 'a' IN ('b','c',null,'d')
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT 'a' NOT IN (null,'b','c','d')
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-47
+    #|SELECT 1 IN t4n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-47
+    #|SELECT 1 IN (SELECT * FROM t4n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-48
+    #|SELECT 5 NOT IN t4n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-48
+    #|SELECT 5 NOT IN (SELECT * FROM t4n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-49
+    #|SELECT 6 IN t6n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-49
+    #|SELECT 6 IN (SELECT * FROM t6n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-50
+    #|SELECT 7 NOT IN t6n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-50
+    #|SELECT 7 NOT IN (SELECT * FROM t6n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-51
+    #|SELECT 'a' IN t7n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-51
+    #|SELECT 'a' IN (SELECT * FROM t7n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-52
+    #|SELECT 'e' NOT IN t7n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-52
+    #|SELECT 'e' NOT IN (SELECT * FROM t7n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-53
+    #|SELECT 'f' IN t8n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-53
+    #|SELECT 'f' IN (SELECT * FROM t8n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-54
+    #|SELECT 'g' NOT IN t8n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-54
+    #|SELECT 'g' NOT IN (SELECT * FROM t8n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null IN (2,3,4,null)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null NOT IN (2,3,4,null)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null IN (2,3,4)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null NOT IN (2,3,4)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null IN ('b','c','d')
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null NOT IN ('b','c','d')
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null IN ('b','c',null,'d')
+    #|----
+    #|NULL
+    #|
+    #|query I nosort
+    #|SELECT null NOT IN (null,'b','c','d')
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-55
+    #|SELECT null IN t4
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-55
+    #|SELECT null IN (SELECT * FROM t4)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-55
+    #|SELECT null IN (2,3,4)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-56
+    #|SELECT null NOT IN t4
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-56
+    #|SELECT null NOT IN (SELECT * FROM t4)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-57
+    #|SELECT null IN t4n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-57
+    #|SELECT null IN (SELECT * FROM t4n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-58
+    #|SELECT null NOT IN t4n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-58
+    #|SELECT null NOT IN (SELECT * FROM t4n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-59
+    #|SELECT null IN t5
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-59
+    #|SELECT null IN (SELECT * FROM t5)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-60
+    #|SELECT null NOT IN t5
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-60
+    #|SELECT null NOT IN (SELECT * FROM t5)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-61
+    #|SELECT null IN t6
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-61
+    #|SELECT null IN (SELECT * FROM t6)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-62
+    #|SELECT null NOT IN t6
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-62
+    #|SELECT null NOT IN (SELECT * FROM t6)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-63
+    #|SELECT null IN t6n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-63
+    #|SELECT null IN (SELECT * FROM t6n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-64
+    #|SELECT null NOT IN t6n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-64
+    #|SELECT null NOT IN (SELECT * FROM t6n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-65
+    #|SELECT null IN t7
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-65
+    #|SELECT null IN (SELECT * FROM t7)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-66
+    #|SELECT null NOT IN t7
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-66
+    #|SELECT null NOT IN (SELECT * FROM t7)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-67
+    #|SELECT null IN t7n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-67
+    #|SELECT null IN (SELECT * FROM t7n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-68
+    #|SELECT null NOT IN t7n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-68
+    #|SELECT null NOT IN (SELECT * FROM t7n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-69
+    #|SELECT null IN t8
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-69
+    #|SELECT null IN (SELECT * FROM t8)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-70
+    #|SELECT null NOT IN t8
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-70
+    #|SELECT null NOT IN (SELECT * FROM t8)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-71
+    #|SELECT null IN t8n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-71
+    #|SELECT null IN (SELECT * FROM t8n)
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-72
+    #|SELECT null NOT IN t8n
+    #|----
+    #|NULL
+    #|
+    #|query I nosort label-72
+    #|SELECT null NOT IN (SELECT * FROM t8n)
+    #|----
+    #|NULL
+    #|
+
+// index/between/1/slt_good_0.test
+pub const BETWEEN: String =
+    #|statement ok
+    #|CREATE TABLE tab0(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(0,6,5.6,'jtqxx',9,5.19,'qvgba')
+    #|
+    #|statement ok
+    #|CREATE TABLE tab1(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_0 on tab1 (col0)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_1 on tab1 (col1)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_3 on tab1 (col3)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_4 on tab1 (col4)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 SELECT * FROM tab0
+    #|
+    #|statement ok
+    #|CREATE TABLE tab2(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab2_0 ON tab2 (col3,col1)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab2_1 ON tab2 (col0 DESC)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 SELECT * FROM tab0
+    #|
+    #|statement ok
+    #|CREATE TABLE tab3(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab3_1 ON tab3 (col1,col0)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab3_2 ON tab3 (col4)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab3_3 ON tab3 (col0)
+    #|
+    #|statement ok
+    #|INSERT INTO tab3 SELECT * FROM tab0
+    #|
+    #|statement ok
+    #|CREATE TABLE tab4(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab4_0 ON tab4 (col4,col0)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab4_1 ON tab4 (col1 DESC)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab4_2 ON tab4 (col0 DESC)
+    #|
+    #|statement ok
+    #|INSERT INTO tab4 SELECT * FROM tab0
+    #|
+    #|query I rowsort label-0
+    #|SELECT pk FROM tab0 WHERE col3 < 6 OR col3 < 1 AND col3 BETWEEN 2 AND 7
+    #|----
+    #|
+    #|query I rowsort label-250
+    #|SELECT pk FROM tab0 WHERE col3 IS NULL AND (col3 >= 5) AND col0 <= 3 AND col4 > 7.40 OR ((col4 < 9.53) OR (col0 >= 4 OR (col3 <= 7) OR col0 >= 8 OR (((col3 = 5))) AND ((col0 IN (0,8,4,1,4) OR (col1 <= 0.65 AND col0 BETWEEN 0 AND 6))) AND col0 IS NULL OR col0 <= 1 AND col3 = 1 AND (col3 IS NULL) AND col3 >= 6)) AND col0 IS NULL AND col0 IS NULL
+    #|----
+    #|
+    #|query I rowsort label-500
+    #|SELECT pk FROM tab0 WHERE ((col0 BETWEEN 5 AND 5))
+    #|----
+    #|
+    #|query I rowsort label-750
+    #|SELECT pk FROM tab0 WHERE col0 > 9 AND col3 < 3 AND col0 >= 9 AND (col3 >= 5 OR ((((col4 >= 4.3 AND col0 = 6 AND (col0 > 5 OR ((col0 IS NULL AND col3 > 2 OR col3 IS NULL) AND (((col0 >= 0) AND col3 = 6 AND col3 = 9) OR ((col0 >= 7 AND col1 >= 8.82) AND (col0 <= 0) AND col3 < 4 AND col3 > 8 AND ((col4 > 0.46) OR (col0 >= 3)) AND (col3 <= 9))))))) OR col3 BETWEEN 9 AND 5 AND col3 IS NULL AND (col3 > 7 AND col4 IS NULL))))
+    #|----
+    #|
+    #|query I rowsort label-1000
+    #|SELECT pk FROM tab0 WHERE (((((col0 = 6) OR col3 < 1 AND col4 IS NULL OR (((col3 >= 3 AND col0 > 2 OR col3 < 0))) AND col1 > 0.51 OR ((col1 > 4.18) AND col3 >= 8))) AND col3 > 8 OR col3 < 0)) OR ((col0 <= 8)) AND (col4 >= 4.23) AND col1 IS NULL OR (col4 <= 2.42) AND ((col0 <= 7)) OR col0 IN (0,4,5) AND col0 >= 3 AND (col3 > 7 OR (col3 BETWEEN 6 AND 5)) AND (col3 IN (8,8,1,6,5,9)) OR col3 > 6 OR (((col0 >= 6 AND (col0 >= 8)))) OR col0 <= 1 AND (((((((col0 > 8))) AND col3 > 3 OR col0 < 5 AND col3 <= 5) AND col3 >= 2) AND col4 < 8.87)) OR col3 > 4
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-1250
+    #|SELECT pk FROM tab0 WHERE col3 < 7 AND (col1 IS NULL OR col0 > 3 AND col3 < 6 AND (((col1 < 6.17) OR (((col0 < 0 OR (col0 >= 0) OR (((col3 > 3))) AND (col3 = 7) OR col1 >= 3.42) OR (col0 <= 5) AND col3 IN (SELECT col0 FROM tab0 WHERE (col0 <= 4 AND col4 < 4.12 OR (col3 > 9 AND col0 < 1 OR (col0 BETWEEN 0 AND 7) OR (col3 < 0 OR ((col4 < 7.98))) OR col1 < 8.14 OR (col4 IN (0.1,3.97,9.21,1.45,1.30)) AND col0 >= 9 OR (col0 > 6) OR col3 BETWEEN 5 AND 2 AND (col3 < 5 OR col0 = 7 AND (col3 IS NULL)) OR col1 IN (9.0,3.37,8.86,8.65) AND col1 >= 9.30 AND (col0 < 5) AND (col4 = 4.44) OR col3 < 2 AND ((col1 IN (7.63,2.5,1.33))) OR col0 >= 9 AND ((col0 <= 8))) OR col3 > 9 OR col0 <= 3 OR col4 >= 8.48 AND col3 > 1 AND col1 >= 0.30 OR col0 IS NULL OR (col0 < 6))) OR col3 >= 0 AND col4 <= 0.54 OR ((col3 >= 8) AND col3 = 1 OR col0 < 0)) OR (col1 < 0.15)) AND col0 > 4) AND col3 < 2 AND (col0 > 9 AND col0 < 8 OR col4 > 4.84 AND col0 > 8) AND col3 IS NULL) OR col0 <= 9 AND col3 > 2 AND col0 > 4 OR col3 IS NULL AND (((col1 >= 0.92) OR ((((col4 IS NULL AND (col0 < 0) OR col0 BETWEEN 9 AND 7 OR (col0 > 8) AND ((col0 > 9) OR ((((col3 > 0))))) AND ((col1 > 3.98) AND col4 < 4.49) OR col3 < 2 AND col3 IS NULL AND (col0 IN (0,8,5,1,3,9)) AND (col3 > 6 OR col0 <= 2 AND col0 > 4 AND col3 > 5) AND col4 > 3.90 AND (col0 > 4) AND col0 <= 1 OR (col3 < 1 OR col3 > 1 AND (col4 >= 6.68) AND (col0 >= 9) AND col3 = 7) AND col0 >= 4)) OR col0 > 9 AND (((col4 > 0.14 AND col4 IN (8.98,6.89))) OR (col3 > 5)) AND ((col3 >= 7 OR col0 IS NULL AND col3 IS NULL OR col0 = 2 AND col0 < 8) AND col3 <= 1)) OR col3 > 4 AND (col1 = 7.70) OR col0 < 5 AND ((col0 <= 2 OR col0 < 7 AND (col3 > 3) OR (col0 = 9) AND col4 = 6.55 AND col3 > 8 OR col0 > 9 OR (((col3 < 8))) AND col4 < 7.86))))) AND col0 <= 4 OR col3 > 8 OR col0 < 8)
+    #|----
+    #|
+    #|query I rowsort label-1500
+    #|SELECT pk FROM tab0 WHERE ((col1 > 1.74 AND (col0 <= 4) OR col3 <= 9 OR col3 IS NULL AND col3 <= 1 AND ((col3 IS NULL OR col3 < 7 OR (col3 <= 6 OR col1 <= 7.43 AND col4 < 7.19 AND col3 > 4 AND ((((col4 > 7.29) AND col4 > 5.36))) OR ((col3 > 0 AND (col3 > 4))) AND ((col0 IS NULL)) OR col0 < 0) OR col1 > 2.72) OR col1 >= 0.93 AND (col1 >= 8.71 AND col3 BETWEEN 6 AND 3) AND (col3 > 0)) AND (col3 < 0 AND ((((col3 < 7)))) OR (col0 BETWEEN 5 AND 0)) AND (((col3 <= 9) OR (col0 < 6) AND ((col3 > 1)) OR (col0 <= 6) AND (col3 <= 7 AND (col3 = 8) AND (col3 >= 1) OR (col3 = 9) AND (col0 >= 3) AND (col3 > 1) OR col4 IS NULL AND col3 = 5 AND col1 > 7.27 AND col0 >= 2 AND (col0 IN (7,0,2,6,0)) OR col3 <= 5) OR ((col3 IS NULL)) AND col0 > 2) AND (col0 < 0)))) AND col4 > 0.52 OR col0 > 2
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-1750
+    #|SELECT pk FROM tab0 WHERE (col1 BETWEEN 9.98 AND 8.81)
+    #|----
+    #|
+    #|query I rowsort label-2000
+    #|SELECT pk FROM tab0 WHERE col4 > 6.91 AND (col1 < 7.13 AND col4 > 7.60 OR (((col3 > 0 OR col0 > 0 AND col0 > 1 AND col4 IS NULL AND (col0 IN (1,0,3,0) AND col1 IN (2.93,8.36,6.53,6.67,4.24,8.59) AND col1 > 6.65)) OR col0 > 7 AND col1 < 3.78)) AND (col3 >= 0)) OR col4 < 1.11 AND (col0 IS NULL) AND col3 > 6 AND col1 IS NULL AND col0 = 4 AND col0 <= 9 OR col1 <= 6.20 OR (col3 <= 1 OR col0 > 9 AND (((((col3 = 3)))) AND ((((col3 > 9) AND col4 >= 6.19))) OR (((col0 < 4 OR col0 > 3 AND col0 > 3)) OR (((col3 <= 5) AND (col1 <= 6.36 AND (((col1 < 4.58)) AND col3 > 9 AND col3 IS NULL) AND col3 > 1) AND (((col4 <= 3.15))) OR (col0 <= 2 AND col0 BETWEEN 6 AND 9 AND col0 > 2 OR ((col3 = 8)) AND col4 < 6.54) AND ((((((col4 >= 7.51 OR col1 > 0.67 AND ((col3 > 1)) OR (col3 >= 5) OR ((col0 <= 4) OR (col1 >= 2.60) AND (col0 < 4) OR ((col3 IS NULL))) AND (col0 > 4)))) OR col3 <= 5))) OR (col0 IS NULL AND col4 <= 6.10 AND col3 IN (2)) OR col3 <= 4 AND col3 > 9 AND col0 > 8 AND col1 > 6.18 OR col3 IS NULL OR col1 > 8.19 OR col0 > 5 AND col1 BETWEEN 8.62 AND 3.6 OR col3 <= 2 AND col4 >= 2.42 AND ((col3 > 6 AND (col1 >= 9.51 OR col4 <= 7.83 OR ((col1 < 7.20)) AND (((col1 IS NULL) OR col4 >= 1.71 AND col3 = 3)) AND (col3 > 3) OR (col0 <= 5 AND col3 < 6 AND col1 <= 4.73 AND col4 >= 1.17) AND (((col0 < 5) AND (((col4 < 2.52 AND col3 = 8) OR col3 <= 0 AND (col0 <= 5) AND col3 >= 9)) AND col0 < 1 OR col3 >= 3)) AND col1 >= 7.49 OR col0 > 2 AND col4 > 5.85 OR col0 IS NULL)) AND col1 <= 2.56) OR (((col3 = 0 AND col4 > 4.16 AND (col1 > 7.29) AND col3 > 8))) AND col3 < 9))) AND col0 >= 6 AND col1 < 4.54 OR col0 > 7 OR col4 = 0.17 AND col1 < 9.57 AND (col0 > 8)) AND col1 < 0.2) AND col3 = 4 AND (col3 < 0) OR col4 < 8.19
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-2250
+    #|SELECT pk FROM tab0 WHERE (col3 <= 0) OR (col3 < 5 OR ((col4 < 5.78)) OR (col0 IS NULL OR (col0 IS NULL) AND (col1 BETWEEN 9.44 AND 6.53 OR col0 >= 6) OR col1 > 8.69 AND (((col3 >= 7 AND (col0 > 4 AND (col3 = 6 OR col4 >= 1.80 OR col3 > 1) AND col3 < 8 AND col3 <= 1 AND ((((col3 > 8))))))) AND col3 > 8) AND col0 = 1 OR (col0 = 9 OR (((((col3 IS NULL)))) AND col0 IS NULL AND ((col4 >= 3.46 OR col1 > 5.36)) OR ((((col0 > 2 OR col0 >= 5))) AND col3 <= 6 AND col1 <= 7.18) AND col3 IN (4)) AND ((((col0 = 4 OR col1 BETWEEN 6.52 AND 3.63) OR ((col0 <= 9 AND col1 IN (0.22,2.98,4.14,7.98) AND (((col4 < 3.88))) AND col4 <= 8.28 OR (col1 > 5.96))) AND (col3 < 4) AND (col3 > 2)) AND ((col4 > 3.83)) AND ((col1 IS NULL AND col4 >= 5.69))) AND col0 < 5)) AND col3 BETWEEN 1 AND 8 AND col4 <= 6.33 AND col1 >= 0.62 OR col4 >= 4.45 AND ((col0 < 3)) OR col0 = 7) AND col3 > 2 OR ((col3 >= 5 OR col1 <= 9.78)) OR ((col0 <= 7)) AND col3 < 7 AND (col1 > 5.74 OR col1 < 5.17 OR col1 < 4.99) OR col1 <= 0.11 OR col4 <= 8.67 AND col3 >= 2) AND col4 < 4.45
+    #|----
+    #|
+    #|query I rowsort label-2500
+    #|SELECT pk FROM tab0 WHERE col3 BETWEEN 5 AND 3
+    #|----
+    #|
+    #|query I rowsort label-2750
+    #|SELECT pk FROM tab0 WHERE (col3 > 7 AND ((((col3 >= 1 OR col0 <= 5 OR (((col4 > 3.84 AND (col3 IN (7,1,0,5)) OR col0 IN (3) AND col3 >= 5 OR col3 <= 1 OR (col3 < 6 AND col3 > 1 AND (col1 IN (SELECT col4 FROM tab0 WHERE ((col1 < 9.60 AND (((col3 > 7 OR col0 > 7))) AND (col4 > 8.28) AND (col4 <= 7.96 AND ((col3 < 7)) AND col1 IS NULL AND (col0 < 0) AND col1 > 7.58)))) AND col3 BETWEEN 8 AND 3 AND (col0 < 2) OR (col0 > 6) AND (((col3 <= 0)) AND col3 = 6 AND col0 >= 2) AND ((col3 <= 9)))))))) OR col0 IN (5,3,9,5) AND (((col0 < 6) AND (col0 <= 4) AND col3 > 9)))) AND col3 >= 4 OR (col0 IS NULL) AND (col3 = 7 OR col4 < 3.90 OR (col0 >= 1))))
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-3000
+    #|SELECT pk FROM tab0 WHERE ((((col0 > 1) OR col0 >= 6)) AND (col0 >= 6 OR (col3 > 9 OR (col0 IS NULL) OR col0 BETWEEN 5 AND 6) OR col1 >= 6.4 OR col0 IN (4,1,4,1))) AND (col0 > 3 AND col3 >= 6 OR col0 >= 0 OR col0 > 3 OR ((col3 IN (9,0) OR col3 < 8 AND ((col4 > 5.3 OR (col0 >= 9 AND col3 > 2) AND (col1 >= 7.84 OR ((((col4 = 4.61) AND col3 <= 3 AND col4 = 2.64)))) OR (col0 <= 1) AND ((col0 < 2 OR col0 <= 9)) OR col0 >= 5 AND (((col3 >= 5) AND col1 <= 3.13 OR col3 < 4))) AND col3 > 8 AND (col0 >= 8 OR col1 > 9.6 AND col1 > 4.15) AND (col3 > 3) OR col0 = 2 OR (col1 = 7.18 OR col4 = 8.0 AND col0 > 6 OR col3 <= 2 OR col3 <= 6 AND col0 = 0 OR ((col0 > 4)) AND col1 >= 1.37 AND col0 < 7 OR col0 >= 7) OR (col0 IN (2) OR col4 = 6.30 OR col1 > 3.91 OR (((col0 > 5)) OR ((col3 <= 8 OR col0 > 9 AND (((col3 = 1))) OR col0 = 2 AND (col1 > 2.45))))) AND (col3 > 7) AND col3 < 6 OR ((((col0 > 2)))) AND (col4 > 6.89))))) AND (col3 BETWEEN 9 AND 7) AND ((((col1 >= 5.62))) OR col3 < 9) AND col0 > 7
+    #|----
+    #|
+    #|query I rowsort label-3250
+    #|SELECT pk FROM tab0 WHERE ((col3 >= 0) AND col1 >= 5.39 OR (col0 < 5)) OR ((col4 BETWEEN 3.46 AND 1.47)) OR col1 > 6.61 AND (col3 < 8)
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-3500
+    #|SELECT pk FROM tab0 WHERE col4 BETWEEN 1.46 AND 1.90 AND (((col4 >= 3.8)))
+    #|----
+    #|
+    #|query I rowsort label-3750
+    #|SELECT pk FROM tab0 WHERE (col0 >= 8) AND ((col0 BETWEEN 0 AND 8 AND (col0 >= 8 OR col0 > 4) AND col0 >= 3 AND (col3 < 9) OR (((col3 <= 9))) OR col0 < 9 OR ((col4 <= 7.30 AND ((col4 <= 4.17) AND (col1 IS NULL))))))
+    #|----
+    #|
+    #|query I rowsort label-4000
+    #|SELECT pk FROM tab0 WHERE (col4 > 5.49 OR (((col4 >= 8.5)) OR (((col0 IN (6) OR (col3 < 3) AND ((col0 < 4 AND (col0 >= 1))) OR col3 > 2 AND (col3 BETWEEN 9 AND 0) OR col4 > 1.54 OR col1 > 8.3 AND col3 < 8 AND (col1 > 4.46 OR (col3 < 4)) AND col1 = 7.72 OR col0 <= 3 OR (col0 > 6 OR col1 > 3.84 AND col0 > 6) OR (col3 > 7) OR ((col3 = 6 OR col3 > 0)) AND col3 < 1 OR col0 >= 8 AND col1 >= 0.46) AND col3 < 3) OR col1 < 7.17 AND col0 >= 0) OR col4 > 5.67 OR col4 < 9.95) OR col3 > 1 AND ((((((col0 < 9)))))))
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-4250
+    #|SELECT pk FROM tab0 WHERE (col3 < 3 AND ((col3 <= 4) AND ((col4 > 4.51 AND (((col3 > 0)))) OR (col3 > 2) AND (((col1 > 6.16) OR (((col0 >= 0))) AND ((col0 > 8)))) AND (((col0 = 9)))) OR col0 BETWEEN 9 AND 0) OR col4 >= 6.9 OR col0 BETWEEN 2 AND 6 OR col3 >= 6 OR col3 BETWEEN 9 AND 2 AND ((col3 >= 6 AND ((col3 > 4)) AND col3 <= 2)) AND col4 < 5.89) OR (col4 <= 3.38)
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-4500
+    #|SELECT pk FROM tab0 WHERE col4 BETWEEN 8.68 AND 9.40
+    #|----
+    #|
+    #|query I rowsort label-4750
+    #|SELECT pk FROM tab0 WHERE ((col3 BETWEEN 3 AND 3)) AND col0 > 6
+    #|----
+    #|
+    #|query I rowsort label-5000
+    #|SELECT pk FROM tab0 WHERE (col1 BETWEEN 3.55 AND 8.15 OR col3 IS NULL) AND (col4 <= 3.22) AND col4 >= 5.42
+    #|----
+    #|
+    #|query I rowsort label-5250
+    #|SELECT pk FROM tab0 WHERE ((col3 <= 9) AND ((col0 < 5 AND (col3 < 0) AND col4 IS NULL) OR (col0 IN (9,9)) OR col3 BETWEEN 6 AND 1) AND col0 >= 7 AND col0 < 4 OR (col1 = 3.77))
+    #|----
+    #|
+    #|query I rowsort label-5500
+    #|SELECT pk FROM tab0 WHERE ((col4 BETWEEN 9.25 AND 5.52 AND (((col4 > 8.28 AND ((col3 <= 6)) OR col3 >= 7 AND col1 <= 7.80) OR (col1 = 8.12))) AND ((col1 IS NULL))))
+    #|----
+    #|
+    #|query I rowsort label-5750
+    #|SELECT pk FROM tab0 WHERE col0 BETWEEN 4 AND 9 AND col1 <= 4.88
+    #|----
+    #|
+    #|query I rowsort label-6000
+    #|SELECT pk FROM tab0 WHERE ((((col0 BETWEEN 3 AND 4 AND col0 = 1 OR ((col1 <= 2.6))) AND col0 IS NULL) AND col4 > 7.16)) AND col0 >= 3
+    #|----
+    #|
+    #|query I rowsort label-6250
+    #|SELECT pk FROM tab0 WHERE col4 <= 4.1 AND col3 > 8 AND (col3 BETWEEN 5 AND 0)
+    #|----
+    #|
+    #|query I rowsort label-6500
+    #|SELECT pk FROM tab0 WHERE col0 IS NULL AND ((((((col0 > 3))))) AND (col0 < 8)) AND (((col3 > 0))) AND col3 = 0 OR col4 IN (SELECT col1 FROM tab0 WHERE (((col0 < 3) AND (col3 > 7) AND (col0 < 6 AND col3 BETWEEN 8 AND 2) OR col4 < 4.33)))
+    #|----
+    #|
+    #|query I rowsort label-6750
+    #|SELECT pk FROM tab0 WHERE ((col3 > 2)) OR ((col0 > 7)) AND (col3 >= 5 AND col3 < 4 AND (col0 BETWEEN 6 AND 8 AND col3 >= 2 AND (col1 IN (7.32,7.4,9.52) AND ((col1 = 9.99))) OR ((col1 < 9.93 AND col0 > 6) OR col3 IN (9,2)) OR col3 < 8 OR col3 > 3 OR col0 IS NULL)) AND (col0 >= 5 AND (col1 IS NULL))
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-7000
+    #|SELECT pk FROM tab0 WHERE col1 BETWEEN 8.40 AND 9.97
+    #|----
+    #|
+    #|query I rowsort label-7250
+    #|SELECT pk FROM tab0 WHERE (col0 > 1 OR (col3 > 9 AND col0 >= 5 AND (((col3 >= 6) AND ((col4 > 6.77) AND col3 < 3 AND col0 > 6 OR col1 <= 6.73) OR col3 > 3 AND ((col0 < 1 OR ((col1 > 7.2 OR col0 IN (7,5,5,8)) OR (col3 = 3) AND col1 > 7.38 OR (col0 < 4 OR col3 > 2 OR ((col3 = 7) OR (col3 = 8 AND col0 < 0 OR col4 < 2.2 OR col3 > 1))) OR (col0 >= 0 OR (col0 = 7 OR ((((col0 <= 9) OR ((col0 BETWEEN 6 AND 8)) AND col1 = 9.13) OR col3 BETWEEN 6 AND 1 AND ((col3 >= 6 OR col0 >= 7) OR col4 >= 8.73 AND col4 > 8.75 AND col3 >= 1 AND (((col3 < 2)) AND col0 > 1 AND col0 > 8) OR col4 = 2.56 AND col4 <= 4.54 OR col4 = 8.93 AND (col1 > 5.93) OR (((col1 <= 1.77))) OR col4 < 6.9)) OR col0 < 1))) AND col0 < 0 AND ((col0 > 9))))) OR (((col3 BETWEEN 9 AND 0 AND col1 > 5.47)) AND col0 < 2 AND col0 > 4) AND col3 >= 8 OR col0 > 4 AND (col3 > 9) OR col4 > 4.18 OR col0 BETWEEN 7 AND 3 OR col0 < 3 AND col0 >= 1 OR col3 > 9 AND col0 > 6 AND col0 <= 7 AND col3 IN (3) AND col1 < 1.85))))
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-7500
+    #|SELECT pk FROM tab0 WHERE col0 BETWEEN 2 AND 5
+    #|----
+    #|
+    #|query I rowsort label-7750
+    #|SELECT pk FROM tab0 WHERE (col0 > 5) OR (col4 > 9.30 AND col0 BETWEEN 9 AND 8) AND col0 < 7 OR col3 < 6 AND col0 > 0
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-8000
+    #|SELECT pk FROM tab0 WHERE ((col3 > 0)) AND (col0 BETWEEN 4 AND 8) AND col3 < 9 AND col0 >= 4 OR col4 <= 1.97 AND ((col4 IN (0.48,3.29)))
+    #|----
+    #|
+    #|query I rowsort label-8250
+    #|SELECT pk FROM tab0 WHERE (col4 IS NULL AND ((col3 IS NULL OR (col0 < 7)) AND col1 IS NULL AND ((col4 BETWEEN 8.81 AND 6.8)) AND col3 >= 6 AND (col1 >= 0.94) OR ((col3 >= 3) AND (((((col3 >= 9)) OR (col1 >= 7.80)))) OR (col3 < 1) AND col3 > 9) AND (col3 > 4) OR (col0 <= 3) AND col0 <= 7 AND (col0 <= 5) AND col0 > 2 OR col3 < 1 AND col3 <= 5 OR (col4 >= 1.28) AND col3 IS NULL OR col3 >= 8 AND col0 < 6 AND col3 IS NULL AND (col4 = 3.42) AND (col3 <= 2) OR ((col0 < 5)) AND (col3 >= 6 OR col0 = 3) OR col4 = 9.59) OR col3 >= 9)
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-8500
+    #|SELECT pk FROM tab0 WHERE (col3 <= 9) AND col1 BETWEEN 7.83 AND 0.90 AND col3 IS NULL AND ((col3 > 4))
+    #|----
+    #|
+    #|query I rowsort label-8750
+    #|SELECT pk FROM tab0 WHERE col0 > 7 AND ((col3 > 8 OR col1 IN (0.32,8.12)) AND ((col0 <= 2 AND col4 >= 4.60 AND col1 BETWEEN 0.18 AND 6.76 AND ((col0 < 5)))) AND ((col0 > 0)) AND col3 >= 2 OR col0 = 6 AND (col4 > 7.29) AND (col4 > 0.93 AND col3 >= 1 AND col3 < 5 AND (col3 < 5) OR col0 > 0 AND col1 > 2.8 AND col0 < 1) OR col3 >= 0 OR col3 <= 5 AND (col3 IN (SELECT col0 FROM tab0 WHERE col4 > 4.75) AND col3 IS NULL))
+    #|----
+    #|
+    #|query I rowsort label-9000
+    #|SELECT pk FROM tab0 WHERE (col1 < 8.48 AND col4 > 2.86 OR col0 >= 2 OR col4 BETWEEN 9.64 AND 6.35) OR ((col1 < 7.96))
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-9250
+    #|SELECT pk FROM tab0 WHERE (((((col0 > 0) AND col1 BETWEEN 7.38 AND 4.80))) OR (col4 > 6.43)) OR col3 <= 0
+    #|----
+    #|
+    #|query I rowsort label-9500
+    #|SELECT pk FROM tab0 WHERE col0 >= 1 OR (col0 = 7 AND ((col0 < 7 OR (col0 < 5)) OR (col3 >= 4)) OR col4 < 6.50 OR col0 > 9 OR col0 = 5 AND col3 >= 4 OR (((col4 IS NULL AND col3 > 9 AND (col1 = 4.13) OR ((col3 = 4)))) AND (col4 > 2.78 AND (((col4 > 3.15) AND col3 > 9 AND col3 > 8 AND col3 >= 9) AND ((col4 < 0.66)) AND col3 > 0 OR col4 >= 2.0 AND col1 <= 3.29 AND (col3 >= 0 OR col0 >= 3) OR col3 >= 4 OR col3 = 7 OR (col1 BETWEEN 4.53 AND 2.89) AND col0 IS NULL AND (col3 IS NULL) OR col4 < 1.76 OR ((col3 > 2) AND col3 >= 7 AND (col0 >= 1) AND (col0 <= 4 OR col0 <= 1) AND (col0 = 8 OR col3 > 0 AND col3 > 1) OR col3 <= 2 OR col4 > 4.40) AND (col3 = 2) OR ((col0 > 8)) OR (((col3 BETWEEN 8 AND 1)) AND col0 < 6 AND col3 <= 3 AND (col4 <= 8.68)) AND (col0 IN (3)) OR col1 <= 1.74 AND ((((col3 > 8 AND (col3 IN (6,7,7,7)))))) OR col0 >= 8 OR col4 < 2.4)) OR col3 IN (9))) OR (col1 > 1.73) AND (col1 < 8.63 AND ((col0 IN (6,0) OR ((col4 <= 9.26)) AND col4 <= 5.67)) AND col3 = 2 OR (col0 >= 3) AND ((col1 < 5.24 AND (col3 > 9))))
+    #|----
+    #|0
+    #|
+    #|query I rowsort label-9750
+    #|SELECT pk FROM tab0 WHERE col0 BETWEEN 0 AND 2 OR col3 = 5 AND (col3 IN (2,5,0,8,0))
+    #|----
+    #|
+
+// index/orderby/10/slt_good_0.test
+pub const ORDERED: String =
+    #|statement ok
+    #|CREATE TABLE tab0(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(0,544,473.59,'lupfg',846,31.38,'crmer')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(1,551,716.92,'sxtsd',562,145.36,'xxacr')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(2,481,975.35,'uxrjj',652,750.52,'rdgic')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(3,345,371.4,'nxyqi',51,199.34,'lekdd')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(4,908,772.92,'owifa',256,154.36,'xophl')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(5,309,912.32,'iganw',957,707.84,'tewpl')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(6,691,521.59,'fstmf',656,504.37,'ptkph')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(7,823,447.70,'rrwze',294,877.49,'fvoic')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(8,725,784.91,'iaoqu',878,963.31,'razqy')
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(9,297,993.36,'eoujh',105,829.18,'kvyce')
+    #|
+    #|statement ok
+    #|CREATE TABLE tab1(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_0 on tab1 (col0)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_1 on tab1 (col1)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_3 on tab1 (col3)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab1_4 on tab1 (col4)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 SELECT * FROM tab0
+    #|
+    #|statement ok
+    #|CREATE TABLE tab2(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab2_0 ON tab2 (col0 DESC,col4 DESC)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab2_1 ON tab2 (col3,col1)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab2_3 ON tab2 (col0,col1 DESC)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab2_5 ON tab2 (col4 DESC)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 SELECT * FROM tab0
+    #|
+    #|statement ok
+    #|CREATE TABLE tab3(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab3_0 ON tab3 (col4)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab3_2 ON tab3 (col0 DESC,col3)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab3_3 ON tab3 (col1 DESC)
+    #|
+    #|statement ok
+    #|INSERT INTO tab3 SELECT * FROM tab0
+    #|
+    #|statement ok
+    #|CREATE TABLE tab4(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX idx_tab4_1 ON tab4 (col3)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab4_2 ON tab4 (col4)
+    #|
+    #|statement ok
+    #|CREATE UNIQUE INDEX idx_tab4_3 ON tab4 (col1,col0 DESC)
+    #|
+    #|statement ok
+    #|INSERT INTO tab4 SELECT * FROM tab0
+    #|
+    #|query I valuesort label-0
+    #|SELECT pk FROM tab0 WHERE col0 = 809 ORDER BY 1 DESC
+    #|----
+    #|
+    #|query II valuesort label-310
+    #|SELECT pk, col0 FROM tab4 WHERE (((((((col1 <= 255.45) AND (col3 IS NULL AND (((col4 > 528.51))) AND col4 >= 451.26) OR col0 < 668 AND col1 IS NULL AND col3 > 721)))) OR col1 > 737.27) OR col0 > 937 OR (col0 <= 930) AND col0 <= 142 AND col3 IN (598,118) OR col3 IS NULL AND (col4 < 967.93 OR ((col0 < 998 AND (col3 < 705 OR (col0 IN (641,394,240,665,177,755) AND col0 = 237))))) AND col3 < 482 AND (col3 IN (730,787,439,863,398,48)) AND col3 >= 877 AND col1 = 27.42 AND col1 IN (239.82,677.2,33.10,818.58) OR ((col3 IS NULL OR (col0 < 98 AND (col0 IN (548))) AND (col4 > 284.36)))) OR col4 < 490.60 OR ((col4 > 863.35)) OR col1 < 741.50 ORDER BY 1 DESC,2 DESC
+    #|----
+    #|20 values hashing to 7e7c5f3c08c3c1ac89f33c89a0e42d7c
+    #|
+    #|query I valuesort label-660
+    #|SELECT pk FROM tab3 WHERE col3 > 657 OR col3 < 639 OR col3 > 20 AND col0 <= 179 ORDER BY 1
+    #|----
+    #|0
+    #|1
+    #|3
+    #|4
+    #|5
+    #|7
+    #|8
+    #|9
+    #|
+    #|query II valuesort label-970
+    #|SELECT pk, col0 FROM tab2 WHERE col3 > 567 ORDER BY 2 DESC,1
+    #|----
+    #|10 values hashing to c83d23a2e56400d8b15889b5c387636c
+    #|
+    #|query II valuesort label-1330
+    #|SELECT pk, col0 FROM tab1 WHERE col0 > 716 ORDER BY 2 DESC
+    #|----
+    #|4
+    #|7
+    #|725
+    #|8
+    #|823
+    #|908
+    #|
+    #|query II valuesort label-1630
+    #|SELECT pk, col0 FROM tab0 WHERE col1 > 489.25 OR (col4 IN (702.5,476.16,396.24,821.28)) ORDER BY 1 DESC,2
+    #|----
+    #|14 values hashing to e60b513df50dbd5bc2a2ac998c2ab377
+    #|
+    #|query II valuesort label-1990
+    #|SELECT pk, col0 FROM tab4 WHERE (col0 >= 28) ORDER BY 1
+    #|----
+    #|20 values hashing to 7e7c5f3c08c3c1ac89f33c89a0e42d7c
+    #|
+    #|query II valuesort label-2290
+    #|SELECT pk, col0 FROM tab3 WHERE (col3 = 738) ORDER BY 1,2
+    #|----
+    #|
+    #|query II valuesort label-2650
+    #|SELECT pk, col0 FROM tab2 WHERE (((col4 IS NULL OR col1 = 627.44) AND ((col3 >= 838) OR col3 >= 679 OR col1 <= 755.6 OR col0 <= 241 OR col4 = 674.0) OR (((col4 = 317.85)) AND col0 > 400))) ORDER BY 1 DESC,2 DESC
+    #|----
+    #|
+    #|query I valuesort label-3000
+    #|SELECT pk FROM tab1 WHERE col1 > 517.24 OR (((col1 >= 338.25) OR ((col1 < 836.44 OR ((col4 < 371.89) AND (col4 IN (755.65,582.17,598.21,6.84,801.6,941.92)) OR (col3 IS NULL)) OR col4 = 683.78)))) ORDER BY 1
+    #|----
+    #|10 values hashing to e20b902b49a98b1a05ed62804c757f94
+    #|
+    #|query II valuesort label-3310
+    #|SELECT pk, col0 FROM tab0 WHERE (((col1 < 533.95) AND (col4 = 805.89 OR (col3 > 608 OR col0 IS NULL) AND col4 > 670.11) OR (col3 IN (23,623,889))) AND col4 > 49.90 AND col1 = 812.48) ORDER BY 2 DESC,1
+    #|----
+    #|
+    #|query II valuesort label-3670
+    #|SELECT pk, col0 FROM tab4 WHERE (((col0 >= 536)) OR col3 > 139) ORDER BY 1 DESC
+    #|----
+    #|16 values hashing to da029e77d2e5a55db19a749821a0008e
+    #|
+    #|query II valuesort label-3970
+    #|SELECT pk, col0 FROM tab3 WHERE (col1 > 601.76 OR col3 <= 921) ORDER BY 2,1
+    #|----
+    #|20 values hashing to 7e7c5f3c08c3c1ac89f33c89a0e42d7c
+    #|
+    #|query II valuesort label-4330
+    #|SELECT pk, col0 FROM tab2 WHERE col1 > 722.42 ORDER BY 1
+    #|----
+    #|10 values hashing to e4b2b387a3a16556eae2bc0c19d6d10b
+    #|
+    #|query II valuesort label-4630
+    #|SELECT pk, col0 FROM tab1 WHERE col1 < 814.96 ORDER BY 1,2
+    #|----
+    #|14 values hashing to c24ef39b067f66c67680fb6811f9369d
+    #|
+    #|query II valuesort label-4990
+    #|SELECT pk, col0 FROM tab0 WHERE col4 < 28.48 ORDER BY 1 DESC,2 DESC
+    #|----
+    #|
+    #|query I valuesort label-5340
+    #|SELECT pk FROM tab4 WHERE (col0 IN (SELECT col3 FROM tab4 WHERE ((col0 <= 833) AND (col0 >= 777) OR ((col3 < 968 OR col3 = 155)) OR ((col1 BETWEEN 167.85 AND 11.49) AND col1 > 739.32)) AND (((col0 >= 955))) OR col3 <= 363 AND col1 > 518.9)) ORDER BY 1 DESC
+    #|----
+    #|
+    #|query II valuesort label-5650
+    #|SELECT pk, col0 FROM tab3 WHERE col3 > 249 ORDER BY 1,2 DESC
+    #|----
+    #|16 values hashing to da029e77d2e5a55db19a749821a0008e
+    #|
+    #|query II valuesort label-6010
+    #|SELECT pk, col0 FROM tab2 WHERE col3 > 556 AND (col3 > 263) ORDER BY 1 DESC
+    #|----
+    #|12 values hashing to e1904b23987b49453ec77b7e779bed49
+    #|
+    #|query II valuesort label-6310
+    #|SELECT pk, col0 FROM tab1 WHERE col3 IN (710,332,151,797,570) OR col0 >= 856 ORDER BY 2,1
+    #|----
+    #|4
+    #|908
+    #|
+    #|query II valuesort label-6670
+    #|SELECT pk, col0 FROM tab0 WHERE (col0 >= 852 OR (col1 <= 356.20 OR col3 < 662 AND (col3 < 853 OR col3 BETWEEN 889 AND 629 AND col0 < 446 OR (col4 = 224.92 AND col3 <= 573 AND col4 <= 818.98 OR col0 <= 755)) AND col0 >= 425) AND col4 > 768.85) ORDER BY 1
+    #|----
+    #|4
+    #|7
+    #|823
+    #|908
+    #|
+    #|query II valuesort label-6970
+    #|SELECT pk, col0 FROM tab4 WHERE (col4 <= 673.61) ORDER BY 1 DESC,2
+    #|----
+    #|10 values hashing to b81e7e483d6da1b029a8af194845cde8
+    #|
+    #|query II valuesort label-7330
+    #|SELECT pk, col0 FROM tab3 WHERE col4 >= 873.82 ORDER BY 2
+    #|----
+    #|7
+    #|725
+    #|8
+    #|823
+    #|
+    #|query I valuesort label-7680
+    #|SELECT pk FROM tab2 WHERE col0 > 88 OR (((((((col4 < 606.36 AND col4 > 720.43)))) AND (((col3 > 428) AND col0 >= 869)))) AND (col4 > 741.35 AND (col0 > 827) OR (col0 >= 421)) OR col3 > 728) ORDER BY 1 DESC
+    #|----
+    #|10 values hashing to e20b902b49a98b1a05ed62804c757f94
+    #|
+    #|query II valuesort label-7990
+    #|SELECT pk, col0 FROM tab1 WHERE col0 < 131 OR (col1 < 33.99 AND (col1 = 339.26)) OR col1 > 15.46 ORDER BY 1,2 DESC
+    #|----
+    #|20 values hashing to 7e7c5f3c08c3c1ac89f33c89a0e42d7c
+    #|
+    #|query II valuesort label-8350
+    #|SELECT pk, col0 FROM tab0 WHERE (((col0 > 613 AND col0 > 448) OR col3 < 545 AND col1 > 545.59)) ORDER BY 1 DESC
+    #|----
+    #|10 values hashing to 052e865d215cc3ccb928bf741932c0e3
+    #|
+    #|query II valuesort label-8650
+    #|SELECT pk, col0 FROM tab4 WHERE (col0 < 514 OR col0 <= 235 AND col0 >= 130) ORDER BY 2 DESC,1
+    #|----
+    #|2
+    #|297
+    #|3
+    #|309
+    #|345
+    #|481
+    #|5
+    #|9
+    #|
+    #|query II valuesort label-9010
+    #|SELECT pk, col0 FROM tab3 WHERE col3 > 848 ORDER BY 2 DESC
+    #|----
+    #|309
+    #|5
+    #|725
+    #|8
+    #|
+    #|query II valuesort label-9310
+    #|SELECT pk, col0 FROM tab2 WHERE (((col3 < 729) OR col0 > 814)) ORDER BY 1 DESC,2
+    #|----
+    #|14 values hashing to e616529dffdaa77c240e4baae2f48a10
+    #|
+    #|query II valuesort label-9670
+    #|SELECT pk, col0 FROM tab1 WHERE col3 IN (846,861,337,155) ORDER BY 2
+    #|----
+    #|0
+    #|544
+    #|
+
+// random/groupby/slt_good_0.test
+pub const GROUPED: String =
+    #|statement ok
+    #|CREATE TABLE tab0(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab1(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab2(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(83,0,38)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(26,0,79)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(43,81,24)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(22,6,8)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(28,57,45)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(82,44,71)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(15,61,87)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(91,59,79)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(92,41,58)
+    #|
+    #|query I rowsort
+    #|SELECT - tab1.col0 * 84 + + 38 AS col2 FROM tab1 GROUP BY tab1.col0
+    #|----
+    #|-1810
+    #|-2314
+    #|-6850
+    #|
+    #|query I rowsort
+    #|SELECT 37 AS col1 FROM tab0 AS cor0 GROUP BY col0
+    #|----
+    #|37
+    #|37
+    #|37
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT cor0.col2 AS col0 FROM tab1 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|45
+    #|71
+    #|8
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 7 col2 FROM tab0 AS cor0 GROUP BY col2
+    #|----
+    #|7
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + cor0.col0 AS col1 FROM tab2 cor0 GROUP BY cor0.col0
+    #|----
+    #|15
+    #|91
+    #|92
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 56 * - cor0.col2 FROM tab0 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|-1344
+    #|-2128
+    #|-4424
+    #|
+    #|query I rowsort
+    #|SELECT ALL - cor0.col2 AS col2 FROM tab1 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|-45
+    #|-71
+    #|-8
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - cor0.col0 FROM tab0 AS cor0 GROUP BY cor0.col0, col1
+    #|----
+    #|-26
+    #|-43
+    #|-83
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col2 AS col1 FROM tab0 AS cor0 GROUP BY cor0.col2, cor0.col1
+    #|----
+    #|24
+    #|38
+    #|79
+    #|
+    #|query I rowsort
+    #|SELECT ALL + 88 FROM tab2 AS cor0 GROUP BY col0, cor0.col1
+    #|----
+    #|88
+    #|88
+    #|88
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col2 col1 FROM tab1 AS cor0 GROUP BY cor0.col2, col2
+    #|----
+    #|45
+    #|71
+    #|8
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT col1 * 65 AS col1 FROM tab1 AS cor0 GROUP BY cor0.col1
+    #|----
+    #|2860
+    #|3705
+    #|390
+    #|
+    #|query I rowsort
+    #|SELECT + tab2.col2 * 50 AS col1 FROM tab2 GROUP BY tab2.col2
+    #|----
+    #|2900
+    #|3950
+    #|4350
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + cor0.col2 FROM tab1, tab1 cor0 GROUP BY cor0.col2
+    #|----
+    #|45
+    #|71
+    #|8
+    #|
+    #|query I rowsort
+    #|SELECT 87 AS col0 FROM tab1 AS cor0 GROUP BY cor0.col1, cor0.col2
+    #|----
+    #|87
+    #|87
+    #|87
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 66 AS col0 FROM tab1 AS cor0 GROUP BY col2
+    #|----
+    #|66
+    #|
+    #|query I rowsort
+    #|SELECT - 9 FROM tab1 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|-9
+    #|-9
+    #|-9
+    #|
+    #|query I rowsort
+    #|SELECT + cor0.col1 AS col0 FROM tab1 AS cor0 GROUP BY col1
+    #|----
+    #|44
+    #|57
+    #|6
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - 28 FROM tab1 AS cor0 GROUP BY cor0.col0
+    #|----
+    #|-28
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col1 * + cor0.col1 AS col2 FROM tab0 AS cor0 GROUP BY col1
+    #|----
+    #|0
+    #|6561
+    #|
+    #|query I rowsort
+    #|SELECT 26 AS col1 FROM tab1 GROUP BY tab1.col0
+    #|----
+    #|26
+    #|26
+    #|26
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 14 AS col1 FROM tab0 AS cor0 GROUP BY cor0.col1
+    #|----
+    #|14
+    #|
+    #|query III rowsort
+    #|SELECT ALL * FROM tab0 AS cor0 GROUP BY cor0.col0, cor0.col1, cor0.col2
+    #|----
+    #|9 values hashing to 8ad40ad40eb1e471572580fddc8d2aaf
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col0 * + 15 AS col1 FROM tab1 AS cor0 GROUP BY col0
+    #|----
+    #|1230
+    #|330
+    #|420
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col1 - + cor0.col1 * cor0.col1 AS col1 FROM tab1 AS cor0 GROUP BY cor0.col1 HAVING NOT NULL IS NOT NULL
+    #|----
+    #|-1892
+    #|-30
+    #|-3192
+    #|
+    #|query I rowsort
+    #|SELECT + 96 FROM tab0 AS cor0 GROUP BY col1
+    #|----
+    #|96
+    #|96
+    #|
+    #|query I rowsort
+    #|SELECT + cor0.col0 FROM tab0 AS cor0 GROUP BY cor0.col0, col1
+    #|----
+    #|26
+    #|43
+    #|83
+    #|
+    #|query I rowsort
+    #|SELECT - cor0.col1 * cor0.col2 col1 FROM tab2 AS cor0 GROUP BY cor0.col1, cor0.col2
+    #|----
+    #|-2378
+    #|-4661
+    #|-5307
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT cor0.col2 AS col2 FROM tab2, tab0 AS cor0, tab1 AS cor1 GROUP BY cor0.col2
+    #|----
+    #|24
+    #|38
+    #|79
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 34 AS col1 FROM tab0, tab0 AS cor0 GROUP BY cor0.col1
+    #|----
+    #|34
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - cor0.col2 AS col0 FROM tab1 AS cor0 GROUP BY cor0.col2, cor0.col1
+    #|----
+    #|-45
+    #|-71
+    #|-8
+    #|
+    #|query I rowsort
+    #|SELECT ALL + 67 FROM tab0 AS cor0 GROUP BY cor0.col0
+    #|----
+    #|67
+    #|67
+    #|67
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT cor0.col0 AS col2 FROM tab1 AS cor0 GROUP BY cor0.col2, cor0.col0
+    #|----
+    #|22
+    #|28
+    #|82
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - 58 FROM tab0 cor0 GROUP BY cor0.col2, col1
+    #|----
+    #|-58
+    #|
+    #|query I rowsort
+    #|SELECT ALL + 12 AS col0 FROM tab0, tab0 AS cor0 GROUP BY cor0.col0
+    #|----
+    #|12
+    #|12
+    #|12
+    #|
+    #|query I rowsort label-6125
+    #|SELECT + cor0.col2 / + cor0.col2 AS col0 FROM tab0 AS cor0 GROUP BY col2
+    #|----
+    #|1
+    #|1
+    #|1
+    #|
+    #|query I rowsort
+    #|SELECT ALL - 86 AS col1 FROM tab1 GROUP BY tab1.col2
+    #|----
+    #|-86
+    #|-86
+    #|-86
+    #|
+    #|query I rowsort
+    #|SELECT ALL 27 FROM tab1 cor0 GROUP BY cor0.col2
+    #|----
+    #|27
+    #|27
+    #|27
+    #|
+    #|query I rowsort label-6650
+    #|SELECT ALL + + tab0.col2 / tab0.col2 + - 82 + col2 FROM tab0 GROUP BY tab0.col2
+    #|----
+    #|-2
+    #|-43
+    #|-57
+    #|
+    #|query I rowsort label-6825
+    #|SELECT DISTINCT - CAST ( NULL AS REAL ) AS col2 FROM tab2 AS cor0 GROUP BY cor0.col0
+    #|----
+    #|NULL
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col2 * cor0.col2 col0 FROM tab0 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|1444
+    #|576
+    #|6241
+    #|
+    #|query I rowsort
+    #|SELECT ALL + cor0.col2 * cor0.col2 AS col0 FROM tab1 AS cor0 GROUP BY cor0.col1, cor0.col2
+    #|----
+    #|2025
+    #|5041
+    #|64
+    #|
+    #|query I rowsort label-7350
+    #|SELECT - cor0.col1 / - 62 FROM tab1 AS cor0 GROUP BY cor0.col1
+    #|----
+    #|0
+    #|0
+    #|0
+    #|
+    #|query I rowsort
+    #|SELECT + 5 FROM tab1 GROUP BY col2
+    #|----
+    #|5
+    #|5
+    #|5
+    #|
+    #|query I rowsort
+    #|SELECT ALL + 14 col2 FROM tab0 GROUP BY tab0.col0
+    #|----
+    #|14
+    #|14
+    #|14
+    #|
+    #|query I rowsort
+    #|SELECT ALL 70 FROM tab0 GROUP BY col2
+    #|----
+    #|70
+    #|70
+    #|70
+    #|
+    #|query I rowsort
+    #|SELECT cor1.col1 col1 FROM tab0 AS cor0 CROSS JOIN tab0 AS cor1 GROUP BY cor1.col1, cor1.col1
+    #|----
+    #|0
+    #|81
+    #|
+    #|query I rowsort
+    #|SELECT ALL 40 FROM tab0 AS cor0 GROUP BY cor0.col0
+    #|----
+    #|40
+    #|40
+    #|40
+    #|
+    #|query I rowsort
+    #|SELECT ALL - tab1.col1 + ( + 9 ) * tab1.col1 FROM tab1, tab2 AS cor0 GROUP BY tab1.col1
+    #|----
+    #|352
+    #|456
+    #|48
+    #|
+    #|query I rowsort
+    #|SELECT ALL col2 AS col2 FROM tab2 GROUP BY tab2.col2 HAVING NOT ( NULL ) IS NULL
+    #|----
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - + 85 FROM tab2, tab1 AS cor0, tab1 AS cor1 GROUP BY cor1.col2
+    #|----
+    #|-85
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + 98 + - cor0.col2 AS col1 FROM tab0 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|19
+    #|60
+    #|74
+    #|
+    #|query I rowsort
+    #|SELECT ALL - 22 + - col1 AS col0 FROM tab2 AS cor0 GROUP BY cor0.col1
+    #|----
+    #|-63
+    #|-81
+    #|-83
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + 43 + + cor0.col0 * + cor0.col0 FROM tab2 AS cor0 GROUP BY col0
+    #|----
+    #|268
+    #|8324
+    #|8507
+    #|
+    #|query I rowsort
+    #|SELECT col1 * cor0.col1 FROM tab2 AS cor0 GROUP BY cor0.col1, cor0.col2
+    #|----
+    #|1681
+    #|3481
+    #|3721
+    #|
+    #|query I rowsort
+    #|SELECT 45 AS col1 FROM tab2 cor0 GROUP BY cor0.col1, col2, cor0.col2
+    #|----
+    #|45
+    #|45
+    #|45
+    #|
+    #|query I rowsort label-9800
+    #|SELECT + CAST ( NULL AS INTEGER ) FROM tab0, tab2 AS cor0 GROUP BY cor0.col2
+    #|----
+    #|NULL
+    #|NULL
+    #|NULL
+    #|
+    #|query I rowsort
+    #|SELECT - cor1.col2 FROM tab2, tab0 AS cor0, tab2 AS cor1 GROUP BY cor1.col2
+    #|----
+    #|-58
+    #|-79
+    #|-87
+    #|
+
+// random/expr/slt_good_0.test
+pub const EXPRESSIONS: String =
+    #|statement ok
+    #|CREATE TABLE tab0(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab1(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab2(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(97,1,99)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(15,81,47)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(87,21,10)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(51,14,96)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(85,5,59)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(91,47,68)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(64,77,40)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(75,67,58)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(46,51,23)
+    #|
+    #|query I rowsort label-0
+    #|SELECT 20 / - - 96 + CAST ( 90 AS INTEGER ) AS col2
+    #|----
+    #|90
+    #|
+    #|query I rowsort
+    #|SELECT + 86 col2
+    #|----
+    #|86
+    #|
+    #|query I rowsort
+    #|SELECT ALL 32 * + + 4 AS col1
+    #|----
+    #|128
+    #|
+    #|query I rowsort
+    #|SELECT 47 * 51
+    #|----
+    #|2397
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 7 * - 41
+    #|----
+    #|-287
+    #|
+    #|query I rowsort label-1280
+    #|SELECT NULLIF ( + 4, 54 * - 79 ) + CAST ( NULL AS REAL ) * 58
+    #|----
+    #|NULL
+    #|
+    #|query II rowsort
+    #|SELECT DISTINCT - + ( + 67 ) AS col0, - 27 AS col0
+    #|----
+    #|-67
+    #|-27
+    #|
+    #|query I rowsort label-1792
+    #|SELECT DISTINCT - 12 + + + CAST ( NULL AS INTEGER ) * - ( + + 27 )
+    #|----
+    #|NULL
+    #|
+    #|query I rowsort label-2048
+    #|SELECT + + COUNT ( * ) - + + 77 / MAX ( ( - 19 ) ) AS col1
+    #|----
+    #|5
+    #|
+    #|query I rowsort
+    #|SELECT + COALESCE ( 49, + 43 * + 95 + 14 ) - - 3 AS col2
+    #|----
+    #|52
+    #|
+    #|query I rowsort
+    #|SELECT ALL + - 16 AS col2
+    #|----
+    #|-16
+    #|
+    #|query II rowsort
+    #|SELECT + 16 + ( + 51 ), 68 * 61 AS col2
+    #|----
+    #|67
+    #|4148
+    #|
+    #|query I rowsort
+    #|SELECT 33 * COALESCE ( 9, 52 * + NULLIF ( + 61, 46 ) - 47, - 93 ) + + 15 col1
+    #|----
+    #|312
+    #|
+    #|query I rowsort label-3328
+    #|SELECT - - ( 51 ) * - 71 + + COUNT ( * )
+    #|----
+    #|-3620
+    #|
+    #|query II rowsort
+    #|SELECT - 45 col1, 49
+    #|----
+    #|-45
+    #|49
+    #|
+    #|query I rowsort
+    #|SELECT ALL 22 col0
+    #|----
+    #|22
+    #|
+    #|query I rowsort
+    #|SELECT 5 * - + 31 AS col0
+    #|----
+    #|-155
+    #|
+    #|query I rowsort label-4352
+    #|SELECT 64 * - CASE + MAX ( DISTINCT + 76 ) WHEN + 88 / COUNT ( * ) + 78 THEN - 39 WHEN - + 91 THEN + ( + 62 ) * - 6 ELSE 77 END
+    #|----
+    #|-4928
+    #|
+    #|query II rowsort label-4608
+    #|SELECT ALL - 87 AS col1, CAST ( NULL AS INTEGER )
+    #|----
+    #|-87
+    #|NULL
+    #|
+    #|query I rowsort
+    #|SELECT - ( + 25 ) * + COALESCE ( + 41 * + 59, + 12 ) + CASE + 21 WHEN + 4 THEN - ( + NULLIF ( 26, + 94 - 97 ) ) + 73 END
+    #|----
+    #|NULL
+    #|
+    #|query I rowsort
+    #|SELECT + 80 * - 25
+    #|----
+    #|-2000
+    #|
+    #|query I rowsort label-5376
+    #|SELECT DISTINCT + + COUNT ( * ) + + SUM ( - 80 ) + - 74 AS col0
+    #|----
+    #|-153
+    #|
+    #|query I rowsort
+    #|SELECT ALL ( 77 ) AS col0
+    #|----
+    #|77
+    #|
+    #|query I rowsort label-5888
+    #|SELECT DISTINCT - COUNT ( * ) * - COUNT ( * ) * 65 * + 56 AS col2
+    #|----
+    #|3640
+    #|
+    #|query I rowsort label-6144
+    #|SELECT DISTINCT 15 * COALESCE ( MIN ( ALL - - 57 ), COUNT ( * ) + 96 * + MIN ( + 8 ) + + 44 ) - CAST ( NULL AS REAL ) * COUNT ( * ) AS col2
+    #|----
+    #|NULL
+    #|
+    #|query I rowsort label-6400
+    #|SELECT DISTINCT ( - - SUM ( ALL + 81 ) ) AS col0
+    #|----
+    #|81
+    #|
+    #|query I rowsort label-6656
+    #|SELECT + ( + - 40 ) * - COUNT ( * ) AS col0
+    #|----
+    #|40
+    #|
+    #|query I rowsort
+    #|SELECT - 86 + 29 AS col1
+    #|----
+    #|-57
+    #|
+    #|query I rowsort label-7168
+    #|SELECT ALL 60 + + + CAST ( NULL AS INTEGER ) + + 75
+    #|----
+    #|NULL
+    #|
+    #|query II rowsort label-7424
+    #|SELECT 17 * - 43 + + - COUNT ( * ) + - 2, COUNT ( * ) / + 74 AS col2
+    #|----
+    #|-734
+    #|0
+    #|
+    #|query I rowsort
+    #|SELECT ALL - + 38 AS col2
+    #|----
+    #|-38
+    #|
+    #|query III rowsort
+    #|SELECT 97, 90 - - 99 AS col0, + 8 * - - 18 col2
+    #|----
+    #|97
+    #|189
+    #|144
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + ( - 51 ) * 4
+    #|----
+    #|-204
+    #|
+    #|query I rowsort
+    #|SELECT ALL + + 5 col1
+    #|----
+    #|5
+    #|
+    #|query I rowsort label-8704
+    #|SELECT + CAST ( - 29 AS INTEGER ) / + 45 * 44 + + 85
+    #|----
+    #|85
+    #|
+    #|query I rowsort
+    #|SELECT - 76 * + - 83
+    #|----
+    #|6308
+    #|
+    #|query I rowsort label-9216
+    #|SELECT CAST ( 43 AS INTEGER )
+    #|----
+    #|43
+    #|
+    #|query I rowsort label-9472
+    #|SELECT ALL - 22 + - 7 * + - 18 + + + COUNT ( * ) AS col0
+    #|----
+    #|105
+    #|
+    #|query I rowsort
+    #|SELECT - 94 + 69
+    #|----
+    #|-25
+    #|
+    #|query I rowsort label-9984
+    #|SELECT ALL + COUNT ( * )
+    #|----
+    #|1
+    #|
+
+// random/aggregates/slt_good_0.test
+pub const AGGREGATES: String =
+    #|statement ok
+    #|CREATE TABLE tab0(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab1(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab2(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(97,1,99)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(15,81,47)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(87,21,10)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(51,14,96)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(85,5,59)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(91,47,68)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(64,77,40)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(75,67,58)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(46,51,23)
+    #|
+    #|query I rowsort
+    #|SELECT ALL ( + 39 ) * 15 FROM tab1
+    #|----
+    #|585
+    #|585
+    #|585
+    #|
+    #|query I rowsort label-231
+    #|SELECT - ( + COUNT ( * ) ) col1 FROM tab1
+    #|----
+    #|-3
+    #|
+    #|query I rowsort
+    #|SELECT ALL - 27 AS col1 FROM tab2 WHERE NOT - col1 IS NULL
+    #|----
+    #|-27
+    #|-27
+    #|-27
+    #|
+    #|query I rowsort label-693
+    #|SELECT DISTINCT COUNT ( - ( - CAST ( NULL AS INTEGER ) ) ) FROM tab0
+    #|----
+    #|0
+    #|
+    #|query I rowsort
+    #|SELECT + col1 + + 30 + + - 70 col0 FROM tab0 cor0
+    #|----
+    #|-19
+    #|-39
+    #|41
+    #|
+    #|query I rowsort
+    #|SELECT + col0 * + col2 AS col0 FROM tab0 WHERE NOT NULL > NULL
+    #|----
+    #|
+    #|query I rowsort label-1386
+    #|SELECT 15 / + col2 FROM tab2
+    #|----
+    #|0
+    #|0
+    #|0
+    #|
+    #|query I rowsort
+    #|SELECT - 62 * + col0 AS col1 FROM tab2 WHERE NOT NULL IS NULL
+    #|----
+    #|
+    #|query I rowsort
+    #|SELECT ALL 16 * + col0 AS col0 FROM tab1
+    #|----
+    #|1360
+    #|1456
+    #|816
+    #|
+    #|query I rowsort
+    #|SELECT + col1 + + - col0 * - + col1 AS col0 FROM tab2 AS cor0
+    #|----
+    #|2397
+    #|5005
+    #|5092
+    #|
+    #|query II rowsort
+    #|SELECT - col2 col2, + col2 * + 68 * col0 AS col0 FROM tab2 AS cor0
+    #|----
+    #|-23
+    #|71944
+    #|-40
+    #|174080
+    #|-58
+    #|295800
+    #|
+    #|query I rowsort
+    #|SELECT ALL + 35 AS col2 FROM tab0 AS cor0 CROSS JOIN tab2 AS cor1
+    #|----
+    #|9 values hashing to d9b103f79c4e8f0de4b7c1c821783a29
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - 12 AS col1 FROM tab0 cor0 WHERE NULL >= 39
+    #|----
+    #|
+    #|query II rowsort
+    #|SELECT DISTINCT - col0 AS col2, - col0 AS col1 FROM tab2 cor0
+    #|----
+    #|-46
+    #|-46
+    #|-64
+    #|-64
+    #|-75
+    #|-75
+    #|
+    #|query I rowsort
+    #|SELECT ALL + col0 col0 FROM tab1 AS cor0 WHERE NOT NULL IS NOT NULL
+    #|----
+    #|51
+    #|85
+    #|91
+    #|
+    #|query I rowsort
+    #|SELECT col0 * col0 + - 64 AS col0 FROM tab1
+    #|----
+    #|2537
+    #|7161
+    #|8217
+    #|
+    #|query II rowsort
+    #|SELECT + col2 AS col2, col2 + col2 AS col1 FROM tab2 AS cor0
+    #|----
+    #|23
+    #|46
+    #|40
+    #|80
+    #|58
+    #|116
+    #|
+    #|query I rowsort
+    #|SELECT AVG ( DISTINCT + col0 ) FROM tab2 AS cor0 WHERE - 12 * - col2 IS NULL
+    #|----
+    #|NULL
+    #|
+    #|query I rowsort label-4158
+    #|SELECT col1 + + CAST ( NULL AS INTEGER ) FROM tab0
+    #|----
+    #|NULL
+    #|NULL
+    #|NULL
+    #|
+    #|query II rowsort label-4389
+    #|SELECT DISTINCT + ( + 70 ) AS col0, COUNT ( * ) * - - 29 FROM tab1
+    #|----
+    #|70
+    #|87
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT 57 * 54 col1 FROM tab2
+    #|----
+    #|3078
+    #|
+    #|query I rowsort label-4851
+    #|SELECT 14 FROM tab1 WHERE CAST ( NULL AS INTEGER ) + col1 IS NOT NULL
+    #|----
+    #|
+    #|query II rowsort label-5082
+    #|SELECT SUM ( - - col2 ), 24 AS col1 FROM tab0
+    #|----
+    #|156
+    #|24
+    #|
+    #|query III rowsort
+    #|SELECT ALL * FROM tab2 WHERE NOT - 82 IS NOT NULL
+    #|----
+    #|
+    #|query I rowsort label-5544
+    #|SELECT ALL + ( - - COUNT ( * ) ) - + 98 AS col1 FROM tab0
+    #|----
+    #|-95
+    #|
+    #|query I rowsort
+    #|SELECT col2 FROM tab2 AS cor0 WHERE NOT 4 IS NULL
+    #|----
+    #|23
+    #|40
+    #|58
+    #|
+    #|query I rowsort label-6006
+    #|SELECT - COUNT ( DISTINCT - 84 ) FROM tab2
+    #|----
+    #|-1
+    #|
+    #|query I rowsort
+    #|SELECT + - col2 AS col2 FROM tab1 AS cor0 WHERE NOT col1 NOT BETWEEN NULL AND + col1
+    #|----
+    #|
+    #|query I rowsort
+    #|SELECT 42 - + + col1 FROM tab2
+    #|----
+    #|-25
+    #|-35
+    #|-9
+    #|
+    #|query II rowsort label-6699
+    #|SELECT - + CAST ( - col0 AS INTEGER ) AS col1, - 94 FROM tab1 AS cor0
+    #|----
+    #|51
+    #|-94
+    #|85
+    #|-94
+    #|91
+    #|-94
+    #|
+    #|query I rowsort
+    #|SELECT + col1 * 56 + - 54 + - 78 AS col0 FROM tab1 AS cor0
+    #|----
+    #|148
+    #|2500
+    #|652
+    #|
+    #|query I rowsort label-7161
+    #|SELECT + col0 / 33 FROM tab2 AS cor0 WHERE NOT - col0 + - col2 + + 34 / col0 IS NULL
+    #|----
+    #|1
+    #|1
+    #|2
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + col1 * - 98 FROM tab1
+    #|----
+    #|-1372
+    #|-4606
+    #|-490
+    #|
+    #|query I rowsort label-7623
+    #|SELECT COUNT ( * ) + + - MIN ( ALL - - col1 ) - + ( + 52 ) * COUNT ( ALL - 29 ) FROM tab0 AS cor0
+    #|----
+    #|-154
+    #|
+    #|query III rowsort
+    #|SELECT ALL * FROM tab1 WHERE NULL NOT BETWEEN + + col0 AND - - 33
+    #|----
+    #|
+    #|query III rowsort
+    #|SELECT * FROM tab0 AS cor0 WHERE NOT NULL >= 90 / + col2
+    #|----
+    #|
+    #|query I rowsort label-8316
+    #|SELECT ALL + 27 * COUNT ( * ) FROM tab1 AS cor0 WHERE ( ( NULL IS NULL ) )
+    #|----
+    #|81
+    #|
+    #|query I rowsort label-8547
+    #|SELECT DISTINCT COUNT ( * ) AS col0 FROM tab2 WHERE NOT NULL IS NULL
+    #|----
+    #|0
+    #|
+    #|query IIIIII rowsort
+    #|SELECT ALL * FROM tab2 cor0 CROSS JOIN tab1 AS cor1 WHERE ( NULL ) IS NULL
+    #|----
+    #|54 values hashing to 33a0493e77bf8151676c948b0676d6b9
+    #|
+    #|query I rowsort label-9009
+    #|SELECT ALL + COUNT ( * ) * - + COUNT ( * ) * - 69 FROM tab0 AS cor0
+    #|----
+    #|621
+    #|
+    #|query I rowsort label-9240
+    #|SELECT - CAST ( NULL AS INTEGER ) * - COUNT ( * ) AS col2 FROM tab2 AS cor0
+    #|----
+    #|NULL
+    #|
+    #|query I rowsort label-9471
+    #|SELECT DISTINCT - 29 + ( + + 43 ) * CAST ( NULL AS INTEGER ) FROM tab0 AS cor0
+    #|----
+    #|NULL
+    #|
+    #|query II rowsort
+    #|SELECT - col2 * + 1 AS col2, 77 FROM tab2 AS cor0
+    #|----
+    #|-23
+    #|77
+    #|-40
+    #|77
+    #|-58
+    #|77
+    #|
+    #|query I rowsort label-9933
+    #|SELECT - CAST ( MIN ( col1 ) AS INTEGER ) FROM tab2 cor0
+    #|----
+    #|-51
+    #|
+
+// random/select/slt_good_0.test
+pub const SELECTS: String =
+    #|statement ok
+    #|CREATE TABLE tab0(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab1(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE tab2(col0 INTEGER, col1 INTEGER, col2 INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(89,91,82)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(35,97,1)
+    #|
+    #|statement ok
+    #|INSERT INTO tab0 VALUES(24,86,33)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(64,10,57)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(3,26,54)
+    #|
+    #|statement ok
+    #|INSERT INTO tab1 VALUES(80,13,96)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(7,31,27)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(79,17,38)
+    #|
+    #|statement ok
+    #|INSERT INTO tab2 VALUES(78,59,26)
+    #|
+    #|query IIIIII rowsort
+    #|SELECT ALL * FROM tab0 cor0 CROSS JOIN tab2 AS cor1
+    #|----
+    #|54 values hashing to 018801f36b33d2fe82cb95918ba502d6
+    #|
+    #|query I rowsort
+    #|SELECT ALL col0 * tab1.col0 FROM tab1
+    #|----
+    #|4096
+    #|6400
+    #|9
+    #|
+    #|query IIIIIIIII rowsort
+    #|SELECT DISTINCT * FROM tab1, tab0, tab1 AS cor0
+    #|----
+    #|243 values hashing to 70c6a01760d7239f3003db4da92180a4
+    #|
+    #|query I rowsort
+    #|SELECT ALL - col0 AS col1 FROM tab0 AS cor0
+    #|----
+    #|-24
+    #|-35
+    #|-89
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + col1 AS col2 FROM tab2 AS cor0
+    #|----
+    #|17
+    #|31
+    #|59
+    #|
+    #|query I rowsort
+    #|SELECT + col1 * - col1 + - col2 AS col2 FROM tab2 AS cor0
+    #|----
+    #|-327
+    #|-3507
+    #|-988
+    #|
+    #|query I rowsort
+    #|SELECT - col2 - col0 col0 FROM tab2 AS cor0
+    #|----
+    #|-104
+    #|-117
+    #|-34
+    #|
+    #|query I rowsort
+    #|SELECT ALL - - col0 + - cor0.col1 FROM tab2 AS cor0
+    #|----
+    #|-24
+    #|19
+    #|62
+    #|
+    #|query IIIIIIIII rowsort
+    #|SELECT ALL * FROM tab2, tab1 AS cor0, tab1 cor1
+    #|----
+    #|243 values hashing to 89e3b35a4a4f02d7b83645addb9dcdc3
+    #|
+    #|query I rowsort
+    #|SELECT ALL tab2.col2 FROM tab0, tab2 AS cor0 CROSS JOIN tab2
+    #|----
+    #|27 values hashing to 40fd8cc0de92ea68d73634c2d8f75bf5
+    #|
+    #|query I rowsort
+    #|SELECT col0 + cor0.col2 FROM tab2 AS cor0
+    #|----
+    #|104
+    #|117
+    #|34
+    #|
+    #|query I rowsort
+    #|SELECT ALL - col2 * + col2 FROM tab1 AS cor0
+    #|----
+    #|-2916
+    #|-3249
+    #|-9216
+    #|
+    #|query I rowsort label-2208
+    #|SELECT 87 / + 40 col1 FROM tab0 cor0
+    #|----
+    #|2
+    #|2
+    #|2
+    #|
+    #|query I rowsort
+    #|SELECT ALL - + col0 FROM tab1 AS cor0
+    #|----
+    #|-3
+    #|-64
+    #|-80
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT col0 col0 FROM tab0
+    #|----
+    #|24
+    #|35
+    #|89
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - - col2 * - ( col0 ) AS col0 FROM tab0 AS cor0
+    #|----
+    #|-35
+    #|-7298
+    #|-792
+    #|
+    #|query I rowsort
+    #|SELECT ALL col2 * - col2 AS col1 FROM tab2 AS cor0
+    #|----
+    #|-1444
+    #|-676
+    #|-729
+    #|
+    #|query I rowsort
+    #|SELECT col2 * col0 + col0 * - 74 FROM tab1
+    #|----
+    #|-1088
+    #|-60
+    #|1760
+    #|
+    #|query I rowsort
+    #|SELECT ALL - cor0.col1 * col0 FROM tab0 AS cor0
+    #|----
+    #|-2064
+    #|-3395
+    #|-8099
+    #|
+    #|query I rowsort
+    #|SELECT + col1 AS col2 FROM tab0
+    #|----
+    #|86
+    #|91
+    #|97
+    #|
+    #|query I rowsort
+    #|SELECT col1 * col2 AS col1 FROM tab1
+    #|----
+    #|1248
+    #|1404
+    #|570
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - 8 AS col0 FROM tab2, tab0 AS cor0, tab0 cor1
+    #|----
+    #|-8
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT col1 FROM tab1 WHERE NULL NOT BETWEEN NULL AND NULL
+    #|----
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - col2 AS col2 FROM tab2 AS cor0
+    #|----
+    #|-26
+    #|-27
+    #|-38
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + col0 + + tab1.col0 FROM tab1
+    #|----
+    #|128
+    #|160
+    #|6
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - 33 AS col0 FROM tab1, tab2 AS cor0
+    #|----
+    #|-33
+    #|
+    #|query I rowsort label-4784
+    #|SELECT col1 * - col0 * CAST ( col2 AS INTEGER ) FROM tab0
+    #|----
+    #|-3395
+    #|-664118
+    #|-68112
+    #|
+    #|query I rowsort
+    #|SELECT col0 * col1 FROM tab0
+    #|----
+    #|2064
+    #|3395
+    #|8099
+    #|
+    #|query I rowsort
+    #|SELECT + col0 * 28 FROM tab2 AS cor0
+    #|----
+    #|196
+    #|2184
+    #|2212
+    #|
+    #|query I rowsort
+    #|SELECT + col2 * + col0 FROM tab0 AS cor0
+    #|----
+    #|35
+    #|7298
+    #|792
+    #|
+    #|query I rowsort label-5520
+    #|SELECT DISTINCT 76 / col1 FROM tab2
+    #|----
+    #|1
+    #|2
+    #|4
+    #|
+    #|query I rowsort
+    #|SELECT + cor0.col0 col2 FROM tab0 AS cor0
+    #|----
+    #|24
+    #|35
+    #|89
+    #|
+    #|query IIIIIIIII rowsort
+    #|SELECT ALL * FROM tab1, tab2 AS cor0 CROSS JOIN tab0
+    #|----
+    #|243 values hashing to 566180e0144350a78b0ef3318e8f4c00
+    #|
+    #|query I rowsort label-6072
+    #|SELECT ALL - cor0.col1 / - col1 col1 FROM tab2 AS cor0
+    #|----
+    #|1
+    #|1
+    #|1
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - col1 col1 FROM tab1
+    #|----
+    #|-10
+    #|-13
+    #|-26
+    #|
+    #|query I rowsort
+    #|SELECT ALL - ( col2 ) AS col2 FROM tab1 AS cor0
+    #|----
+    #|-54
+    #|-57
+    #|-96
+    #|
+    #|query I rowsort label-6624
+    #|SELECT + 45 * tab1.col0 + 71 * - tab1.col0 + + col1 / - tab1.col2 AS col0 FROM tab1
+    #|----
+    #|-1664
+    #|-2080
+    #|-78
+    #|
+    #|query I rowsort
+    #|SELECT ALL col1 FROM tab0 cor0
+    #|----
+    #|86
+    #|91
+    #|97
+    #|
+    #|query I rowsort
+    #|SELECT ALL - - col2 + - col2 AS col0 FROM tab2 cor0
+    #|----
+    #|0
+    #|0
+    #|0
+    #|
+    #|query I rowsort
+    #|SELECT 69 FROM tab0 cor0
+    #|----
+    #|69
+    #|69
+    #|69
+    #|
+    #|query I rowsort
+    #|SELECT 47 FROM tab1 AS cor0
+    #|----
+    #|47
+    #|47
+    #|47
+    #|
+    #|query IIIIIIIII rowsort
+    #|SELECT DISTINCT * FROM tab2 AS cor0 CROSS JOIN tab0, tab2 AS cor1
+    #|----
+    #|243 values hashing to 2248b8c3b6efacb4e8fc6d9f81b7df8b
+    #|
+    #|query I rowsort
+    #|SELECT - + cor0.col0 + col1 FROM tab1 AS cor0
+    #|----
+    #|-54
+    #|-67
+    #|23
+    #|
+    #|query I rowsort
+    #|SELECT - 44 AS col2 FROM tab2, tab1 AS cor0
+    #|----
+    #|9 values hashing to 07457d9e571e036a9a3a0f5a5a2e1ef2
+    #|
+    #|query I rowsort
+    #|SELECT ALL - - cor0.col1 FROM tab2 AS cor0
+    #|----
+    #|17
+    #|31
+    #|59
+    #|
+    #|query I rowsort
+    #|SELECT cor0.col2 AS col0 FROM tab0, tab2, tab0 AS cor0
+    #|----
+    #|27 values hashing to 7786718bd8042022537378d40ec87475
+    #|
+    #|query I rowsort label-8464
+    #|SELECT - col0 / col0 FROM tab1
+    #|----
+    #|-1
+    #|-1
+    #|-1
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - - cor0.col1 - CAST ( col2 AS REAL ) * col0 FROM tab0 AS cor0
+    #|----
+    #|-706
+    #|-7207
+    #|62
+    #|
+    #|query I rowsort
+    #|SELECT + - col1 * + col0 * - ( col0 * col2 ) + - col1 AS col0 FROM tab1 AS cor0
+    #|----
+    #|12610
+    #|2334710
+    #|7987187
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT - col0 * - col0 AS col1 FROM tab1 AS cor0
+    #|----
+    #|4096
+    #|6400
+    #|9
+    #|
+    #|query I rowsort
+    #|SELECT ALL col2 FROM tab2 AS cor0
+    #|----
+    #|26
+    #|27
+    #|38
+    #|
+    #|query I rowsort
+    #|SELECT ALL + col2 FROM tab2
+    #|----
+    #|26
+    #|27
+    #|38
+    #|
+    #|query I rowsort
+    #|SELECT - 27 * - col0 AS col1 FROM tab2
+    #|----
+    #|189
+    #|2106
+    #|2133
+    #|
+    #|query I rowsort
+    #|SELECT - col0 * - ( col0 ) col1 FROM tab2 AS cor0
+    #|----
+    #|49
+    #|6084
+    #|6241
+    #|
+    #|query I rowsort
+    #|SELECT DISTINCT + col2 * col2 + col2 * - tab2.col0 + + col1 FROM tab2
+    #|----
+    #|-1293
+    #|-1541
+    #|571
+    #|
+
+pub const PLANNED: String =
+    #|statement ok
+    #|CREATE TABLE t(a INTEGER, b INTEGER, c TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX t_ab ON t(a, b)
+    #|
+    #|statement ok
+    #|INSERT INTO t VALUES(1, 5, 'x'), (1, 9, 'X'), (2, 3, 'y'), (2, 7, 'Y'), (3, 1, 'z')
+    #|
+    #|query II nosort
+    #|SELECT (SELECT min(b) FROM t WHERE a IN (1, 2)), (SELECT max(b) FROM t WHERE a IN (1, 2))
+    #|----
+    #|3
+    #|9
+    #|
+    #|query I nosort
+    #|SELECT count(*) FROM (SELECT DISTINCT iif(a < 0, a BETWEEN (c COLLATE NOCASE) AND 9, c) FROM t)
+    #|----
+    #|3
+    #|
+    #|statement ok
+    #|CREATE TABLE u(k TEXT, v TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX u_k ON u(k)
+    #|
+    #|statement ok
+    #|INSERT INTO u VALUES('xa', 'abc'), ('xb', 'no'), ('y', 'abc')
+    #|
+    #|query T nosort
+    #|SELECT k FROM u WHERE k GLOB 'x*' AND NOT EXISTS (SELECT 1 FROM t WHERE u.v = 'abc')
+    #|----
+    #|xb
+    #|
+    #|query T nosort
+    #|SELECT quote(-9e999)
+    #|----
+    #|-9.0e+999
+    #|

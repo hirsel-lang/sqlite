@@ -1,0 +1,443 @@
+pub const NONE: u32 = 0xffff_ffff
+
+pub const PADDING: u64 = 32
+
+pub const SLACK: u64 = 16
+
+pub const INTERIOR_INDEX: u8 = 2
+
+pub const INTERIOR_TABLE: u8 = 5
+
+pub const LEAF_INDEX: u8 = 10
+
+pub const LEAF_TABLE: u8 = 13
+
+pub type Feature =
+    Utf16
+    | FormatVersion
+    | WriteAheadLog
+    | HotJournal
+    | PageCount
+    | Statement
+    | Expression
+
+pub type Fault =
+    NotADatabase
+    | Corrupt(page: u32)
+    | Unsupported(Feature)
+    | Io(IoError)
+    | IntegerOverflow
+    | TooBig
+    | BadFunctionArgument
+    | Interrupted
+    | Syntax(at: u32)
+    | Unknown(at: u32)
+    | Schema
+    | Misuse
+
+pub type Encoding = Utf8 | Utf16Le | Utf16Be
+
+pub type Header {
+    page_size: u64,
+    reserved: u64,
+    usable: u64,
+    page_count: u64,
+    change_counter: u32,
+    freelist_trunk: u32,
+    freelist_count: u32,
+    schema_cookie: u32,
+    schema_format: u32,
+    encoding: Encoding,
+    wal: bool
+}
+
+pub type Frame {
+    page: u32,
+    pins: u32,
+    next: u32,
+    cells: u32,
+    array: u32,
+    kind: u8,
+    used: bool,
+    low: i64,
+    high: i64,
+    scale: f64
+}
+
+pub type Pager {
+    file: HostFile,
+    header: Header,
+    mem: Bytes,
+    page: Bytes,
+    frames: List[Frame],
+    buckets: List[u32],
+    mask: u32,
+    shift: u64,
+    hand: u64,
+    limit: u64,
+    usable: u64,
+    page_count: u32,
+    reads: u64
+}
+
+const MAGIC: Inline[
+    u8,
+    16,
+] = [83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0]
+
+pub fn parse_header(raw: Bytes, file_size: u64) -> Result[Header, Fault] {
+    if list.len(raw) < 100 {
+        return Error(NotADatabase)
+    }
+    for i in 0u64 .. 16 {
+        if raw[i] != MAGIC[i] {
+            return Error(NotADatabase)
+        }
+    }
+    let coded: u16 = list.word_be(raw, 16)
+    let page_size: u64 = if coded == 1 {
+        65536
+    } else {
+        int.widen(coded)
+    }
+    if page_size < 512 || !int.is_power_of_two(page_size) {
+        return Error(NotADatabase)
+    }
+    let reserved: u64 = int.widen(raw[20])
+    let usable = page_size - reserved
+    if usable < 480 || raw[21] != 64 || raw[22] != 32 || raw[23] != 32 {
+        return Error(NotADatabase)
+    }
+    if raw[19] > 2 || raw[19] == 0 {
+        return Error(Unsupported(FormatVersion))
+    }
+    let change_counter: u32 = list.word_be(raw, 24)
+    let stated: u32 = list.word_be(raw, 28)
+    let valid_for: u32 = list.word_be(raw, 92)
+    let actual = file_size / page_size
+    let page_count = if stated != 0 && change_counter == valid_for {
+        int.widen(stated)
+    } else {
+        actual
+    }
+    if page_count == 0 || page_count > actual {
+        return Error(Corrupt(page: 1))
+    }
+    if page_count >= 0xffff_fffe {
+        return Error(Unsupported(PageCount))
+    }
+    let schema_format: u32 = list.word_be(raw, 44)
+    if schema_format > 4 {
+        return Error(Unsupported(FormatVersion))
+    }
+    let coding: u32 = list.word_be(raw, 56)
+    let encoding = if coding == 0 || coding == 1 {
+        Utf8
+    } else if coding == 2 {
+        Utf16Le
+    } else if coding == 3 {
+        Utf16Be
+    } else {
+        return Error(Corrupt(page: 1))
+    }
+    Ok(Header(
+        page_size: page_size,
+        reserved: reserved,
+        usable: usable,
+        page_count: page_count,
+        change_counter: change_counter,
+        freelist_trunk: list.word_be(raw, 32),
+        freelist_count: list.word_be(raw, 36),
+        schema_cookie: list.word_be(raw, 40),
+        schema_format: schema_format,
+        encoding: encoding,
+        wal: raw[19] == 2,
+    ))
+}
+
+pub fn read_header(mut file: HostFile) -> Result[Header, Fault] waits {
+    let stat = host.stat_file(mut file) ?=> Io
+    let mut raw: Bytes = list.with_capacity(100)
+    read_full(mut file, 0, mut raw)?
+    parse_header(raw, stat.size)
+}
+
+fn read_full(mut file: HostFile, at: u64, mut out: Bytes) -> Result[(), Fault] waits {
+    while list.len(out) < list.capacity(out) {
+        let n = host.read_at(mut file, at + list.len(out), mut out) ?=> Io
+        if n == 0 {
+            return Ok(())
+        }
+    }
+    Ok(())
+}
+
+pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Pager, Fault] waits {
+    let mut file = take file
+    let header = read_header(mut file)?
+    match header.encoding {
+        Utf8 => {},
+        Utf16Le | Utf16Be => return Error(Unsupported(Utf16)),
+    }
+    if header.wal {
+        return Error(Unsupported(WriteAheadLog))
+    }
+    let limit = std.order.min(std.order.max(cache_bytes / header.page_size, 16), 0x0fff_ffff)
+    let slots = int.next_power_of_two(limit * 2)
+    let mut buckets: List[u32] = list.with_capacity(slots)
+    list.fill(mut buckets, slots, NONE)
+    let reach = std.order.min(limit, header.page_count + 1)
+    Ok(Pager(
+        file: take file,
+        header: header,
+        mem: list.with_capacity(reach * header.page_size + PADDING),
+        page: list.with_capacity(header.page_size),
+        frames: list.with_capacity(reach),
+        buckets: take buckets,
+        mask: int.truncate(slots - 1),
+        shift: int.widen(int.trailing_zeros(header.page_size)),
+        hand: 0,
+        limit: limit,
+        usable: header.usable,
+        page_count: int.truncate(header.page_count),
+        reads: 0,
+    ))
+}
+
+pub fn refresh(mut p: Pager) -> Result[bool, Fault] waits {
+    let header = read_header(mut p.file)?
+    if header.change_counter == p.header.change_counter
+        && header.page_count == p.header.page_count {
+        return Ok(false)
+    }
+    if header.page_size != p.header.page_size || header.usable != p.header.usable {
+        return Error(Corrupt(page: 1))
+    }
+    match header.encoding {
+        Utf8 => {},
+        Utf16Le | Utf16Be => return Error(Unsupported(Utf16)),
+    }
+    p.header = header
+    p.page_count = int.truncate(header.page_count)
+    let slots = list.len(p.buckets)
+    list.clear(mut p.buckets)
+    list.fill(mut p.buckets, slots, NONE)
+    list.clear(mut p.frames)
+    list.clear(mut p.mem)
+    p.hand = 0
+    Ok(true)
+}
+
+pub fn fetch(mut p: Pager, page: u32) -> Result[u32, Fault] waits {
+    let mut f = p.buckets[int.widen(page & p.mask)]
+    while f != NONE {
+        let at: u64 = int.widen(f)
+        if p.frames[at].page == page {
+            p.frames[at].used = true
+            return Ok(f)
+        }
+        f = p.frames[at].next
+    }
+    load(mut p, page)
+}
+
+pub fn base(p: Pager, frame: u32) -> u64 noalloc {
+    let f: u64 = int.widen(frame)
+    f << p.shift
+}
+
+pub fn pin(mut p: Pager, frame: u32) noalloc {
+    p.frames[int.widen(frame)].pins += 1
+}
+
+pub fn unpin(mut p: Pager, frame: u32) noalloc {
+    if frame != NONE {
+        p.frames[int.widen(frame)].pins -= 1
+    }
+}
+
+pub fn free_pages(mut p: Pager) -> Result[u32, Fault] waits {
+    let mut trunk = p.header.freelist_trunk
+    let mut seen: u32 = 0
+    while trunk != 0 {
+        if seen >= p.header.freelist_count {
+            return Error(Corrupt(page: trunk))
+        }
+        let frame = fetch(mut p, trunk)?
+        let at = base(p, frame)
+        let next: u32 = list.word_be(p.mem, at)
+        let leaves: u32 = list.word_be(p.mem, at + 4)
+        let held: u64 = int.widen(leaves)
+        if held > p.usable / 4 - 2 {
+            return Error(Corrupt(page: trunk))
+        }
+        for i in 0 .. held {
+            let leaf: u32 = list.word_be(p.mem, at + 8 + i * 4)
+            if leaf < 2 || leaf > p.page_count {
+                return Error(Corrupt(page: trunk))
+            }
+        }
+        seen += 1 + leaves
+        trunk = next
+    }
+    if seen == p.header.freelist_count {
+        Ok(seen)
+    } else {
+        Error(Corrupt(page: 1))
+    }
+}
+
+fn victim(mut p: Pager) -> Option[u64] noalloc {
+    let n = list.len(p.frames)
+    let mut looked: u64 = 0
+    while looked < n * 2 {
+        let at = p.hand
+        p.hand = if at + 1 == n {
+            0
+        } else {
+            at + 1
+        }
+        if p.frames[at].pins == 0 {
+            if !p.frames[at].used {
+                return Some(at)
+            }
+            p.frames[at].used = false
+        }
+        looked += 1
+    }
+    None
+}
+
+fn unlink(mut p: Pager, at: u64) noalloc {
+    let page = p.frames[at].page
+    let id: u32 = int.truncate(at)
+    let slot: u64 = int.widen(page & p.mask)
+    let mut f = p.buckets[slot]
+    if f == id {
+        p.buckets[slot] = p.frames[at].next
+        return
+    }
+    while f != NONE {
+        let here: u64 = int.widen(f)
+        let next = p.frames[here].next
+        if next == id {
+            p.frames[here].next = p.frames[at].next
+            return
+        }
+        f = next
+    }
+}
+
+fn pointers_fit(page: Bytes, array: u64, cells: u64, usable: u64) -> bool noalloc {
+    let low = array + cells * 2
+    if low > usable {
+        return false
+    }
+    let mut sound = true
+    for i in 0 .. cells {
+        let offset: u16 = list.word_be(page, array + i * 2)
+        let at: u64 = int.widen(offset)
+        if at < low || at + 4 > usable {
+            sound = false
+        }
+    }
+    sound
+}
+
+cold fn load(mut p: Pager, page: u32) -> Result[u32, Fault] waits {
+    if page == 0 || page > p.page_count {
+        return Error(Corrupt(page: page))
+    }
+    let size = p.header.page_size
+    list.clear(mut p.page)
+    let number: u64 = int.widen(page)
+    read_full(mut p.file, (number - 1) * size, mut p.page)?
+    if list.len(p.page) != size {
+        return Error(Corrupt(page: page))
+    }
+    p.reads += 1
+    let blank = Frame(
+        page: page,
+        pins: 0,
+        next: NONE,
+        cells: 0,
+        array: 0,
+        kind: 0,
+        used: true,
+        low: 0,
+        high: 0,
+        scale: 0.0,
+    )
+    let mut found: Option[u64] = None
+    if list.len(p.frames) >= p.limit {
+        found = victim(mut p)
+    }
+    let at = match found {
+        Some(at) => {
+            unlink(mut p, at)
+            list.copy_from_slice(mut p.mem, at * size, p.page)
+            at
+        },
+        None => {
+            let at = list.len(p.frames)
+            list.push(mut p.frames, blank)
+            list.truncate(mut p.mem, at * size)
+            list.append(mut p.mem, p.page)
+            list.fill(mut p.mem, PADDING, 0)
+            at
+        },
+    }
+    let head: u64 = if page == 1 {
+        100
+    } else {
+        0
+    }
+    let kind = p.page[head]
+    let interior = kind == INTERIOR_INDEX || kind == INTERIOR_TABLE
+    let leaf = kind == LEAF_INDEX || kind == LEAF_TABLE
+    let cells: u16 = list.word_be(p.page, head + 3)
+    let array = head
+        + if interior {
+            12
+        } else {
+            8
+        }
+    let sound = (interior || leaf) && pointers_fit(p.page, array, int.widen(cells), p.usable)
+    let slot: u64 = int.widen(page & p.mask)
+    let id: u32 = int.truncate(at)
+    let mut low: i64 = 0
+    let mut high: i64 = 0
+    let mut scale: f64 = 0.0
+    if sound && cells > 0 && (kind == LEAF_TABLE || kind == INTERIOR_TABLE) {
+        let body = at * size
+        let table = list.slice(p.mem, body, body + p.usable + SLACK)
+        low = record.rowid_at(table, array, leaf, 0)
+        high = record.rowid_at(table, array, leaf, int.widen(cells) - 1)
+        if low < 0 || high < low || high > record.NARROW {
+            scale = -1.0
+        } else if high > low {
+            let steps: i64 = int.widen(cells - 1)
+            scale = float.from_int(steps) / float.from_int(high - low)
+        }
+    }
+    p.frames[
+        at
+    ] = Frame(
+        page: page,
+        pins: 0,
+        next: p.buckets[slot],
+        cells: int.widen(cells),
+        array: int.truncate(array),
+        kind: if sound {
+            kind
+        } else {
+            0
+        },
+        used: true,
+        low: low,
+        high: high,
+        scale: scale,
+    )
+    p.buckets[slot] = id
+    Ok(id)
+}

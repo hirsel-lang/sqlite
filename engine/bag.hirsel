@@ -1,0 +1,600 @@
+pub const NONE: u32 = 0xffff_ffff
+
+const MIX: u64 = 0x9e37_79b9_7f4a_7c15
+
+pub type Bag {
+    width: u64,
+    rows: u64,
+    cells: List[record.Reg],
+    fields: List[record.Field],
+    hashes: List[u64],
+    heads: List[u32],
+    next: List[u32],
+    start: List[u32],
+    follow: List[u32],
+    order: List[u32],
+    sorted: bool,
+    limit: u64,
+    kept: bool,
+    nulls: bool,
+    at: u64
+}
+
+pub fn bag(width: u64, fields: List[record.Field]) -> Bag {
+    Bag(
+        width: width,
+        rows: 0,
+        cells: list.new(),
+        fields: clone(fields),
+        hashes: list.new(),
+        heads: list.new(),
+        next: list.new(),
+        start: list.new(),
+        follow: list.new(),
+        order: list.new(),
+        sorted: false,
+        limit: int.U64_MAX,
+        kept: false,
+        nulls: false,
+        at: 0,
+    )
+}
+
+pub fn clear(mut b: Bag, mut text: Bytes) {
+    b.rows = 0
+    list.clear(mut b.cells)
+    list.clear(mut b.hashes)
+    list.clear(mut b.heads)
+    list.clear(mut b.next)
+    list.clear(mut b.start)
+    list.clear(mut b.follow)
+    list.clear(mut b.order)
+    b.sorted = false
+    b.kept = false
+    b.nulls = false
+    b.at = 0
+    list.clear(mut text)
+}
+
+pub fn row_at(b: Bag, i: u64) -> u64 noalloc {
+    if b.sorted {
+        int.widen(b.order[i])
+    } else {
+        i
+    }
+}
+
+fn mix(h: u64, x: u64) -> u64 noalloc {
+    let y = int.wrapping_mul(h ^ x, MIX)
+    y ^ (y >> 32)
+}
+
+fn hash_text(z: Bytes, collation: u32, seed: u64) -> u64 noalloc {
+    let mut n = if collation == record.RTRIM {
+        record.trimmed(z)
+    } else {
+        list.len(z)
+    }
+    let size = n
+    let mut h = seed
+    let mut i: u64 = 0
+    if collation != record.NOCASE {
+        while i + 8 <= n {
+            h = mix(h, list.word_le(z, i))
+            i += 8
+        }
+    }
+    let mut tail: u64 = 0
+    while i < n {
+        if collation == record.NOCASE && z[i] == 0 {
+            break
+        }
+        tail = (tail << 8)
+            | int.widen(
+                if collation == record.NOCASE {
+                    record.fold(z[i])
+                } else {
+                    z[i]
+                },
+            )
+        i += 1
+        if i & 7 == 0 {
+            h = mix(h, tail)
+            tail = 0
+        }
+    }
+    mix(mix(h, tail), size)
+}
+
+fn hash_reg(r: record.Reg, text: Bytes, collation: u32, seed: u64) -> u64 noalloc {
+    if r.tag == record.INTEGER {
+        return mix(seed, r.bits)
+    }
+    if r.tag == record.REAL {
+        let x = record.as_real(r)
+        let i = number.real_to_int(x)
+        let back: f64 = float.from_int(i)
+        return mix(
+            seed,
+            if float.eq(back, x) {
+                int.truncate(i)
+            } else {
+                r.bits
+            },
+        )
+    }
+    if r.tag == record.NULL {
+        return mix(seed, 0x5bd1_e995)
+    }
+    hash_text(
+        list.slice(text, r.bits, r.bits + int.widen(r.len)),
+        if r.tag == record.TEXT {
+            collation
+        } else {
+            record.BINARY
+        },
+        seed + int.widen(r.tag),
+    )
+}
+
+pub fn hash(
+    row: List[record.Reg],
+    text: Bytes,
+    fields: List[record.Field],
+    from: u64,
+) -> u64 noalloc {
+    let mut h: u64 = 0
+    for i in 0 .. list.len(fields) {
+        h = hash_reg(row[from + i], text, fields[i].collation, h)
+    }
+    h
+}
+
+fn same_keys(
+    b: Bag,
+    text: Bytes,
+    row: u64,
+    other: List[record.Reg],
+    other_text: Bytes,
+) -> bool noalloc {
+    let from = row * b.width
+    for i in 0 .. list.len(b.fields) {
+        match record.order(b.cells[from + i], text, other[i], other_text, b.fields[i].collation) {
+            Equal => {},
+            Less | Greater => return false,
+        }
+    }
+    true
+}
+
+pub fn holds(
+    b: Bag,
+    text: Bytes,
+    row: u64,
+    other: List[record.Reg],
+    other_text: Bytes,
+) -> bool noalloc {
+    row < b.rows && same_keys(b, text, row, other, other_text)
+}
+
+pub fn find(
+    b: Bag,
+    text: Bytes,
+    other: List[record.Reg],
+    other_text: Bytes,
+    h: u64,
+) -> u32 noalloc {
+    if list.is_empty(b.heads) {
+        return NONE
+    }
+    let mut at = b.heads[h & (list.len(b.heads) - 1)]
+    while at != NONE {
+        let row: u64 = int.widen(at)
+        if b.hashes[row] == h && same_keys(b, text, row, other, other_text) {
+            return at
+        }
+        at = b.next[row]
+    }
+    NONE
+}
+
+fn link(mut b: Bag, row: u64) noalloc {
+    let k = b.hashes[row] & (list.len(b.heads) - 1)
+    b.next[row] = b.heads[k]
+    b.heads[k] = int.truncate(row)
+}
+
+pub fn insert(mut b: Bag, mut text: Bytes, row: List[record.Reg], source: Bytes, h: u64) {
+    push(mut b, mut text, row, source)
+    list.push(mut b.hashes, h)
+    list.push(mut b.next, NONE)
+    if b.rows > list.len(b.heads) {
+        let room = std.order.max(list.len(b.heads) * 2, 16)
+        list.clear(mut b.heads)
+        list.fill(mut b.heads, room, NONE)
+        for i in 0 .. b.rows {
+            link(mut b, i)
+        }
+    } else {
+        link(mut b, b.rows - 1)
+    }
+}
+
+pub fn push(mut b: Bag, mut text: Bytes, row: List[record.Reg], source: Bytes) {
+    for r in row {
+        if r.tag >= record.TEXT {
+            let at = list.len(text)
+            list.append(mut text, list.slice(source, r.bits, r.bits + int.widen(r.len)))
+            list.push(mut b.cells, record.Reg(tag: r.tag, len: r.len, bits: at))
+        } else {
+            if r.tag == record.NULL {
+                b.nulls = true
+            }
+            list.push(mut b.cells, r)
+        }
+    }
+    b.rows += 1
+}
+
+pub fn put(mut b: Bag, mut text: Bytes, row: u64, column: u64, r: record.Reg, source: Bytes) {
+    let mut x = r
+    if r.tag >= record.TEXT {
+        let wide: u64 = int.widen(r.len)
+        let old = b.cells[row * b.width + column]
+        if old.tag >= record.TEXT && old.len >= r.len {
+            x.bits = old.bits
+            list.copy_from_slice(mut text, old.bits, list.slice(source, r.bits, r.bits + wide))
+        } else {
+            x.bits = list.len(text)
+            list.append(mut text, list.slice(source, r.bits, r.bits + wide))
+        }
+    }
+    b.cells[row * b.width + column] = x
+}
+
+fn order_rows(b: Bag, text: Bytes, x: u32, y: u32, from: u64) -> Order noalloc {
+    let i = int.widen(x) * b.width
+    let j = int.widen(y) * b.width
+    for k in from .. list.len(b.fields) {
+        match record.order(b.cells[i + k], text, b.cells[j + k], text, b.fields[k].collation) {
+            Equal => {},
+            Less => return if b.fields[k].descending {
+                Greater
+            } else {
+                Less
+            },
+            Greater => return if b.fields[k].descending {
+                Less
+            } else {
+                Greater
+            },
+        }
+    }
+    Equal
+}
+
+fn order_new(b: Bag, text: Bytes, x: u64, row: List[record.Reg], source: Bytes) -> Order noalloc {
+    let i = x * b.width
+    for k in 0 .. list.len(b.fields) {
+        match record.order(b.cells[i + k], text, row[k], source, b.fields[k].collation) {
+            Equal => {},
+            Less => return if b.fields[k].descending {
+                Greater
+            } else {
+                Less
+            },
+            Greater => return if b.fields[k].descending {
+                Less
+            } else {
+                Greater
+            },
+        }
+    }
+    Equal
+}
+
+fn prefix(r: record.Reg, text: Bytes, collation: u32) -> u64 noalloc {
+    if r.tag == record.NULL {
+        return 0
+    }
+    if r.tag < record.TEXT {
+        let x: f64 = if r.tag == record.REAL {
+            record.as_real(r)
+        } else {
+            float.from_int(record.as_integer(r))
+        }
+        let bits = float.to_bits64(x + 0.0)
+        let ordered = if bits >> 63 == 1 {
+            ~bits
+        } else {
+            bits | (1u64 << 63)
+        }
+        return (1u64 << 62) | (ordered >> 2)
+    }
+    let z = list.slice(text, r.bits, r.bits + int.widen(r.len))
+    let how = if r.tag == record.TEXT {
+        collation
+    } else {
+        record.BINARY
+    }
+    let mut n = if how == record.RTRIM {
+        record.trimmed(z)
+    } else {
+        list.len(z)
+    }
+    let mut x: u64 = 0
+    for i in 0u64 .. 8 {
+        let b = if i < n {
+            z[i]
+        } else {
+            0
+        }
+        if b == 0 && how == record.NOCASE {
+            n = 0
+        }
+        x = (x << 8)
+            | int.widen(
+                if how == record.NOCASE {
+                    record.fold(b)
+                } else {
+                    b
+                },
+            )
+    }
+    (
+        if r.tag == record.TEXT {
+            2u64 << 62
+        } else {
+            3u64 << 62
+        }
+    )
+        | (x >> 2)
+}
+
+pub fn sort(mut b: Bag, text: Bytes) {
+    if b.sorted {
+        return
+    }
+    b.sorted = true
+    list.clear(mut b.order)
+    if b.rows == 0 {
+        return
+    }
+    if list.is_empty(b.fields) {
+        for i in 0 .. b.rows {
+            list.push(mut b.order, int.truncate(i))
+        }
+        return
+    }
+    let mut whole = true
+    for i in 0 .. b.rows {
+        if b.cells[i * b.width].tag != record.INTEGER {
+            whole = false
+            break
+        }
+    }
+    let down = b.fields[0].descending
+    let mut keys: List[Ranked] = list.with_capacity(b.rows)
+    for i in 0 .. b.rows {
+        let r = b.cells[i * b.width]
+        let x = if whole {
+            r.bits ^ (1u64 << 63)
+        } else {
+            prefix(r, text, b.fields[0].collation)
+        }
+        list.push(
+            mut keys,
+            Ranked(
+                key: if down {
+                    ~x
+                } else {
+                    x
+                },
+                row: i,
+            ),
+        )
+    }
+    rank(mut keys)
+    for k in keys {
+        list.push(mut b.order, int.truncate(k.row))
+    }
+    if whole && list.len(b.fields) == 1 {
+        return
+    }
+    let mut from: u64 = 0
+    while from < b.rows {
+        let mut to = from + 1
+        while to < b.rows && keys[to].key == keys[from].key {
+            to += 1
+        }
+        if to - from > 1 {
+            let mut run: List[u32] = list.new()
+            list.append(mut run, list.slice(b.order, from, to))
+            sort_run(b, text, mut run, 0)
+            list.copy_from_slice(mut b.order, from, run)
+        }
+        from = to
+    }
+}
+
+type Ranked {
+    key: u64,
+    row: u64
+}
+
+fn rank(mut keys: List[Ranked]) {
+    let n = list.len(keys)
+    let mut varied: u64 = 0
+    let mut rising = true
+    for i in 1 .. n {
+        varied = varied | (keys[i].key ^ keys[0].key)
+        if keys[i].key < keys[i - 1].key {
+            rising = false
+        }
+    }
+    if rising {
+        return
+    }
+    if n < 200 {
+        list.sort_stable(
+            mut keys,
+            fn(x: Ranked, y: Ranked) -> Order {
+                if x.key < y.key {
+                    Less
+                } else if x.key > y.key {
+                    Greater
+                } else {
+                    Equal
+                }
+            },
+        )
+        return
+    }
+    let mut other: List[Ranked] = list.new()
+    list.fill(mut other, n, Ranked(key: 0, row: 0))
+    let mut counts: List[u64] = list.new()
+    let mut shift: u64 = 0
+    while shift < 64 {
+        if (varied >> shift) & 2047 != 0 {
+            list.clear(mut counts)
+            list.fill(mut counts, 2048, 0)
+            for k in keys {
+                counts[(k.key >> shift) & 2047] += 1
+            }
+            let mut sum: u64 = 0
+            for d in 0u64 .. 2048 {
+                let c = counts[d]
+                counts[d] = sum
+                sum += c
+            }
+            for k in keys {
+                let d = (k.key >> shift) & 2047
+                other[counts[d]] = k
+                counts[d] += 1
+            }
+            other = core.replace(mut keys, take other)
+        }
+        shift += 11
+    }
+}
+
+fn sort_run(b: Bag, text: Bytes, mut run: List[u32], from: u64) {
+    if list.len(run) == 2 {
+        match order_rows(b, text, run[0], run[1], from) {
+            Greater => list.swap(mut run, 0, 1),
+            Less | Equal => {},
+        }
+        return
+    }
+    list.sort_stable(
+        mut run,
+        fn(x: u32, y: u32) -> Order {
+            order_rows(b, text, x, y, from)
+        },
+    )
+}
+
+fn trim(mut b: Bag, mut text: Bytes) {
+    b.sorted = false
+    sort(mut b, text)
+    let mut cells: List[record.Reg] = list.new()
+    let mut kept: Bytes = list.new()
+    let n = std.order.min(b.rows, b.limit)
+    for i in 0 .. n {
+        let row: u64 = int.widen(b.order[i])
+        for k in 0 .. b.width {
+            let r = b.cells[row * b.width + k]
+            if r.tag >= record.TEXT {
+                let at = list.len(kept)
+                list.append(mut kept, list.slice(text, r.bits, r.bits + int.widen(r.len)))
+                list.push(mut cells, record.Reg(tag: r.tag, len: r.len, bits: at))
+            } else {
+                list.push(mut cells, r)
+            }
+        }
+    }
+    b.cells = cells
+    text = kept
+    b.rows = n
+    list.clear(mut b.order)
+    b.sorted = false
+    b.kept = n == b.limit
+}
+
+pub fn offer(mut b: Bag, mut text: Bytes, row: List[record.Reg], source: Bytes) {
+    if b.limit == 0 {
+        return
+    }
+    if b.kept {
+        match order_new(b, text, b.limit - 1, row, source) {
+            Greater => {},
+            Less | Equal => return,
+        }
+    }
+    push(mut b, mut text, row, source)
+    if b.rows >= b.limit && b.rows - b.limit > b.limit + 64 {
+        trim(mut b, mut text)
+    }
+}
+
+pub fn settle(mut b: Bag, mut text: Bytes) {
+    if b.limit != int.U64_MAX && b.rows > b.limit {
+        trim(mut b, mut text)
+    }
+    sort(mut b, text)
+}
+
+pub fn index(mut b: Bag, text: Bytes, tie: List[record.Field]) {
+    let mut row: List[record.Reg] = list.new()
+    let keys = list.len(b.fields)
+    let mut tail: List[u32] = list.new()
+    let mut size: u64 = 16
+    while size < b.rows {
+        size = size * 2
+    }
+    list.clear(mut b.heads)
+    list.fill(mut b.heads, size, NONE)
+    list.fill(mut b.next, b.rows, NONE)
+    list.fill(mut b.start, b.rows, NONE)
+    list.fill(mut b.follow, b.rows, NONE)
+    list.fill(mut b.hashes, b.rows, 0)
+    list.fill(mut tail, b.rows, NONE)
+    let mut shared: List[u32] = list.new()
+    for i in 0 .. b.rows {
+        list.clear(mut row)
+        list.append(mut row, list.slice(b.cells, i * b.width, i * b.width + keys))
+        let h = hash(row, text, b.fields, 0)
+        b.hashes[i] = h
+        let head = find(b, text, row, text, h)
+        if head == NONE {
+            b.start[i] = int.truncate(i)
+            tail[i] = int.truncate(i)
+            link(mut b, i)
+        } else {
+            let k: u64 = int.widen(head)
+            if tail[k] == head {
+                list.push(mut shared, head)
+            }
+            b.follow[int.widen(tail[k])] = int.truncate(i)
+            tail[k] = int.truncate(i)
+        }
+    }
+    let held = clone(b.fields)
+    list.append(mut b.fields, tie)
+    let mut run: List[u32] = list.new()
+    for head in shared {
+        list.clear(mut run)
+        let mut at = head
+        while at != NONE {
+            list.push(mut run, at)
+            at = b.follow[int.widen(at)]
+        }
+        sort_run(b, text, mut run, keys)
+        b.start[int.widen(head)] = run[0]
+        for i in 1 .. list.len(run) {
+            b.follow[int.widen(run[i - 1])] = run[i]
+        }
+        b.follow[int.widen(run[list.len(run) - 1])] = NONE
+    }
+    b.fields = held
+}

@@ -1,0 +1,3809 @@
+pub const IN: u32 = 1
+
+pub const EQ: u32 = 2
+
+pub const LT: u32 = 4
+
+pub const LE: u32 = 8
+
+pub const GT: u32 = 16
+
+pub const GE: u32 = 32
+
+pub const IS: u32 = 64
+
+pub const ISNULL: u32 = 128
+
+const ALL: u32 = 255
+
+pub type Clause {
+    expr: u32,
+    all: u64,
+    right: u64,
+    cursor: u32,
+    column: u32,
+    op: u32,
+    value: u32,
+    parent: u32,
+    outer: u32,
+    virtual: bool,
+    not_null: bool,
+    like: bool,
+    small: bool,
+    pattern: u32,
+    equivalent: bool,
+    other_cursor: u32,
+    other_column: u32,
+    affinity: u32,
+    collation: u32,
+    size: i64,
+    either: u32
+}
+
+type Part {
+    whole: bool,
+    cursor: u32,
+    base: u64,
+    clauses: List[Clause]
+}
+
+type Either {
+    mask: u64,
+    parts: List[Part]
+}
+
+type Cost {
+    prereq: u64,
+    run: i64,
+    out: i64
+}
+
+pub type Loop {
+    source: u32,
+    own: u64,
+    prereq: u64,
+    index: u32,
+    rowid: bool,
+    automatic: bool,
+    covering: bool,
+    one: bool,
+    equals: bool,
+    nulls: bool,
+    ins: bool,
+    bottom: bool,
+    top: bool,
+    equal: u32,
+    setup: i64,
+    run: i64,
+    out: i64,
+    sort: u32,
+    either: u32,
+    apart: bool,
+    terms: List[u32]
+}
+
+pub type Input {
+    from_at: u32,
+    from_len: u32,
+    filter: u32,
+    late: u32,
+    order: List[ast.Term],
+    distinct: List[u32],
+    rows: List[i64],
+    correlated: List[bool],
+    kinds: List[ast.Join],
+    limit: i64,
+    items: u32,
+    outside: i64,
+    grouping: bool,
+    follows: bool,
+    singles: bool,
+    extreme: bool
+}
+
+pub type Branch {
+    from_at: u32,
+    from_len: u32,
+    source: u32,
+    ready: u64,
+    used: List[u32],
+    kinds: List[ast.Join],
+    outside: i64
+}
+
+pub type Unique: key = Unproven | Redundant | Ordered
+
+pub type Plan {
+    clauses: List[Clause],
+    levels: List[Loop],
+    backward: u64,
+    ordered: bool,
+    distinct: Unique,
+    rows: i64
+}
+
+type Builder {
+    from_at: u32,
+    from_len: u32,
+    clauses: List[Clause],
+    base: u64,
+    loops: List[Loop],
+    order: List[ast.Term],
+    used: List[List[u32]],
+    rows: List[i64],
+    correlated: List[bool],
+    kinds: List[ast.Join],
+    limit: i64,
+    wants_distinct: bool,
+    by_distinct: bool,
+    grouping: bool,
+    singles: bool,
+    extreme: bool,
+    items: u32,
+    star: bool,
+    only: u32,
+    alone: bool,
+    fixed: u64,
+    exists: u64,
+    disjunctive: bool,
+    eithers: List[Either],
+    near: u64,
+    inside: bool,
+    shift: u64,
+    costs: List[Cost]
+}
+
+fn log_depth(n: i64) -> i64 noalloc {
+    if n <= 10 {
+        0
+    } else {
+        value.log_estimate(int.truncate(n)) - 33
+    }
+}
+
+fn bit(i: u32) -> u64 noalloc {
+    1u64 << int.widen(i)
+}
+
+pub fn blank(expr: u32, outer: u32) -> Clause noalloc {
+    Clause(
+        expr: expr,
+        all: 0,
+        right: 0,
+        cursor: ast.NONE,
+        column: 0,
+        op: 0,
+        value: ast.NONE,
+        parent: ast.NONE,
+        outer: outer,
+        virtual: false,
+        not_null: false,
+        like: false,
+        small: false,
+        pattern: 0,
+        equivalent: false,
+        other_cursor: ast.NONE,
+        other_column: 0,
+        affinity: 0,
+        collation: 0,
+        size: 0,
+        either: ast.NONE,
+    )
+}
+
+fn usage(t: ast.Tree, b: Builder, id: u32) -> u64 {
+    resolve.usage(t, id, b.from_at, b.from_len) & ~(b.fixed)
+}
+
+pub fn split(t: ast.Tree, id: u32, outer: u32, mut out: List[Clause]) {
+    if id == ast.NONE {
+        return
+    }
+    if let Binary(op, a, b) = ast.node(t, id) {
+        if op == And {
+            split(t, a, outer, mut out)
+            split(t, b, outer, mut out)
+            return
+        }
+    }
+    list.push(mut out, blank(id, outer))
+}
+
+fn skip_collate(t: ast.Tree, id: u32) -> u32 noalloc {
+    let mut at = id
+    while let Collate(a, collation: _) | Fixed(a, b: _) = ast.node(t, at) {
+        at = a
+    }
+    at
+}
+
+fn fixed(t: ast.Tree, id: u32) -> bool noalloc {
+    let mut at = id
+    while let Collate(a, collation: _) = ast.node(t, at) {
+        at = a
+    }
+    if let Fixed(..) = ast.node(t, at) {
+        true
+    } else {
+        false
+    }
+}
+
+fn column_of(t: ast.Tree, b: Builder, id: u32) -> Option[(u32, u32)] noalloc {
+    let Column(source, column) = ast.node(t, skip_collate(t, id)) else {
+        return None
+    }
+    if source >= b.from_at && source < b.from_at + b.from_len {
+        Some((source - b.from_at, column))
+    } else {
+        None
+    }
+}
+
+fn is_column(t: ast.Tree, id: u32) -> bool noalloc {
+    if let Column(source, column: _) = ast.node(t, skip_collate(t, id)) {
+        !t.sources[int.widen(source)].gathered
+    } else {
+        false
+    }
+}
+
+fn mask_of(op: ast.Operator) -> u32 noalloc {
+    if op == Equal {
+        EQ
+    } else if op == Under {
+        LT
+    } else if op == AtMost {
+        LE
+    } else if op == Over {
+        GT
+    } else if op == AtLeast {
+        GE
+    } else if op == Is {
+        IS
+    } else {
+        0
+    }
+}
+
+fn swapped(op: u32) -> u32 noalloc {
+    if op == LT {
+        GT
+    } else if op == LE {
+        GE
+    } else if op == GT {
+        LT
+    } else if op == GE {
+        LE
+    } else {
+        op
+    }
+}
+
+fn is_small(t: ast.Tree, id: u32) -> bool noalloc {
+    if let Unary(op, a) = ast.node(t, id) {
+        return (op == Negate || op == Plus) && is_small(t, a)
+    }
+    if let Int(value) = ast.node(t, id) {
+        value >= -1 && value <= 1
+    } else {
+        false
+    }
+}
+
+fn numeric(a: u32) -> bool noalloc {
+    a >= parse.AS_NUMERIC
+}
+
+fn compare(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    mut b: Builder,
+    i: u64,
+    op: ast.Operator,
+    left: u32,
+    right: u32,
+) {
+    let left_mask = usage(t, b, left)
+    let right_mask = usage(t, b, right)
+    let mask = mask_of(op)
+    let mut c = b.clauses[i]
+    c.all = left_mask | right_mask
+    c.right = right_mask
+    if mask == 0 {
+        b.clauses[i] = c
+        return
+    }
+    let apart = left_mask & right_mask == 0
+    let a = resolve.affinity(t, s, left)
+    let z = resolve.affinity(t, s, right)
+    c.affinity = resolve.pair_affinity(a, z)
+    c.collation = resolve.pair_collation(t, s, left, right)
+    c.small = (op == Equal || op == Is) && is_small(t, right)
+    let l = column_of(t, b, left)
+    let r = if fixed(t, right) {
+        None
+    } else {
+        column_of(t, b, right)
+    }
+    let equivalence = (op == Equal || op == Is)
+        && c.outer == ast.NONE
+        && (a == z || (numeric(a) && numeric(z)))
+        && !resolve.explicit(t, left)
+        && !resolve.explicit(t, right)
+        && resolve.pair_collation(t, s, right, left) == c.collation
+    if let Some((cursor, column)) = l {
+        c.cursor = cursor
+        c.column = column
+        c.op = if apart {
+            mask
+        } else {
+            0
+        }
+        c.value = right
+        if let Some((x, y)) = r {
+            c.equivalent = equivalence && !fixed(t, right)
+            c.other_cursor = x
+            c.other_column = y
+        }
+    }
+    if (l == None && is_column(t, left) && r != None)
+        || (r == None && is_column(t, right) && !fixed(t, right) && l != None) {
+        let mut d = c
+        let (column, value, other) = if l == None {
+            (r, left, left_mask)
+        } else {
+            (None, left, left_mask)
+        }
+        if let Some((x, y)) = column {
+            d.cursor = x
+            d.column = y
+            d.op = if apart {
+                swapped(mask)
+            } else {
+                0
+            }
+            c.op = mask
+        } else {
+            d.cursor = ast.NONE
+            d.op = swapped(mask)
+        }
+        d.value = value
+        d.right = other
+        d.virtual = true
+        d.parent = int.truncate(i)
+        bind_outer(b.fixed, mut d)
+        list.push(mut b.clauses, d)
+    } else if let Some((cursor, column)) = r {
+        let mut d = c
+        d.cursor = cursor
+        d.column = column
+        d.op = if apart {
+            swapped(mask)
+        } else {
+            0
+        }
+        d.value = left
+        d.right = left_mask
+        d.other_cursor = ast.NONE
+        if let Some((x, y)) = l {
+            d.equivalent = equivalence && !fixed(t, left)
+            d.other_cursor = x
+            d.other_column = y
+            d.virtual = true
+            d.parent = int.truncate(i)
+            bind_outer(b.fixed, mut d)
+            list.push(mut b.clauses, d)
+        } else {
+            c = d
+        }
+    } else if l == None && is_column(t, left) {
+        c.op = mask
+        if is_column(t, right) && !fixed(t, right) {
+            let mut d = c
+            d.op = swapped(mask)
+            d.value = left
+            d.right = left_mask
+            d.virtual = true
+            d.parent = int.truncate(i)
+            bind_outer(b.fixed, mut d)
+            list.push(mut b.clauses, d)
+        }
+    }
+    b.clauses[i] = c
+}
+
+fn add_virtual(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    mut b: Builder,
+    parent: u64,
+    node: ast.Node,
+    linked: bool,
+) -> u64 {
+    let id = ast.add(mut t, node)
+    let mut c = blank(id, b.clauses[parent].outer)
+    c.virtual = true
+    c.parent = if linked {
+        int.truncate(parent)
+    } else {
+        ast.NONE
+    }
+    list.push(mut b.clauses, c)
+    let at = list.len(b.clauses) - 1
+    analyze(mut t, s, mut b, at)
+    at
+}
+
+pub fn in_affinity(t: ast.Tree, s: schema.Schema, left: u32, select: u32) -> u32 noalloc {
+    let a = resolve.affinity(t, s, left)
+    if select == ast.NONE {
+        return if a == parse.NO_AFFINITY {
+            parse.AS_BLOB
+        } else {
+            a
+        }
+    }
+    let q = t.selects[int.widen(select)]
+    resolve.pair_affinity(resolve.affinity(t, s, resolve.item_expr(t, q, 0, 0)), a)
+}
+
+pub fn disjuncts(t: ast.Tree, id: u32, mut out: List[u32]) {
+    if let Binary(op, a, b) = ast.node(t, id) {
+        if op == Or {
+            disjuncts(t, a, mut out)
+            disjuncts(t, b, mut out)
+            return
+        }
+    }
+    list.push(mut out, id)
+}
+
+pub fn arms(t: ast.Tree, id: u32, source: u32) -> List[u32] {
+    let mut parts: List[u32] = list.new()
+    disjuncts(t, id, mut parts)
+    let mut near: List[u32] = list.new()
+    let mut far: List[u32] = list.new()
+    for p in parts {
+        if commuted(t, p, source) {
+            list.push(mut far, p)
+        } else {
+            list.push(mut near, p)
+        }
+    }
+    while let Some(p) = list.pop(mut far) {
+        list.push(mut near, p)
+    }
+    near
+}
+
+fn commuted(t: ast.Tree, id: u32, source: u32) -> bool noalloc {
+    let Binary(op, a, b) = ast.node(t, id) else {
+        return false
+    }
+    if mask_of(op) == 0 {
+        return false
+    }
+    let Column(source: x, column: _) = ast.node(t, skip_collate(t, a)) else {
+        return false
+    }
+    let Column(source: y, column: _) = ast.node(t, skip_collate(t, b)) else {
+        return false
+    }
+    x != source && y == source
+}
+
+fn listed(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64) {
+    let mut parts: List[u32] = list.new()
+    disjuncts(t, b.clauses[i].expr, mut parts)
+    for side in 0u32 .. 2 {
+        let mut subject = ast.NONE
+        let mut how = ast.NONE
+        let mut mixed = false
+        let mut values: List[u32] = list.new()
+        let mut good = true
+        for p in parts {
+            let Binary(op, a, b: z) = ast.node(t, p) else {
+                return
+            }
+            if op != Equal {
+                return
+            }
+            let mut found = false
+            for way in 0u32 .. 2 {
+                let (x, y) = if (way == 0) == (side == 0) {
+                    (a, z)
+                } else {
+                    (z, a)
+                }
+                if found {
+                    continue
+                }
+                if let Some(_) = column_of(t, b, x) {
+                    let bare = skip_collate(t, x)
+                    let right = resolve.affinity(t, s, y)
+                    if usage(t, b, x) & usage(t, b, y) == 0
+                        && (subject == ast.NONE || resolve.same(t, bare, subject))
+                        && (
+                            right == resolve.affinity(t, s, x)
+                                || right == parse.NO_AFFINITY && !resolve.plain_column(t, y)
+                        ) {
+                        let own = resolve.known_collation(t, s, a, z)
+                        mixed = mixed || (subject != ast.NONE && own != how)
+                        how = own
+                        subject = bare
+                        list.push(mut values, y)
+                        found = true
+                    }
+                }
+            }
+            if !found {
+                good = false
+            }
+        }
+        if good && subject != ast.NONE {
+            if mixed {
+                return
+            }
+            if how != ast.NONE && how != resolve.collation(t, s, subject) {
+                subject = ast.add(mut t, Collate(a: subject, collation: how))
+            }
+            let at = ast.links(mut t, values)
+            let _ = add_virtual(
+                mut t,
+                s,
+                mut b,
+                i,
+                InList(a: subject, at: at, len: ast.size(values)),
+                true,
+            )
+            return
+        }
+    }
+}
+
+fn sides(t: ast.Tree, c: Clause) -> (u32, u32) noalloc {
+    let Binary(op: _, a, b) = ast.node(t, c.expr) else {
+        return (ast.NONE, ast.NONE)
+    }
+    if c.value == b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+fn combine(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64, p: Clause, q: Clause) {
+    let low = EQ | LT | LE
+    let high = EQ | GT | GE
+    let both = p.op | q.op
+    if p.not_null
+        || q.not_null
+        || p.equivalent
+        || q.equivalent
+        || p.op & (low | high) == 0
+        || q.op & (low | high) == 0
+        || (both & ~low != 0 && both & ~high != 0) {
+        return
+    }
+    let (a, x) = sides(t, p)
+    let (c, y) = sides(t, q)
+    if a == ast.NONE
+        || c == ast.NONE
+        || !resolve.same(t, a, c)
+        || !resolve.same(t, x, y)
+        || p.collation != q.collation
+        || turned(t, s, p) != turned(t, s, q) {
+        return
+    }
+    let op: ast.Operator = if both == EQ {
+        Equal
+    } else if both == LT {
+        Under
+    } else if both == GT {
+        Over
+    } else if both & (LT | LE) != 0 {
+        AtMost
+    } else {
+        AtLeast
+    }
+    let made = add_virtual(mut t, s, mut b, i, Binary(op: op, a: a, b: x), false)
+    for k in made .. list.len(b.clauses) {
+        b.clauses[k].collation = p.collation
+    }
+}
+
+fn turned(t: ast.Tree, s: schema.Schema, c: Clause) -> bool noalloc {
+    if let Binary(op: _, a, b) = ast.node(t, c.expr) {
+        c.value != b && resolve.pair_collation(t, s, a, b) != resolve.pair_collation(t, s, b, a)
+    } else {
+        false
+    }
+}
+
+fn seen(b: Builder, c: Clause) -> u64 noalloc {
+    if c.cursor == ast.NONE {
+        0
+    } else {
+        bit(c.cursor) & ~(b.fixed)
+    }
+}
+
+fn divide(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64) {
+    let outer = b.clauses[i].outer
+    let mut ids: List[u32] = list.new()
+    disjuncts(t, b.clauses[i].expr, mut ids)
+    let kept = core.replace(mut b.clauses, list.new())
+    for id in ids {
+        list.push(mut b.clauses, blank(id, outer))
+    }
+    b.disjunctive = true
+    for k in 0 .. list.len(ids) {
+        analyze(mut t, s, mut b, list.len(ids) - 1 - k)
+    }
+    b.disjunctive = false
+    let terms = core.replace(mut b.clauses, list.new())
+    let mut parts: List[Part] = list.new()
+    let mut mask = ~(0u64)
+    for k in 0 .. list.len(terms) {
+        let c = terms[k]
+        if mask == 0 {
+            break
+        }
+        if c.op == 0 {
+            split(t, c.expr, outer, mut b.clauses)
+            let base = list.len(b.clauses)
+            for j in 0 .. base {
+                analyze(mut t, s, mut b, base - 1 - j)
+            }
+            let inner = core.replace(mut b.clauses, list.new())
+            let mut own: u64 = 0
+            for x in inner {
+                own = own | seen(b, x)
+            }
+            mask = mask & own
+            list.push(mut parts, Part(whole: true, cursor: ast.NONE, base: base, clauses: inner))
+            continue
+        }
+        let mut copied = false
+        for x in terms {
+            if x.virtual && !c.virtual && x.parent == int.truncate(k) {
+                copied = true
+            }
+        }
+        if !copied {
+            mask = mask
+                & (
+                    seen(b, c)
+                        | if c.virtual {
+                            seen(b, terms[int.widen(c.parent)])
+                        } else {
+                            0
+                        }
+                )
+        }
+        list.push(mut parts, Part(whole: false, cursor: c.cursor, base: 1, clauses: [c]))
+    }
+    b.clauses = kept
+    if mask != 0 && list.len(parts) == 2 {
+        for p in parts[0].clauses {
+            for q in parts[1].clauses {
+                combine(mut t, s, mut b, i, p, q)
+            }
+        }
+    }
+    b.clauses[i].either = ast.size(b.eithers)
+    list.push(mut b.eithers, Either(mask: mask, parts: parts))
+}
+
+fn like_prefix(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64, c: ast.Call) {
+    let subject = ast.link(t, c.at, 1)
+    let is_glob = c.function == Glob
+    let Some(_) = column_of(t, b, subject) else {
+        return
+    }
+    let mut escape: u8 = 0
+    if c.len == 3 {
+        let Text(at: from, len) = ast.node(t, ast.link(t, c.at, 2)) else {
+            return
+        }
+        escape = t.text[int.widen(from)]
+        let wild = if is_glob {
+            escape == b'*' || escape == b'?'
+        } else {
+            escape == b'%' || escape == b'_'
+        }
+        if len != 1 || escape == 0 || wild {
+            return
+        }
+    }
+    let mut prefix: Bytes = list.new()
+    let mut complete = false
+    let Text(at: from, len) = ast.node(t, skip_collate(t, ast.link(t, c.at, 0))) else {
+        return
+    }
+    let z = ast.span(t, ast.Span(at: from, len: len))
+    let n = list.len(z)
+    let mut k: u64 = 0
+    while k < n {
+        let x = z[k]
+        if x == 0
+            || (is_glob && (x == b'*' || x == b'?' || x == b'['))
+            || (!is_glob && (x == b'%' || x == b'_')) {
+            break
+        }
+        let mut next = k + 1
+        if x == escape && next < n && z[next] > 0 && z[next] < 128 {
+            k = next
+            next += 1
+        } else if x >= 128 {
+            let (c, to) = scalar.rune(z, k)
+            if x == 255 || c == 0xfffd {
+                break
+            }
+            next = to
+        }
+        for i in k .. next {
+            list.push(mut prefix, z[i])
+        }
+        k = next
+    }
+    complete = k + 1 == n
+        && z[k]
+            == if is_glob {
+                b'*'
+            } else {
+                b'%'
+            }
+    let n = list.len(prefix)
+    if n == 0 || (n == 1 && k == 1 && prefix[0] == escape && escape != 0) {
+        return
+    }
+    let plain = if let Column(source: _, column: _) = ast.node(t, subject) {
+        true
+    } else {
+        false
+    }
+    if (!plain || resolve.affinity(t, s, subject) != parse.AS_TEXT) && numeral(prefix) {
+        return
+    }
+    let mut low: Bytes = list.new()
+    let mut high: Bytes = list.new()
+    for x in prefix {
+        list.push(
+            mut low,
+            if !is_glob && x >= b'a' && x <= b'z' {
+                x - 32
+            } else {
+                x
+            },
+        )
+        list.push(
+            mut high,
+            if is_glob {
+                x
+            } else {
+                record.fold(x)
+            },
+        )
+    }
+    if !is_glob && high[n - 1] == 64 {
+        complete = false
+    }
+    let mut last = n - 1
+    while high[last] == 0xbf && last > 0 {
+        high[last] = 0x80
+        last -= 1
+    }
+    high[last] = if !is_glob && high[last] == 64 {
+        b'a'
+    } else {
+        high[last] + 1
+    }
+    let how = if is_glob {
+        record.BINARY
+    } else {
+        record.NOCASE
+    }
+    let first = ast.size(t.text)
+    list.append(mut t.text, low)
+    let second = ast.size(t.text)
+    list.append(mut t.text, high)
+    let bare = skip_collate(t, subject)
+    let left = ast.add(mut t, Collate(a: bare, collation: how))
+    let bottom = ast.add(mut t, Text(at: first, len: int.truncate(n)))
+    let top = ast.add(mut t, Text(at: second, len: int.truncate(n)))
+    let x = add_virtual(mut t, s, mut b, i, Binary(op: AtLeast, a: left, b: bottom), complete)
+    let y = add_virtual(mut t, s, mut b, i, Binary(op: Under, a: left, b: top), complete)
+    b.clauses[x].like = true
+    b.clauses[y].like = true
+}
+
+fn numeral(z: Bytes) -> bool {
+    let x = number.parse_real(z)
+    if x.clean && x.state != 0 {
+        return true
+    }
+    if list.len(z) == 1 && z[0] == b'-' {
+        return true
+    }
+    let mut next: Bytes = list.new()
+    list.append(mut next, z)
+    let last = list.len(next) - 1
+    next[last] = int.wrapping_add(next[last], 1)
+    let y = number.parse_real(next)
+    y.clean && y.state != 0
+}
+
+fn pattern_length(t: ast.Tree, id: u32, is_like: bool) -> u32 {
+    let mut most: u32 = 0
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Text(at, len) = ast.node(t, e) {
+            most = std.order.max(
+                most,
+                literal_length(ast.span(t, ast.Span(at: at, len: len)), is_like),
+            )
+        }
+        resolve.operands(t, e, mut stack)
+    }
+    most
+}
+
+fn literal_length(z: Bytes, is_like: bool) -> u32 noalloc {
+    let mut n: u32 = 0
+    let mut at: u64 = 0
+    while at < list.len(z) && z[at] != 0 {
+        let x = z[at]
+        at += 1
+        if !is_like && x == b'[' {
+            at += 1
+            while at < list.len(z) && z[at] != b']' {
+                at += 1
+            }
+        } else if x
+            != (
+                if is_like {
+                    b'%'
+                } else {
+                    b'*'
+                }
+            )
+            && x
+                != (
+                    if is_like {
+                        b'_'
+                    } else {
+                        b'?'
+                    }
+                ) {
+            n += 1
+        }
+    }
+    n
+}
+
+fn collated(t: ast.Tree, id: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Collate(a: _, collation: how) = ast.node(t, e) {
+            if how & ast.IMPLIED == 0 {
+                return true
+            }
+        }
+        resolve.operands(t, e, mut stack)
+    }
+    false
+}
+
+fn settled(t: ast.Tree, id: u32) -> Option[bool] noalloc {
+    if let Int(value: x) = ast.node(t, id) {
+        Some(x != 0)
+    } else {
+        None
+    }
+}
+
+fn simplified(t: ast.Tree, id: u32) -> u32 noalloc {
+    let Binary(op, a, b) = ast.node(t, id) else {
+        return id
+    }
+    if op != And && op != Or {
+        return id
+    }
+    let right = simplified(t, b)
+    let left = simplified(t, a)
+    let l = settled(t, left)
+    let r = settled(t, right)
+    if l == Some(true) || r == Some(false) {
+        return if op == And {
+            right
+        } else {
+            left
+        }
+    }
+    if r == Some(true) || l == Some(false) {
+        return if op == And {
+            left
+        } else {
+            right
+        }
+    }
+    id
+}
+
+fn analyze(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64) {
+    let id = b.clauses[i].expr
+    match ast.node(t, id) {
+        Binary(op, a, b: z) => {
+            if op == Or && b.clauses[i].outer == ast.NONE && !collated(t, id) {
+                let known = simplified(t, id)
+                if known != id {
+                    b.clauses[i].expr = skip_collate(t, known)
+                    analyze(mut t, s, mut b, i)
+                    return
+                }
+            }
+            compare(mut t, s, mut b, i, op, a, z)
+            if op == Or && !collated(t, id) {
+                divide(mut t, s, mut b, i)
+                listed(mut t, s, mut b, i)
+            }
+        },
+        Between(a, low, high) => {
+            b.clauses[i].all = usage(t, b, id)
+            if !b.disjunctive {
+                let _ = add_virtual(mut t, s, mut b, i, Binary(op: AtLeast, a: a, b: low), true)
+                let _ = add_virtual(mut t, s, mut b, i, Binary(op: AtMost, a: a, b: high), true)
+            }
+        },
+        InList(a, at: _, len: _) => member(mut t, s, mut b, i, a, ast.NONE),
+        InSelect(a, select) => member(mut t, s, mut b, i, a, select),
+        Unary(op, a) => {
+            b.clauses[i].all = usage(t, b, id)
+            if op == IsNull {
+                if let Some((cursor, column)) = column_of(t, b, a) {
+                    if b.clauses[i].outer == ast.NONE && !resolve.nullable(t, s, a) {
+                        b.clauses[i].expr = ast.add(mut t, Int(value: 0))
+                        b.clauses[i].all = 0
+                        return
+                    }
+                    b.clauses[i].cursor = cursor
+                    b.clauses[i].column = column
+                    b.clauses[i].op = ISNULL
+                }
+            }
+            if op == NotNull && b.clauses[i].outer == ast.NONE {
+                if let Some((cursor, column)) = column_of(t, b, a) {
+                    if column != schema.ROWID {
+                        let nothing = ast.add(mut t, Null)
+                        let mut c = blank(id, ast.NONE)
+                        c.all = b.clauses[i].all
+                        c.cursor = cursor
+                        c.column = column
+                        c.op = GT
+                        c.value = nothing
+                        c.parent = int.truncate(i)
+                        c.virtual = true
+                        c.not_null = true
+                        c.affinity = parse.AS_BLOB
+                        c.collation = resolve.pair_collation(t, s, a, nothing)
+                        list.push(mut b.clauses, c)
+                    }
+                }
+            }
+        },
+        Call(call) => {
+            b.clauses[i].all = usage(t, b, id)
+            let c = t.calls[int.widen(call)]
+            if !b.disjunctive && (c.function == Like || c.function == Glob) {
+                b.clauses[i].pattern = pattern_length(t, ast.link(t, c.at, 0), c.function == Like)
+                like_prefix(mut t, s, mut b, i, c)
+            }
+        },
+        Null
+            | Int(value: _)
+            | Real(value: _)
+            | Text(at: _, len: _)
+            | Blob(at: _, len: _)
+            | Param(index: _)
+            | Name(table: _, name: _, quoted: _)
+            | Star(table: _)
+            | Column(source: _, column: _)
+            | Exists(select: _)
+            | Scalar(select: _)
+            | Case(base: _, at: _, len: _)
+            | Cast(a: _, affinity: _)
+            | Collate(a: _, collation: _)
+            | Register(at: _, like: _)
+            | Present(mark: _, a: _)
+            | Fixed(a: _, b: _) => {
+            b.clauses[i].all = usage(t, b, id)
+        },
+    }
+    bind_outer(b.fixed, mut b.clauses[i])
+}
+
+fn bind_outer(fixed: u64, mut c: Clause) noalloc {
+    if c.outer != ast.NONE {
+        let x = bit(c.outer)
+        c.all = c.all | (x & ~fixed)
+        c.right = c.right | ((x - 1) & ~fixed)
+    }
+}
+
+fn member(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64, a: u32, select: u32) {
+    let id = b.clauses[i].expr
+    let mut c = b.clauses[i]
+    c.all = usage(t, b, id)
+    let left = usage(t, b, a)
+    let mut right: u64 = 0
+    if let InList(a: _, at, len) = ast.node(t, id) {
+        for k in 0u32 .. len {
+            right = right | usage(t, b, ast.link(t, at, k))
+        }
+        c.size = value.log_estimate(int.widen(len))
+    }
+    if let InSelect(a: _, select: inner) = ast.node(t, id) {
+        right = resolve.select_usage(t, inner, b.from_at, b.from_len) & ~(b.fixed)
+        c.size = 46
+    }
+    c.right = right
+    c.value = id
+    c.affinity = in_affinity(t, s, a, select)
+    c.collation = resolve.pair_collation(t, s, a, ast.NONE)
+    if left & right == 0 {
+        if let Some((cursor, column)) = column_of(t, b, a) {
+            c.cursor = cursor
+            c.column = column
+            c.op = IN
+        }
+    }
+    b.clauses[i] = c
+}
+
+pub fn affinity_fits(wanted: u32, held: u32) -> bool noalloc {
+    if wanted < parse.AS_TEXT {
+        return true
+    }
+    if wanted == parse.AS_TEXT {
+        held == parse.AS_TEXT
+    } else {
+        numeric(held)
+    }
+}
+
+type Probe {
+    index: u32,
+    rowid: bool,
+    parts: u32,
+    keys: u32,
+    width: i64,
+    unique: bool,
+    all_required: bool,
+    unordered: bool,
+    primary: bool,
+    measured: bool
+}
+
+fn probe_column(s: schema.Schema, x: Probe, i: u32) -> u32 noalloc {
+    if x.rowid {
+        schema.ROWID
+    } else {
+        schema.part(s, schema.index(s, x.index), i).column
+    }
+}
+
+fn probe_rows(s: schema.Schema, x: Probe, table: schema.Table, i: u32) -> i64 noalloc {
+    if x.rowid {
+        return if i == 0 {
+            table.rows
+        } else {
+            0
+        }
+    }
+    let n = schema.index(s, x.index)
+    if i > n.keys {
+        0
+    } else {
+        s.rows[int.widen(n.rows_at + i)]
+    }
+}
+
+fn required(s: schema.Schema, table: schema.Table, column: u32) -> bool noalloc {
+    if column == schema.ROWID {
+        return true
+    }
+    column < table.columns_len && schema.column(s, table, column).required
+}
+
+pub fn nullable(
+    t: ast.Tree,
+    s: schema.Schema,
+    kinds: List[ast.Join],
+    from_at: u32,
+    id: u32,
+) -> bool noalloc {
+    match ast.node(t, id) {
+        Int(value: _) | Real(value: _) | Text(at: _, len: _) | Blob(at: _, len: _) => false,
+        Unary(op, a) => (op != Plus && op != Negate) || nullable(t, s, kinds, from_at, a),
+        Column(source, column) => {
+            let table = t.sources[int.widen(source)].table
+            table == ast.NONE
+                || !required(s, schema.table(s, table), column)
+                || (
+                    source >= from_at
+                        && int.widen(source - from_at) < list.len(kinds)
+                        && kinds[int.widen(source - from_at)] == Left
+                )
+        },
+        Null
+            | Name(table: _, name: _, quoted: _)
+            | Star(table: _)
+            | Param(index: _)
+            | Binary(op: _, a: _, b: _)
+            | Between(a: _, low: _, high: _)
+            | InList(a: _, at: _, len: _)
+            | InSelect(a: _, select: _)
+            | Exists(select: _)
+            | Scalar(select: _)
+            | Case(base: _, at: _, len: _)
+            | Cast(a: _, affinity: _)
+            | Collate(a: _, collation: _)
+            | Register(at: _, like: _)
+            | Present(mark: _, a: _)
+            | Fixed(a: _, b: _)
+            | Call(call: _) => true,
+    }
+}
+
+fn probe_of(s: schema.Schema, table: schema.Table, id: u32) -> Probe noalloc {
+    if id == ast.NONE {
+        return Probe(
+            index: ast.NONE,
+            rowid: true,
+            parts: 1,
+            keys: 1,
+            width: 3,
+            unique: true,
+            all_required: true,
+            unordered: false,
+            primary: false,
+            measured: false,
+        )
+    }
+    let x = schema.index(s, id)
+    let mut full = x.unique
+    for i in 0u32 .. x.keys {
+        if !required(s, table, schema.part(s, x, i).column) {
+            full = false
+        }
+    }
+    Probe(
+        index: id,
+        rowid: false,
+        parts: x.parts_len,
+        keys: x.keys,
+        width: x.width,
+        unique: x.unique,
+        all_required: full,
+        unordered: x.unordered,
+        primary: x.primary && table.primary != ast.NONE,
+        measured: x.measured,
+    )
+}
+
+fn scan(
+    s: schema.Schema,
+    b: Builder,
+    table: schema.Table,
+    source: u32,
+    x: Probe,
+    part: u32,
+    ops: u32,
+    mut found: List[(u32, bool)],
+) {
+    let column = probe_column(s, x, part)
+    let mut cursors: List[(u32, u32)] = [(source, column)]
+    let mut held = parse.AS_INTEGER
+    let mut how = ast.NONE
+    if !x.rowid && column < table.columns_len {
+        held = schema.column(s, table, column).affinity
+        how = schema.part(s, schema.index(s, x.index), part).collation
+    }
+    let mut at: u64 = 0
+    while at < list.len(cursors) {
+        let (cursor, place) = cursors[at]
+        for k in 0 .. list.len(b.clauses) {
+            let c = b.clauses[k]
+            if c.cursor != cursor || c.column != place || (at > 0 && c.outer != ast.NONE) {
+                continue
+            }
+            if c.equivalent && list.len(cursors) < 11 {
+                let mut known = false
+                for (p, q) in cursors {
+                    if p == c.other_cursor && q == c.other_column {
+                        known = true
+                    }
+                }
+                if !known {
+                    list.push(mut cursors, (c.other_cursor, c.other_column))
+                }
+            }
+            if c.op & ops == 0 {
+                continue
+            }
+            if how != ast.NONE && c.op != ISNULL {
+                if !affinity_fits(c.affinity, held) || c.collation != how {
+                    continue
+                }
+            }
+            if c.op & (EQ | IS) != 0 && c.other_cursor == source && c.other_column == column {
+                continue
+            }
+            list.push(mut found, (int.truncate(k), at > 0))
+        }
+        at += 1
+    }
+}
+
+fn fits_outer(b: Builder, c: Clause, source: u32) -> bool noalloc {
+    b.kinds[int.widen(source)] != Left || c.outer == source
+}
+
+fn adjust_output(b: Builder, mut x: Loop, rows: i64) noalloc {
+    if b.alone {
+        return
+    }
+    let banned = ~(x.prereq | x.own)
+    let mut reduce: i64 = 0
+    for i in 0 .. b.base {
+        let c = b.clauses[i]
+        if c.all & banned != 0 || c.all & x.own == 0 {
+            continue
+        }
+        let mut taken = false
+        for k in x.terms {
+            if k == int.truncate(i) || b.clauses[int.widen(k)].parent == int.truncate(i) {
+                taken = true
+            }
+        }
+        if taken {
+            continue
+        }
+        x.out -= 1
+        if c.op & (EQ | IS) != 0 {
+            reduce = std.order.max(
+                reduce,
+                if c.small {
+                    10
+                } else {
+                    20
+                },
+            )
+        } else if c.pattern > 0 {
+            x.out -= int.widen(c.pattern) * 2
+        }
+    }
+    x.out = std.order.min(x.out, rows - reduce)
+}
+
+fn direct(x: Loop) -> bool noalloc {
+    !x.rowid && !x.automatic && x.either == ast.NONE
+}
+
+fn cheaper_subset(x: Loop, y: Loop, from: u64, to: u64) -> bool noalloc {
+    if x.run > y.run && x.out > y.out {
+        return false
+    }
+    if x.equal < y.equal && x.index == y.index && x.rowid == y.rowid {
+        return true
+    }
+    if list.len(x.terms) >= list.len(y.terms) {
+        return false
+    }
+    for a in x.terms {
+        let mut found = false
+        for z in y.terms {
+            if int.widen(a) + to == int.widen(z) + from {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    !(x.covering && !y.covering)
+}
+
+type Rank: key = Skip | Add | Replace
+
+fn rank(p: Loop, x: Loop) -> Rank noalloc {
+    if p.source != x.source || p.sort != x.sort {
+        return Add
+    }
+    if p.automatic && !x.automatic && !x.rowid && x.equals && p.prereq & x.prereq == x.prereq {
+        return Replace
+    }
+    if p.prereq & x.prereq == p.prereq && p.setup <= x.setup && p.run <= x.run && p.out <= x.out {
+        return Skip
+    }
+    if p.prereq & x.prereq == x.prereq && p.run >= x.run && p.out >= x.out {
+        return Replace
+    }
+    Add
+}
+
+fn offer(mut set: List[Cost], x: Cost) {
+    for i in 0 .. list.len(set) {
+        let p = set[i]
+        if x.run <= p.run && x.prereq & p.prereq == x.prereq {
+            set[i] = Cost(prereq: x.prereq, run: x.run, out: std.order.min(p.out, x.out))
+            return
+        }
+        if p.run <= x.run && p.prereq & x.prereq == p.prereq {
+            return
+        }
+    }
+    if list.len(set) < 3 {
+        list.push(mut set, x)
+        return
+    }
+    let mut at: u64 = 0
+    for i in 1 .. list.len(set) {
+        if set[at].run > set[i].run {
+            at = i
+        }
+    }
+    if set[at].run > x.run {
+        set[at] = Cost(prereq: x.prereq, run: x.run, out: std.order.min(set[at].out, x.out))
+    }
+}
+
+fn insert(mut b: Builder, template: Loop) {
+    let mut x = clone(template)
+    if direct(x) {
+        for p in b.loops {
+            if p.source != x.source || !direct(p) {
+                continue
+            }
+            if cheaper_subset(p, x, 0, b.shift) {
+                x.run = std.order.min(p.run, x.run)
+                x.out = std.order.min(p.out - 1, x.out)
+            } else if cheaper_subset(x, p, b.shift, 0) {
+                x.run = std.order.max(p.run, x.run)
+                x.out = std.order.max(p.out + 1, x.out)
+            }
+        }
+    }
+    if b.inside {
+        if !list.is_empty(x.terms) {
+            offer(mut b.costs, Cost(prereq: x.prereq, run: x.run, out: x.out))
+        }
+        return
+    }
+    let mut at: u64 = 0
+    let mut placed = false
+    while at < list.len(b.loops) {
+        let r = rank(b.loops[at], x)
+        if r == Skip {
+            return
+        }
+        if r == Replace {
+            if placed {
+                let _ = list.remove(mut b.loops, at)
+                continue
+            }
+            b.loops[at] = clone(x)
+            placed = true
+        }
+        at += 1
+    }
+    if !placed {
+        list.push(mut b.loops, take x)
+    }
+}
+
+fn range_estimate(b: Builder, mut x: Loop, low: u32, high: u32) noalloc {
+    let mut now = x.out
+    let mut out = x.out
+    if low != ast.NONE {
+        if !b.clauses[int.widen(low)].not_null {
+            now -= 20
+        }
+        out -= 1
+    }
+    if high != ast.NONE {
+        if !b.clauses[int.widen(high)].not_null {
+            now -= 20
+        }
+        out -= 1
+    }
+    if low != ast.NONE && high != ast.NONE {
+        now -= 20
+    }
+    now = std.order.max(now, 10)
+    x.out = std.order.min(now, out)
+}
+
+fn add_index(
+    s: schema.Schema,
+    mut b: Builder,
+    table: schema.Table,
+    x: Probe,
+    base: Loop,
+    multiplier: i64,
+) {
+    let mut ops = if base.bottom {
+        LT | LE
+    } else {
+        ALL
+    }
+    if x.unordered {
+        ops = ops & (EQ | IN | IS | ISNULL)
+    }
+    let mut found: List[(u32, bool)] = list.new()
+    scan(s, b, table, base.source, x, base.equal, ops, mut found)
+    let rows = probe_rows(s, x, table, 0)
+    let depth = log_depth(rows)
+    let column = probe_column(s, x, base.equal)
+    for (id, _) in found {
+        let c = b.clauses[int.widen(id)]
+        if (c.op == ISNULL || c.not_null) && required(s, table, column) {
+            continue
+        }
+        if c.right & base.own != 0 || (c.like && c.op == LT) || !fits_outer(b, c, base.source) {
+            continue
+        }
+        let mut n = clone(base)
+        n.setup = 0
+        list.push(mut n.terms, id)
+        n.prereq = (base.prereq | c.right) & ~(base.own)
+        let mut ins: i64 = 0
+        let mut low = ast.NONE
+        let mut high = ast.NONE
+        if c.op == IN {
+            ins = c.size
+            if x.measured && depth >= 10 {
+                let each = probe_rows(s, x, table, base.equal)
+                if each + log_depth(ins) + 10 < ins + depth && multiplier >= 2 {
+                    continue
+                }
+            }
+            n.ins = true
+        } else if c.op & (EQ | IS) != 0 {
+            n.equals = true
+            if column == schema.ROWID || (multiplier == 0 && base.equal + 1 == x.keys) {
+                n
+                    .one = column == schema.ROWID
+                    || x.all_required
+                    || (x.keys == 1 && x.unique && c.op == EQ)
+            }
+        } else if c.op == ISNULL {
+            n.nulls = true
+        } else if c.op & (GT | GE) != 0 {
+            n.bottom = true
+            low = id
+            if c.like {
+                n.top = true
+                high = id + 1
+                list.push(mut n.terms, high)
+            }
+        } else {
+            n.top = true
+            high = id
+            if base.bottom {
+                low = base.terms[list.len(base.terms) - 1]
+            }
+        }
+        if n.bottom || n.top {
+            range_estimate(b, mut n, low, high)
+        } else {
+            n.equal += 1
+            n.out += probe_rows(s, x, table, n.equal) - probe_rows(s, x, table, base.equal)
+            if c.op == ISNULL {
+                n.out += 10
+            }
+        }
+        let each = n.out
+            + if x.rowid {
+                16
+            } else {
+                1 + 15 * x.width / std.order.max(table.width, 1)
+            }
+        n.run = value.log_sum(depth, each)
+        if !n.covering && !x.rowid {
+            n.run = value.log_sum(n.run, n.out + 16)
+        }
+        let plain = n.out
+        n.run += multiplier + ins
+        n.out += multiplier + ins
+        adjust_output(b, mut n, rows)
+        if b.exists & n.own != 0 {
+            n.out = 0
+        }
+        insert(mut b, n)
+        n.out = if n.bottom || n.top {
+            base.out
+        } else {
+            plain
+        }
+        if !n.top && n.equal < x.parts && (n.equal < x.keys || !x.primary) {
+            add_index(s, mut b, table, x, n, multiplier + ins)
+        }
+    }
+}
+
+fn covered(s: schema.Schema, x: Probe, column: u32) -> bool noalloc {
+    if column == schema.PRESENT {
+        return true
+    }
+    if column == schema.ROWID {
+        return x.rowid || schema.table(s, schema.index(s, x.index).table).primary == ast.NONE
+    }
+    for i in 0u32 .. x.parts {
+        if probe_column(s, x, i) == column {
+            return true
+        }
+    }
+    false
+}
+
+fn covers(s: schema.Schema, b: Builder, x: Probe, source: u32) -> bool noalloc {
+    if schema.index(s, x.index).covering {
+        return true
+    }
+    for column in b.used[int.widen(source)] {
+        if !covered(s, x, column) {
+            return false
+        }
+    }
+    true
+}
+
+fn helps_order(t: ast.Tree, s: schema.Schema, b: Builder, x: Probe, source: u32) -> bool noalloc {
+    if x.unordered {
+        return false
+    }
+    for term in b.order {
+        if let Some((cursor, column)) = column_of(t, b, term.expr) {
+            if cursor != source {
+                continue
+            }
+            if column == schema.ROWID {
+                return true
+            }
+            if !x.rowid {
+                for i in 0u32 .. x.keys {
+                    if probe_column(s, x, i) == column {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn term_covered(t: ast.Tree, s: schema.Schema, b: Builder, x: Probe, source: u32, id: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Column(source: from, column) = ast.node(t, e) {
+            if from == b.from_at + source && !covered(s, x, column) {
+                return false
+            }
+        }
+        resolve.operands(t, e, mut stack)
+    }
+    true
+}
+
+pub fn good_candidate(s: schema.Schema, table: schema.Table, column: u32) -> bool noalloc {
+    let mut id = table.indexes
+    while id != ast.NONE {
+        let x = schema.index(s, id)
+        for j in 0u32 .. x.keys {
+            if schema.part(s, x, j).column == column {
+                if j == 0 || (x.measured && s.rows[int.widen(x.rows_at + j + 1)] > 20) {
+                    return false
+                }
+                break
+            }
+        }
+        id = x.next
+    }
+    true
+}
+
+pub fn derived(rows: i64) -> schema.Table noalloc {
+    schema.Table(
+        name: ast.NOWHERE,
+        root: 0,
+        is_view: true,
+        sql: ast.NOWHERE,
+        columns_at: 0,
+        columns_len: 0,
+        rowid: ast.NONE,
+        indexes: ast.NONE,
+        primary: ast.NONE,
+        rows: rows,
+        width: 40,
+        measured: false,
+        supported: true,
+    )
+}
+
+fn table_of(t: ast.Tree, s: schema.Schema, b: Builder, source: u32) -> schema.Table noalloc {
+    let id = t.sources[int.widen(b.from_at + source)].table
+    if id == ast.NONE {
+        derived(b.rows[int.widen(source)])
+    } else {
+        schema.table(s, id)
+    }
+}
+
+fn automatic(t: ast.Tree, s: schema.Schema, mut b: Builder, table: schema.Table, base: Loop) {
+    let source: u64 = int.widen(base.source)
+    if b.correlated[source] {
+        return
+    }
+    let depth = log_depth(table.rows)
+    for i in 0 .. list.len(b.clauses) {
+        let c = b.clauses[i]
+        if c.right & base.own != 0
+            || c.cursor != base.source
+            || c.op & (EQ | IS) == 0
+            || c.column == schema.ROWID
+            || !fits_outer(b, c, base.source)
+            || !affinity_fits(
+                c.affinity,
+                resolve.column_affinity(t, s, b.from_at + base.source, c.column),
+            )
+            || !good_candidate(s, table, c.column) {
+            continue
+        }
+        let mut n = clone(base)
+        n.automatic = true
+        n.equal = 1
+        n.terms = [int.truncate(i)]
+        n.setup = std.order.max(
+            depth
+                + table.rows
+                + if table.is_view {
+                    -25
+                } else {
+                    28
+                },
+            0,
+        )
+        n.out = 43
+        n.run = value.log_sum(depth, 43)
+        n.prereq = base.prereq | c.right
+        insert(mut b, n)
+    }
+}
+
+fn allowed(only: u32, index: u32, first: bool) -> bool noalloc {
+    if only == ast.NONE {
+        true
+    } else if only == ast.UNINDEXED {
+        first
+    } else {
+        !first && index == only
+    }
+}
+
+fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq: u64) {
+    let table = table_of(t, s, b, source)
+    let base = Loop(
+        source: source,
+        own: bit(source),
+        prereq: prereq,
+        index: ast.NONE,
+        rowid: false,
+        automatic: false,
+        covering: false,
+        one: false,
+        equals: false,
+        nulls: false,
+        ins: false,
+        bottom: false,
+        top: false,
+        equal: 0,
+        setup: 0,
+        run: 0,
+        out: table.rows,
+        sort: 0,
+        either: ast.NONE,
+        apart: false,
+        terms: list.new(),
+    )
+    if !b.inside
+        && b.only == ast.NONE
+        && t.sources[int.widen(b.from_at + source)].index == ast.NONE {
+        automatic(t, s, mut b, table, base)
+    }
+    let mut sort: u32 = 1
+    let mut next = ast.NONE
+    let mut first = table.primary == ast.NONE
+    if !first {
+        next = table.indexes
+    }
+    let only = t.sources[int.widen(b.from_at + source)].index
+    while first || next != ast.NONE {
+        let x = probe_of(s, table, next)
+        let usable = (first || schema.index(s, next).usable) && allowed(only, next, first)
+        next = if first {
+            table.indexes
+        } else {
+            schema.index(s, next).next
+        }
+        first = false
+        if !usable {
+            continue
+        }
+        let rows = probe_rows(s, x, table, 0)
+        let help = helps_order(t, s, b, x, source)
+        let mut n = clone(base)
+        n.out = rows
+        n.index = x.index
+        n.rowid = x.rowid
+        n.sort = if help {
+            sort
+        } else {
+            0
+        }
+        if x.rowid {
+            n.run = rows + 16
+            adjust_output(b, mut n, rows)
+            if b.exists & n.own != 0 {
+                n.out = 0
+            }
+            insert(mut b, n)
+        } else {
+            n.covering = covers(s, b, x, source)
+            if help
+                || table.primary != ast.NONE
+                || (n.covering && !x.unordered && x.width < table.width) {
+                n.run = rows + 1 + 15 * x.width / std.order.max(table.width, 1)
+                if !n.covering {
+                    let mut lookups = rows + 16
+                    for i in 0 .. b.near {
+                        if !term_covered(t, s, b, x, source, b.clauses[i].expr) {
+                            break
+                        }
+                        lookups -= if b.clauses[i].op & (EQ | IS) != 0 {
+                            20
+                        } else {
+                            1
+                        }
+                    }
+                    n.run = value.log_sum(n.run, lookups)
+                }
+                adjust_output(b, mut n, rows)
+                if b.exists & n.own != 0 {
+                    n.out = 0
+                }
+                insert(mut b, n)
+            }
+        }
+        n.out = rows
+        n.sort = 0
+        n.run = 0
+        n.sort = if help {
+            sort
+        } else {
+            0
+        }
+        if table.indexes != ast.NONE || !table.is_view {
+            add_index(s, mut b, table, x, n, 0)
+        }
+        sort += 1
+    }
+}
+
+fn add_either(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq: u64) {
+    for i in 0 .. b.near {
+        let id = b.clauses[i].either
+        if id == ast.NONE || b.eithers[int.widen(id)].mask & bit(source) == 0 {
+            continue
+        }
+        let mut sum: List[Cost] = list.new()
+        let mut first = true
+        for k in 0 .. list.len(b.eithers[int.widen(id)].parts) {
+            let part = clone(b.eithers[int.widen(id)].parts[k])
+            if !part.whole && part.cursor != source {
+                continue
+            }
+            let mut chain = clone(part.clauses)
+            let near = list.len(chain)
+            list.append(mut chain, b.clauses)
+            let clauses = core.replace(mut b.clauses, take chain)
+            let costs = core.replace(mut b.costs, list.new())
+            let (base, close, inside) = (b.base, b.near, b.inside)
+            b.base = part.base
+            b.near = near
+            b.inside = true
+            b.shift += near
+            add_table(t, s, mut b, source, prereq)
+            add_either(t, s, mut b, source, prereq)
+            b.shift -= near
+            b.inside = inside
+            b.near = close
+            b.base = base
+            b.clauses = clauses
+            let found = core.replace(mut b.costs, costs)
+            if list.is_empty(found) {
+                sum = list.new()
+                break
+            }
+            if first {
+                sum = found
+                first = false
+                continue
+            }
+            let before = core.replace(mut sum, list.new())
+            for p in before {
+                for q in found {
+                    offer(
+                        mut sum,
+                        Cost(
+                            prereq: p.prereq | q.prereq,
+                            run: value.log_sum(p.run, q.run),
+                            out: value.log_sum(p.out, q.out),
+                        ),
+                    )
+                }
+            }
+        }
+        for c in sum {
+            insert(
+                mut b,
+                Loop(
+                    source: source,
+                    own: bit(source),
+                    prereq: c.prereq,
+                    index: ast.NONE,
+                    rowid: false,
+                    automatic: false,
+                    covering: false,
+                    one: false,
+                    equals: false,
+                    nulls: false,
+                    ins: false,
+                    bottom: false,
+                    top: false,
+                    equal: 0,
+                    setup: 0,
+                    run: c.run + 1,
+                    out: c.out,
+                    sort: 0,
+                    either: int.truncate(i),
+                    apart: false,
+                    terms: [int.truncate(i)],
+                ),
+            )
+        }
+    }
+}
+
+fn add_all(t: ast.Tree, s: schema.Schema, mut b: Builder) {
+    if b.only != ast.NONE {
+        let source = b.only
+        add_table(t, s, mut b, source, 0)
+        add_either(t, s, mut b, source, 0)
+        return
+    }
+    let mut prereq: u64 = 0
+    let mut prior: u64 = 0
+    let mut crossed = false
+    for i in 0u32 .. b.from_len {
+        let kind = b.kinds[int.widen(i)]
+        let own = t.sources[int.widen(b.from_at + i)].exists
+        if own {
+            for k in 0 .. b.base {
+                if b.clauses[k].all & bit(i) != 0 {
+                    prereq = prereq | (b.clauses[k].all & (bit(i) - 1))
+                }
+            }
+        } else if kind == Left || kind == Cross {
+            if kind == Cross {
+                crossed = true
+            }
+            prereq = prereq | prior
+        } else if !crossed {
+            prereq = 0
+        }
+        add_table(t, s, mut b, i, prereq)
+        add_either(t, s, mut b, i, prereq)
+        prior = prior | bit(i)
+    }
+}
+
+type Path {
+    mask: u64,
+    backward: u64,
+    rows: i64,
+    cost: i64,
+    unsorted: i64,
+    ordered: i64,
+    loops: List[u32]
+}
+
+fn find_fixed(b: Builder, cursor: u32, column: u32, ready: u64, ops: u32) -> u32 noalloc {
+    for k in 0 .. list.len(b.clauses) {
+        let c = b.clauses[k]
+        if c.cursor == cursor && c.column == column && c.op & ops != 0 && c.right & ~(ready) == 0 {
+            return int.truncate(k)
+        }
+    }
+    ast.NONE
+}
+
+fn order_collation(t: ast.Tree, s: schema.Schema, id: u32) -> u32 noalloc {
+    resolve.pair_collation(t, s, id, ast.NONE)
+}
+
+fn held_order(
+    t: ast.Tree,
+    s: schema.Schema,
+    b: Builder,
+    order: List[ast.Term],
+    x: Loop,
+    grouping: bool,
+    level: u64,
+    mut satisfied: u64,
+    mut backward: u64,
+) -> bool {
+    let from = t.sources[int.widen(b.from_at + x.source)]
+    if from.table != ast.NONE || from.select == ast.NONE {
+        return false
+    }
+    let q = t.selects[int.widen(from.select)]
+    let mut i: u64 = 0
+    while satisfied & (1u64 << i) != 0 {
+        i += 1
+    }
+    let mut any = false
+    let mut reverse = false
+    for j in 0u32 .. q.order_len {
+        if i >= list.len(order) {
+            break
+        }
+        let y = t.terms[int.widen(q.order_at + j)]
+        let z = order[i]
+        let Column(source, column) = ast.node(t, z.expr) else {
+            break
+        }
+        if y.item == ast.NONE || source != b.from_at + x.source || column != y.item {
+            break
+        }
+        if !grouping {
+            if last_nulls(y) != last_nulls(z) {
+                break
+            }
+            if j == 0 {
+                reverse = y.descending != z.descending
+                if reverse {
+                    if streamed(t, b, x.source) {
+                        break
+                    }
+                    backward = backward | (1u64 << level)
+                }
+            } else if (reverse != y.descending) != z.descending {
+                break
+            }
+        }
+        satisfied = satisfied | (1u64 << i)
+        any = true
+        i += 1
+    }
+    any
+}
+
+fn last_nulls(x: ast.Term) -> bool noalloc {
+    x.nulls != 0
+        && x.nulls
+            != if x.descending {
+                2
+            } else {
+                1
+            }
+}
+
+fn streamed(t: ast.Tree, b: Builder, source: u32) -> bool noalloc {
+    let x = t.sources[int.widen(b.from_at + source)]
+    if x.cte != ast.NONE && t.ctes[int.widen(x.cte)].uses > 1 {
+        return false
+    }
+    if source == 0 {
+        return true
+    }
+    for i in 0u32 .. source + 1 {
+        let y = t.sources[int.widen(b.from_at + i)]
+        if (i > 0 && (b.kinds[int.widen(i)] == Left || y.join == Cross))
+            || (i < source && y.select != ast.NONE) {
+            return false
+        }
+    }
+    true
+}
+
+fn reads_column(t: ast.Tree, id: u32) -> bool noalloc {
+    match ast.node(t, id) {
+        Column(..) => true,
+        Collate(a, ..) | Present(a, ..) | Fixed(a, ..) => reads_column(t, a),
+        Scalar(select) => {
+            let q = t.selects[int.widen(select)]
+            reads_column(t, t.items[int.widen(t.cores[int.widen(q.cores_at)].items_at)].expr)
+        },
+        Null
+            | Int(..)
+            | Real(..)
+            | Text(..)
+            | Blob(..)
+            | Param(..)
+            | Name(..)
+            | Star(..)
+            | Unary(..)
+            | Binary(..)
+            | Between(..)
+            | InList(..)
+            | InSelect(..)
+            | Exists(..)
+            | Case(..)
+            | Call(..)
+            | Cast(..)
+            | Register(..) => false,
+    }
+}
+
+fn satisfies(
+    t: ast.Tree,
+    s: schema.Schema,
+    b: Builder,
+    order: List[ast.Term],
+    path: Path,
+    count: u64,
+    last: u32,
+    grouping: bool,
+    distinct: bool,
+    within: bool,
+    mut backward: u64,
+    mut apart: Option[u64],
+) -> i64 {
+    let n = list.len(order)
+    if n > 63 {
+        return 0
+    }
+    let done = (1u64 << n) - 1
+    let mut satisfied: u64 = 0
+    let mut distinct_order = true
+    let mut distinct_mask: u64 = 0
+    let mut ready: u64 = 0
+    let fixed = EQ
+        | IS
+        | ISNULL
+        | if within || b.extreme {
+            IN
+        } else {
+            0
+        }
+    let mut level: u64 = 0
+    while distinct_order && satisfied < done && level <= count {
+        if level > 0 {
+            ready = ready | b.loops[int.widen(path.loops[level - 1])].own
+        }
+        if within && level < count {
+            level += 1
+            continue
+        }
+        let x = b.loops[
+            int.widen(
+                if level < count {
+                    path.loops[level]
+                } else {
+                    last
+                },
+            )
+        ]
+        for i in 0 .. n {
+            if satisfied & (1u64 << i) != 0 {
+                continue
+            }
+            let Some((cursor, column)) = column_of(t, b, order[i].expr) else {
+                continue
+            }
+            if cursor != x.source {
+                continue
+            }
+            let k = find_fixed(b, cursor, column, ready, fixed)
+            if k == ast.NONE {
+                continue
+            }
+            let c = b.clauses[int.widen(k)]
+            if c.op == IN && !std.list.contains(x.terms, k) {
+                continue
+            }
+            if c.op & (EQ | IS) != 0 && column != schema.ROWID {
+                if c.collation != order_collation(t, s, order[i].expr) {
+                    continue
+                }
+                let right = resolve.affinity(t, s, c.value)
+                if (right != parse.NO_AFFINITY || reads_column(t, c.value))
+                    && right != resolve.column_affinity(t, s, b.from_at + cursor, column) {
+                    continue
+                }
+            }
+            satisfied = satisfied | (1u64 << i)
+        }
+        if !x.one {
+            let table = table_of(t, s, b, x.source)
+            if x.automatic || x.either != ast.NONE {
+                return 0
+            }
+            let p = probe_of(s, table, x.index)
+            if p.unordered {
+                return 0
+            }
+            if !x.rowid {
+                distinct_order = p.unique
+            }
+            let mut set = false
+            let mut reverse = false
+            let mut by_rowid = false
+            let held = held_order(t, s, b, order, x, grouping, level, mut satisfied, mut backward)
+            if held {
+                distinct_order = false
+            }
+            for j in 0u32
+                .. if held {
+                    0
+                } else {
+                    p.parts
+                } {
+                if j < x.equal {
+                    let c = b.clauses[int.widen(x.terms[int.widen(j)])]
+                    if c.op & fixed != 0 {
+                        if c.op & (ISNULL | IS) != 0 {
+                            distinct_order = false
+                        }
+                        continue
+                    }
+                }
+                let mut column = probe_column(s, p, j)
+                if column == table.rowid {
+                    column = schema.ROWID
+                }
+                let down = !x.rowid && schema.part(s, schema.index(s, x.index), j).descending
+                if distinct_order && j >= x.equal && !required(s, table, column) {
+                    distinct_order = false
+                }
+                let mut matched = false
+                for i in 0 .. n {
+                    if satisfied & (1u64 << i) != 0 {
+                        continue
+                    }
+                    let here = match column_of(t, b, order[i].expr) {
+                        Some((cursor, place)) => cursor == x.source && place == column,
+                        None => false,
+                    }
+                    if here
+                        && (
+                            column == schema.ROWID
+                                || order_collation(t, s, order[i].expr)
+                                    == schema.part(s, schema.index(s, x.index), j).collation
+                        ) {
+                        matched = true
+                        if !grouping {
+                            let wanted = down != order[i].descending
+                            if set {
+                                matched = wanted == reverse
+                            } else {
+                                reverse = wanted
+                                if reverse {
+                                    backward = backward | (1u64 << level)
+                                }
+                                set = true
+                            }
+                            let natural = if order[i].descending {
+                                2u8
+                            } else {
+                                1u8
+                            }
+                            if matched && order[i].nulls != 0 && order[i].nulls != natural {
+                                if j == x.equal {
+                                    apart = Some(level)
+                                } else {
+                                    matched = false
+                                }
+                            }
+                        }
+                        if matched {
+                            satisfied = satisfied | (1u64 << i)
+                        }
+                        break
+                    }
+                    if !grouping && !distinct {
+                        break
+                    }
+                }
+                if matched {
+                    if column == schema.ROWID {
+                        by_rowid = true
+                    }
+                } else {
+                    if j == 0 || j < p.keys {
+                        distinct_order = false
+                    }
+                    break
+                }
+            }
+            if by_rowid {
+                distinct_order = true
+            }
+        }
+        if distinct_order {
+            distinct_mask = distinct_mask | x.own
+            for i in 0 .. n {
+                if satisfied & (1u64 << i) != 0 {
+                    continue
+                }
+                let mask = usage(t, b, order[i].expr)
+                if mask == 0 && !constant(t, order[i].expr) {
+                    continue
+                }
+                if mask & ~(distinct_mask) == 0 {
+                    satisfied = satisfied | (1u64 << i)
+                }
+            }
+        }
+        level += 1
+    }
+    if satisfied == done {
+        return int.truncate(n)
+    }
+    if !distinct_order {
+        let mut i = n - 1
+        while i > 0 {
+            let mask = (1u64 << i) - 1
+            if satisfied & mask == mask {
+                return int.truncate(i)
+            }
+            i -= 1
+        }
+        return 0
+    }
+    -1
+}
+
+pub fn constant(t: ast.Tree, id: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        let n = ast.node(t, e)
+        if let Column(source: _, column: _)
+            | Exists(select: _)
+            | Scalar(select: _)
+            | InSelect(a: _, select: _)
+            | Register(at: _, like: _) = n {
+            return false
+        }
+        if let Call(call) = n {
+            if resolve.is_aggregate(t.calls[int.widen(call)]) {
+                return false
+            }
+        }
+        resolve.children(t, e, mut stack)
+    }
+    true
+}
+
+fn sorting_cost(b: Builder, rows: i64, terms: i64, sorted: i64) -> i64 noalloc {
+    let mut n = rows
+    let mut cost = rows + value.log_estimate(int.widen((b.items + 59) / 30))
+    if sorted > 0 {
+        cost += value.log_estimate(int.truncate((terms - sorted) * 100 / terms)) - 66
+    }
+    if b.limit >= 0 {
+        cost += 10
+        if sorted != 0 {
+            cost += 6
+        }
+        n = std.order.min(n, b.limit)
+    } else if b.wants_distinct && n > 10 {
+        n -= 10
+    }
+    cost + log_depth(n)
+}
+
+fn star_choice(t: ast.Tree, mut b: Builder) -> u64 noalloc {
+    if b.from_len < 4 {
+        return 12
+    }
+    if b.star {
+        return 18
+    }
+    let n = b.from_len
+    let mut joined: u64 = 0
+    let mut start: u64 = 0
+    let mut used = false
+    for i in 0u32 .. n {
+        let kind = b.kinds[int.widen(i)]
+        if kind == Left || kind == Cross {
+            if i + 3 > n {
+                break
+            }
+            while start < list.len(b.loops) && b.loops[start].source <= i {
+                start += 1
+            }
+        }
+        let mut dependents: u32 = 0
+        let mut seen: u64 = 0
+        for k in start .. list.len(b.loops) {
+            let kind = b.kinds[int.widen(b.loops[k].source)]
+            if kind == Left || kind == Cross {
+                break
+            }
+            if b.loops[k].prereq & bit(i) != 0 && b.loops[k].own & (seen | joined) == 0 {
+                let mine = t.sources[int.widen(b.from_at + i)].table
+                if mine != ast.NONE
+                    && t.sources[int.widen(b.from_at + b.loops[k].source)].table == mine {
+                    joined = joined | bit(i)
+                } else {
+                    dependents += 1
+                    seen = seen | b.loops[k].own
+                }
+            }
+        }
+        if dependents <= 2 {
+            continue
+        }
+        used = true
+        let mut most: i64 = -32768
+        for k in start .. list.len(b.loops) {
+            if b.loops[k].source == i {
+                most = std.order.max(most, b.loops[k].run)
+            }
+        }
+        for k in start .. list.len(b.loops) {
+            if b.loops[k].own & seen != 0 && list.is_empty(b.loops[k].terms) {
+                b.loops[k].run = std.order.max(b.loops[k].run, most + 1)
+            }
+        }
+    }
+    b.star = used
+    if used {
+        18
+    } else {
+        12
+    }
+}
+
+fn no_better(s: schema.Schema, x: Loop, y: Loop) -> bool noalloc {
+    if !direct(x) || !direct(y) {
+        return true
+    }
+    schema.index(s, x.index).width >= schema.index(s, y.index).width
+}
+
+fn solve(
+    t: ast.Tree,
+    s: schema.Schema,
+    mut b: Builder,
+    estimate: i64,
+    outside: i64,
+) -> Option[Path] {
+    let n: u64 = if b.only == ast.NONE {
+        int.widen(b.from_len)
+    } else {
+        1
+    }
+    let most: u64 = if n <= 1 {
+        1
+    } else if n == 2 {
+        5
+    } else {
+        star_choice(t, mut b)
+    }
+    let terms: i64 = if estimate == 0 {
+        0
+    } else {
+        int.truncate(list.len(b.order))
+    }
+    let mut from: List[
+        Path,
+    ] = [
+        Path(
+            mask: 0,
+            backward: 0,
+            rows: std.order.min(outside, 48),
+            cost: 0,
+            unsorted: 0,
+            ordered: if terms > 0 {
+                -1
+            } else {
+                0
+            },
+            loops: list.new(),
+        ),
+    ]
+    let mut marked: List[u64] = list.new()
+    for level in 0 .. n {
+        let mut to: List[Path] = list.new()
+        let mut worst: u64 = 0
+        let mut worst_cost: i64 = 0
+        let mut worst_unsorted: i64 = 0
+        for f in from {
+            for k in 0 .. list.len(b.loops) {
+                let x = b.loops[k]
+                if x.prereq & ~(f.mask) != 0 || x.own & f.mask != 0 || (x.automatic && f.rows < 3) {
+                    continue
+                }
+                let mut unsorted = x.run + f.rows
+                if x.setup != 0 {
+                    unsorted = value.log_sum(x.setup, unsorted)
+                }
+                unsorted = value.log_sum(unsorted, f.unsorted)
+                let rows = f.rows + x.out
+                let mask = f.mask | x.own
+                let mut ordered = f.ordered
+                let mut backward = f.backward
+                if ordered < 0 {
+                    backward = 0
+                    let mut apart: Option[u64] = None
+                    ordered = satisfies(
+                        t,
+                        s,
+                        b,
+                        b.order,
+                        f,
+                        level,
+                        int.truncate(k),
+                        b.grouping,
+                        b.by_distinct || b.singles,
+                        false,
+                        mut backward,
+                        mut apart,
+                    )
+                    if let Some(i) = apart {
+                        let l: u64 = if i < level {
+                            int.widen(f.loops[i])
+                        } else {
+                            k
+                        }
+                        list.push(mut marked, l)
+                    }
+                }
+                let mut cost = unsorted
+                if ordered >= 0 && ordered < terms {
+                    cost = value.log_sum(unsorted, sorting_cost(b, estimate, terms, ordered)) + 3
+                } else {
+                    unsorted -= 2
+                }
+                let mut at: u64 = 0
+                while at < list.len(to) {
+                    if to[at].mask == mask
+                        && ((to[at].ordered < 0) == (ordered < 0) || level + 1 == n) {
+                        break
+                    }
+                    at += 1
+                }
+                let mut fresh = false
+                if at >= list.len(to) {
+                    if list.len(to) >= most
+                        && (
+                            cost > worst_cost || (cost == worst_cost && unsorted >= worst_unsorted)
+                        ) {
+                        continue
+                    }
+                    if list.len(to) < most {
+                        fresh = true
+                    } else {
+                        at = worst
+                    }
+                } else {
+                    let p = to[at]
+                    if p.cost < cost
+                        || (p.cost == cost && p.rows < rows)
+                        || (p.cost == cost && p.rows == rows && p.unsorted < unsorted)
+                        || (
+                            p.cost == cost
+                                && p.rows == rows
+                                && p.unsorted == unsorted
+                                && no_better(s, x, b.loops[int.widen(p.loops[level])])
+                        ) {
+                        continue
+                    }
+                }
+                let mut loops = clone(f.loops)
+                list.push(mut loops, int.truncate(k))
+                let made = Path(
+                    mask: mask,
+                    backward: backward,
+                    rows: rows,
+                    cost: cost,
+                    unsorted: unsorted,
+                    ordered: ordered,
+                    loops: loops,
+                )
+                if fresh {
+                    list.push(mut to, take made)
+                } else {
+                    to[at] = made
+                }
+                if list.len(to) >= most {
+                    worst = 0
+                    worst_cost = to[0].cost
+                    worst_unsorted = to[0].rows
+                    for j in 1 .. most {
+                        if to[j].cost > worst_cost
+                            || (to[j].cost == worst_cost && to[j].unsorted > worst_unsorted) {
+                            worst_cost = to[j].cost
+                            worst_unsorted = to[j].unsorted
+                            worst = j
+                        }
+                    }
+                }
+            }
+        }
+        from = to
+    }
+    for l in marked {
+        b.loops[l].apart = true
+    }
+    list.truncate(mut from, 1)
+    list.pop(mut from)
+}
+
+fn interstage(mut b: Builder, path: Path) {
+    for id in path.loops {
+        let x = clone(b.loops[int.widen(id)])
+        if !x.equals && !x.nulls && !x.ins {
+            return
+        }
+        for k in 0 .. list.len(b.loops) {
+            let y = b.loops[k]
+            if y.source == x.source
+                && !y.equals
+                && !y.nulls
+                && !y.ins
+                && !y.bottom
+                && !y.top
+                && !y.automatic {
+                b.loops[k].prereq = ~(0u64)
+            }
+        }
+    }
+}
+
+fn redundant(t: ast.Tree, s: schema.Schema, b: Builder, items: List[u32]) -> bool {
+    if b.from_len != 1 {
+        return false
+    }
+    for id in items {
+        if let Some((_, column)) = column_of(t, b, id) {
+            if column == schema.ROWID {
+                return true
+            }
+        }
+    }
+    let table = table_of(t, s, b, 0)
+    let mut id = table.indexes
+    while id != ast.NONE {
+        let x = schema.index(s, id)
+        let p = probe_of(s, table, id)
+        if x.unique && x.usable {
+            let mut full = true
+            for i in 0u32 .. x.keys {
+                let part = schema.part(s, x, i)
+                let mut found: List[(u32, bool)] = list.new()
+                scan(s, b, table, 0, p, i, EQ, mut found)
+                if !list.is_empty(found) {
+                    continue
+                }
+                let mut listed = false
+                for item in items {
+                    if let Some((_, column)) = column_of(t, b, item) {
+                        if column == part.column && order_collation(t, s, item) == part.collation {
+                            listed = true
+                        }
+                    }
+                }
+                if !listed || !required(s, table, part.column) {
+                    full = false
+                }
+            }
+            if full {
+                return true
+            }
+        }
+        id = x.next
+    }
+    false
+}
+
+fn shortcut(t: ast.Tree, s: schema.Schema, b: Builder) -> Option[Loop] {
+    let table = table_of(t, s, b, 0)
+    if t.sources[int.widen(b.from_at)].table == ast.NONE {
+        return None
+    }
+    let mut base = Loop(
+        source: 0,
+        own: 1,
+        prereq: 0,
+        index: ast.NONE,
+        rowid: true,
+        automatic: false,
+        covering: false,
+        one: true,
+        equals: true,
+        nulls: false,
+        ins: false,
+        bottom: false,
+        top: false,
+        equal: 0,
+        setup: 0,
+        run: 33,
+        out: 1,
+        sort: 0,
+        either: ast.NONE,
+        apart: false,
+        terms: list.new(),
+    )
+    let mut next = ast.NONE
+    let mut first = table.primary == ast.NONE
+    if !first {
+        next = table.indexes
+    }
+    let only = t.sources[int.widen(b.from_at)].index
+    while first || next != ast.NONE {
+        let x = probe_of(s, table, next)
+        let usable = (first || schema.index(s, next).usable) && allowed(only, next, first)
+        next = if first {
+            table.indexes
+        } else {
+            schema.index(s, next).next
+        }
+        first = false
+        if !usable || !x.unique || x.keys > 3 {
+            continue
+        }
+        let mut terms: List[u32] = list.new()
+        for i in 0u32 .. x.keys {
+            let mut found: List[(u32, bool)] = list.new()
+            scan(
+                s,
+                b,
+                table,
+                0,
+                x,
+                i,
+                if x.all_required {
+                    EQ | IS
+                } else {
+                    EQ
+                },
+                mut found,
+            )
+            for (id, _) in found {
+                if b.clauses[int.widen(id)].right == 0 {
+                    list.push(mut terms, id)
+                    break
+                }
+            }
+        }
+        if ast.size(terms) == x.keys {
+            base.rowid = x.rowid
+            base.index = x.index
+            base.covering = !x.rowid && covers(s, b, x, 0)
+            base.equal = x.keys
+            base.terms = terms
+            return Some(base)
+        }
+    }
+    None
+}
+
+fn strict(t: ast.Tree, id: u32, source: u32) -> bool noalloc {
+    if id == ast.NONE {
+        return false
+    }
+    match ast.node(t, id) {
+        Column(source: from, column: _) => from == source,
+        Binary(op, a, b) => {
+            if op == Is || op == IsNot {
+                false
+            } else if op == And || op == Or {
+                strict(t, a, source) && strict(t, b, source)
+            } else {
+                strict(t, a, source) || strict(t, b, source)
+            }
+        },
+        Between(
+            a,
+            low,
+            high,
+        ) => strict(t, a, source) || (strict(t, low, source) && strict(t, high, source)),
+        InList(a, at: _, len) => len > 0 && strict(t, a, source),
+        Unary(op, a) => op != IsNull && op != NotNull && strict(t, a, source),
+        Collate(a, collation: _)
+            | Cast(a, affinity: _)
+            | Present(mark: _, a) => strict(t, a, source),
+        Null
+            | Int(value: _)
+            | Real(value: _)
+            | Text(at: _, len: _)
+            | Blob(at: _, len: _)
+            | Param(index: _)
+            | Name(table: _, name: _, quoted: _)
+            | Star(table: _)
+            | InSelect(a: _, select: _)
+            | Exists(select: _)
+            | Scalar(select: _)
+            | Case(base: _, at: _, len: _)
+            | Call(call: _)
+            | Register(at: _, like: _)
+            | Fixed(a: _, b: _) => false,
+    }
+}
+
+fn gather(t: ast.Tree, x: Input, extra: List[u32]) -> List[List[u32]] {
+    let mut used: List[List[u32]] = list.new()
+    for _ in 0u32 .. x.from_len {
+        list.push(mut used, list.new())
+    }
+    let mut stack: List[u32] = list.new()
+    list.append(mut stack, extra)
+    while let Some(id) = list.pop(mut stack) {
+        if id == ast.NONE {
+            continue
+        }
+        if let Column(source, column) = ast.node(t, id) {
+            if source >= x.from_at && source < x.from_at + x.from_len {
+                let k: u64 = int.widen(source - x.from_at)
+                if !std.list.contains(used[k], column) {
+                    list.push(mut used[k], column)
+                }
+            }
+        }
+        resolve.children(t, id, mut stack)
+    }
+    used
+}
+
+fn demanding(t: ast.Tree, filter: u32, source: u32) -> bool noalloc {
+    let mut id = filter
+    while id != ast.NONE {
+        if let Collate(a, collation: _) = ast.node(t, id) {
+            id = a
+            continue
+        }
+        if let Unary(op: NotNull, a) = ast.node(t, id) {
+            return strict(t, a, source)
+        }
+        break
+    }
+    while id != ast.NONE {
+        if let Binary(op: And, a, b) = ast.node(t, id) {
+            if demanding(t, a, source) {
+                return true
+            }
+            id = b
+        } else {
+            break
+        }
+    }
+    strict(t, id, source)
+}
+
+fn needed(t: ast.Tree, c: ast.Core, source: u32) -> bool noalloc {
+    if demanding(t, c.filter, source) {
+        return true
+    }
+    for i in 0u32 .. c.from_len {
+        let x = t.sources[int.widen(c.from_at + i)]
+        if x.join != Left && demanding(t, x.on, source) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn joins(t: ast.Tree, from_at: u32, from_len: u32) -> List[ast.Join] {
+    let mut kinds: List[ast.Join] = list.new()
+    for i in 0u32 .. from_len {
+        list.push(mut kinds, t.sources[int.widen(from_at + i)].join)
+    }
+    kinds
+}
+
+pub fn branch(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    take x: Branch,
+    given: List[Clause],
+) -> Result[Plan, pager.Fault] {
+    let mut used: List[List[u32]] = list.new()
+    let mut rows: List[i64] = list.new()
+    let mut correlated: List[bool] = list.new()
+    for i in 0u32 .. x.from_len {
+        list.push(
+            mut used,
+            if i == x.source {
+                clone(x.used)
+            } else {
+                list.new()
+            },
+        )
+        list.push(mut rows, 0)
+        list.push(mut correlated, false)
+    }
+    let later = ~(x.ready | bit(x.source))
+        & if x.from_len == 64 {
+            ~(0u64)
+        } else {
+            bit(x.from_len) - 1
+        }
+    let mut b = Builder(
+        from_at: x.from_at,
+        from_len: x.from_len,
+        clauses: clone(given),
+        base: list.len(given),
+        loops: list.new(),
+        order: list.new(),
+        used: used,
+        rows: rows,
+        correlated: correlated,
+        kinds: clone(x.kinds),
+        limit: -1,
+        wants_distinct: false,
+        by_distinct: false,
+        grouping: false,
+        singles: false,
+        extreme: false,
+        items: 1,
+        star: false,
+        only: x.source,
+        alone: later == 0,
+        fixed: x.ready,
+        exists: 0,
+        disjunctive: false,
+        eithers: list.new(),
+        near: 0,
+        inside: false,
+        shift: 0,
+        costs: list.new(),
+    )
+    for i in 0 .. b.base {
+        analyze(mut t, s, mut b, b.base - 1 - i)
+    }
+    b.near = list.len(b.clauses)
+    add_all(t, s, mut b)
+    let Some(path) = solve(t, s, mut b, 0, x.outside) else {
+        return Error(Misuse)
+    }
+    Ok(Plan(
+        clauses: clone(b.clauses),
+        levels: [clone(b.loops[int.widen(path.loops[0])])],
+        backward: 0,
+        ordered: true,
+        distinct: Unproven,
+        rows: path.rows,
+    ))
+}
+
+pub fn plan(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    take x: Input,
+    extra: List[u32],
+) -> Result[Plan, pager.Fault] {
+    if x.from_len > 64 {
+        return Error(TooBig)
+    }
+    let mut exists: u64 = 0
+    for i in 0u32 .. x.from_len {
+        if t.sources[int.widen(x.from_at + i)].exists {
+            exists = exists | bit(i)
+        }
+    }
+    let mut b = Builder(
+        from_at: x.from_at,
+        from_len: x.from_len,
+        clauses: list.new(),
+        base: 0,
+        loops: list.new(),
+        order: clone(x.order),
+        used: gather(t, x, extra),
+        rows: clone(x.rows),
+        correlated: clone(x.correlated),
+        kinds: clone(x.kinds),
+        limit: x.limit,
+        wants_distinct: !list.is_empty(x.distinct),
+        by_distinct: false,
+        grouping: x.grouping,
+        singles: x.singles,
+        extreme: x.extreme,
+        items: x.items,
+        star: false,
+        only: ast.NONE,
+        alone: x.from_len <= 1 && list.is_empty(x.order),
+        fixed: 0,
+        exists: exists,
+        disjunctive: false,
+        eithers: list.new(),
+        near: 0,
+        inside: false,
+        shift: 0,
+        costs: list.new(),
+    )
+    split(t, x.filter, ast.NONE, mut b.clauses)
+    for i in 0u32 .. x.from_len {
+        let source = t.sources[int.widen(x.from_at + i)]
+        split(
+            t,
+            source.on,
+            if b.kinds[int.widen(i)] == Left {
+                i
+            } else {
+                ast.NONE
+            },
+            mut b.clauses,
+        )
+    }
+    split(t, x.late, ast.NONE, mut b.clauses)
+    b.base = list.len(b.clauses)
+    for i in 0 .. b.base {
+        analyze(mut t, s, mut b, b.base - 1 - i)
+    }
+    b.near = list.len(b.clauses)
+    let mut distinct: Unique = Unproven
+    if b.wants_distinct {
+        if redundant(t, s, b, x.distinct) {
+            distinct = Redundant
+        } else if list.is_empty(b.order) {
+            b.by_distinct = true
+            for e in x.distinct {
+                list.push(
+                    mut b.order,
+                    ast.Term(expr: e, descending: false, nulls: 0, item: ast.NONE),
+                )
+            }
+            b.alone = false
+        }
+    }
+    let terms: i64 = int.truncate(list.len(b.order))
+    if x.from_len == 0 {
+        return Ok(Plan(
+            clauses: clone(b.clauses),
+            levels: list.new(),
+            backward: 0,
+            ordered: true,
+            distinct: Redundant,
+            rows: 0,
+        ))
+    }
+    if x.from_len == 1 {
+        if let Some(found) = shortcut(t, s, b) {
+            return Ok(Plan(
+                clauses: clone(b.clauses),
+                levels: [found],
+                backward: 0,
+                ordered: true,
+                distinct: Redundant,
+                rows: 1,
+            ))
+        }
+    }
+    add_all(t, s, mut b)
+    let Some(first) = solve(t, s, mut b, 0, x.outside) else {
+        return Error(Misuse)
+    }
+    let mut path = first
+    if terms > 0 {
+        interstage(mut b, path)
+        let Some(second) = solve(
+            t,
+            s,
+            mut b,
+            if path.rows < 0 {
+                1
+            } else {
+                path.rows + 1
+            },
+            x.outside,
+        ) else {
+            return Error(Misuse)
+        }
+        path = second
+    }
+    let mut levels: List[Loop] = list.new()
+    for id in path.loops {
+        list.push(mut levels, clone(b.loops[int.widen(id)]))
+    }
+    if terms > 0 && path.ordered <= 0 && !b.by_distinct && !b.singles {
+        let k = path.loops[list.len(path.loops) - 1]
+        let x = b.loops[int.widen(k)]
+        if !x.one && !(x.rowid && x.ins) {
+            let mut backward: u64 = 0
+            let mut apart: Option[u64] = None
+            let last = list.len(path.loops) - 1
+            if satisfies(
+                t,
+                s,
+                b,
+                b.order,
+                path,
+                last,
+                k,
+                false,
+                false,
+                true,
+                mut backward,
+                mut apart,
+            )
+                == terms {
+                path.backward = backward
+            }
+        }
+    }
+    if b.singles {
+        path.backward = 0
+    }
+    if x.follows && terms > 0 && path.ordered == terms && !list.is_empty(path.loops) {
+        let last = list.len(path.loops) - 1
+        let mut backward: u64 = 0
+        let mut apart: Option[u64] = None
+        if satisfies(
+            t,
+            s,
+            b,
+            b.order,
+            path,
+            last,
+            path.loops[last],
+            false,
+            false,
+            false,
+            mut backward,
+            mut apart,
+        )
+            == terms {
+            path.backward = backward
+        }
+    }
+    let mut ordered = path.ordered == terms
+    if b.by_distinct {
+        if ordered {
+            distinct = Ordered
+        }
+        ordered = true
+    }
+    Ok(Plan(
+        clauses: clone(b.clauses),
+        levels: levels,
+        backward: if b.by_distinct {
+            0
+        } else {
+            path.backward
+        },
+        ordered: ordered,
+        distinct: distinct,
+        rows: if b.wants_distinct {
+            path.rows - 30
+        } else {
+            path.rows
+        },
+    ))
+}
+
+pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) {
+    let mut lone: List[bool] = list.new()
+    for q in t.selects {
+        list.push(mut lone, is_lone(t, q))
+    }
+    flatten(mut t, s)
+    settle_orders(mut t)
+    let mut ids: List[u32] = [select]
+    let mut at: u64 = 0
+    while at < list.len(ids) {
+        let q = t.selects[int.widen(ids[at])]
+        at += 1
+        for i in 0u32 .. q.cores_len {
+            let core = q.cores_at + i
+            if q.offset == ast.NONE || (q.cores_len > 1 && (q.order_len > 0 || stacked(t, q, i))) {
+                for k in list.len(lone) .. list.len(t.selects) {
+                    let x = is_lone(t, t.selects[k])
+                    list.push(mut lone, x)
+                }
+                let filter = t.cores[int.widen(core)].filter
+                let late = t.cores[int.widen(core)].late
+                unnest(mut t, core, filter, lone)
+                unnest(mut t, core, late, lone)
+            }
+            propagate(mut t, s, core)
+            push_down(mut t, s, core)
+            promote(mut t, s, core)
+            nested(t, t.cores[int.widen(core)], mut ids)
+        }
+        for i in 0u32 .. q.order_len {
+            below(t, t.terms[int.widen(q.order_at + i)].expr, mut ids)
+        }
+    }
+}
+
+fn settle_orders(mut t: ast.Tree) {
+    for id in 0 .. list.len(t.selects) {
+        let q = t.selects[id]
+        for i in 0u32 .. q.cores_len {
+            let c = t.cores[int.widen(q.cores_at + i)]
+            if (q.order_len == 0 && c.from_len <= 1) || resolve.ordered_calls(t, c) {
+                continue
+            }
+            for k in 0u32 .. c.from_len {
+                let inner = t.sources[int.widen(c.from_at + k)].select
+                if inner != ast.NONE && t.selects[int.widen(inner)].limit == ast.NONE {
+                    t.selects[int.widen(inner)].order_len = 0
+                }
+            }
+        }
+    }
+}
+
+fn is_lone(t: ast.Tree, q: ast.Select) -> bool noalloc {
+    if q.cores_len != 1 || q.limit != ast.NONE || q.offset != ast.NONE {
+        return false
+    }
+    let c = t.cores[int.widen(q.cores_at)]
+    c.from_len == 1
+        && !c.aggregate
+        && c.group_len == 0
+        && t.sources[int.widen(c.from_at)].select == ast.NONE
+}
+
+fn stacked(t: ast.Tree, q: ast.Select, arm: u32) -> bool noalloc {
+    for k in std.order.max(arm, 1) .. q.cores_len {
+        if t.cores[int.widen(q.cores_at + k)].op != UnionAll {
+            return true
+        }
+    }
+    false
+}
+
+fn nested(t: ast.Tree, c: ast.Core, mut ids: List[u32]) {
+    for i in 0u32 .. c.items_len {
+        below(t, t.items[int.widen(c.items_at + i)].expr, mut ids)
+    }
+    for i in 0u32 .. c.group_len {
+        below(t, ast.link(t, c.group_at, i), mut ids)
+    }
+    below(t, c.filter, mut ids)
+    below(t, c.late, mut ids)
+    below(t, c.having, mut ids)
+    for i in 0u32 .. c.from_len {
+        let x = t.sources[int.widen(c.from_at + i)]
+        below(t, x.on, mut ids)
+        if x.select != ast.NONE {
+            list.push(mut ids, x.select)
+        }
+    }
+}
+
+fn below(t: ast.Tree, id: u32, mut ids: List[u32]) {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Exists(select) | Scalar(select) | InSelect(a: _, select) = ast.node(t, e) {
+            if !std.list.contains(ids, select) {
+                list.push(mut ids, select)
+            }
+            if let InSelect(a, select: _) = ast.node(t, e) {
+                list.push(mut stack, a)
+            }
+        } else {
+            resolve.children(t, e, mut stack)
+        }
+    }
+}
+
+fn unnest(mut t: ast.Tree, core: u32, id: u32, lone: List[bool]) {
+    if id == ast.NONE {
+        return
+    }
+    if let Binary(op: And, a, b) = ast.node(t, id) {
+        unnest(mut t, core, a, lone)
+        unnest(mut t, core, b, lone)
+        return
+    }
+    let Exists(select) = ast.node(t, id) else {
+        return
+    }
+    let mut c = t.cores[int.widen(core)]
+    if int.widen(select) >= list.len(lone) || !lone[int.widen(select)] || c.from_len >= 64 {
+        return
+    }
+    let d = t.cores[int.widen(t.selects[int.widen(select)].cores_at)]
+    t.nodes[int.widen(id)] = Int(value: 1)
+    let start = ast.size(t.sources)
+    for i in 0u32 .. c.from_len {
+        let x = t.sources[int.widen(c.from_at + i)]
+        list.push(mut t.sources, x)
+    }
+    let mut x = t.sources[int.widen(d.from_at)]
+    x.exists = true
+    x.join = Comma
+    list.push(mut t.sources, x)
+    for i in 0 .. list.len(t.nodes) {
+        if let Column(source, column) = t.nodes[i] {
+            if source >= c.from_at && source < c.from_at + c.from_len {
+                t.nodes[i] = Column(source: start + source - c.from_at, column: column)
+            } else if source == d.from_at {
+                t.nodes[i] = Column(source: start + c.from_len, column: column)
+            }
+        }
+    }
+    c.late = resolve.both(mut t, c.late, d.filter)
+    c.from_at = start
+    c.from_len += 1
+    t.cores[int.widen(core)] = c
+}
+
+fn stay(t: ast.Tree, c: ast.Core) -> List[u32] {
+    let mut roots: List[u32] = [c.filter]
+    for i in 0u32 .. c.from_len {
+        let x = t.sources[int.widen(c.from_at + i)]
+        if x.join != Left {
+            list.push(mut roots, x.on)
+        }
+    }
+    list.push(mut roots, c.late)
+    roots
+}
+
+type Known {
+    source: u32,
+    column: u32,
+    node: u32,
+    value: u32,
+    loose: bool
+}
+
+fn learn(mut t: ast.Tree, s: schema.Schema, id: u32, mut known: List[Known]) {
+    if id == ast.NONE {
+        return
+    }
+    if let Binary(op: And, a, b) = ast.node(t, id) {
+        learn(mut t, s, b, mut known)
+        learn(mut t, s, a, mut known)
+        return
+    }
+    let Binary(op: Equal, a, b) = ast.node(t, id) else {
+        return
+    }
+    for (x, y) in [(b, a), (a, b)] {
+        let Column(source, column) = ast.node(t, x) else {
+            continue
+        }
+        if !constant(t, y)
+            || resolve.affinity(t, s, y) != parse.NO_AFFINITY
+            || resolve.pair_collation(t, s, a, b) != record.BINARY {
+            continue
+        }
+        let mut seen = false
+        for k in known {
+            if k.source == source && k.column == column {
+                seen = true
+            }
+        }
+        if !seen {
+            let loose = resolve.affinity(t, s, x) <= parse.AS_BLOB
+            list.push(
+                mut known,
+                Known(source: source, column: column, node: x, value: y, loose: loose),
+            )
+        }
+    }
+}
+
+fn settle(mut t: ast.Tree, id: u32, known: List[Known], strict_only: bool) -> bool {
+    if id == ast.NONE {
+        return false
+    }
+    let Column(source, column) = ast.node(t, id) else {
+        return false
+    }
+    for k in known {
+        if k.node == id || k.source != source || k.column != column {
+            continue
+        }
+        if strict_only && k.loose {
+            return false
+        }
+        let a = ast.add(mut t, Column(source: source, column: column))
+        t.nodes[int.widen(id)] = Fixed(a: a, b: k.value)
+        return true
+    }
+    false
+}
+
+fn propagate(mut t: ast.Tree, s: schema.Schema, core: u32) {
+    loop {
+        let roots = stay(t, t.cores[int.widen(core)])
+        let mut known: List[Known] = list.new()
+        let mut k = list.len(roots)
+        while k > 0 {
+            k -= 1
+            learn(mut t, s, roots[k], mut known)
+        }
+        if list.is_empty(known) {
+            return
+        }
+        let mut loose = false
+        for x in known {
+            loose = loose || x.loose
+        }
+        let mut changed = false
+        let mut stack = clone(roots)
+        while let Some(id) = list.pop(mut stack) {
+            if id == ast.NONE {
+                continue
+            }
+            if loose {
+                if let Binary(op, a, b) = ast.node(t, id) {
+                    if mask_of(op) != 0 {
+                        changed = settle(mut t, a, known, false) || changed
+                        if resolve.affinity(t, s, a) != parse.AS_TEXT {
+                            changed = settle(mut t, b, known, false) || changed
+                        }
+                    }
+                }
+            }
+            if settle(mut t, id, known, loose) {
+                changed = true
+                continue
+            }
+            resolve.children(t, id, mut stack)
+        }
+        if !changed {
+            return
+        }
+    }
+}
+
+fn push_down(mut t: ast.Tree, s: schema.Schema, core: u32) {
+    let c = t.cores[int.widen(core)]
+    let shared = stay(t, c)
+    for k in 0u32 .. c.from_len {
+        let x = t.sources[int.widen(c.from_at + k)]
+        if x.select == ast.NONE || (x.cte != ast.NONE && t.ctes[int.widen(x.cte)].uses > 1) {
+            continue
+        }
+        let q = t.selects[int.widen(x.select)]
+        if q.limit != ast.NONE
+            || q.offset != ast.NONE
+            || t.cores[int.widen(q.cores_at)].values
+            || mixed(t, s, q) {
+            continue
+        }
+        let mut terms: List[Clause] = list.new()
+        if x.join == Left {
+            split(t, x.on, ast.NONE, mut terms)
+        } else {
+            for root in shared {
+                split(t, root, ast.NONE, mut terms)
+            }
+        }
+        while let Some(term) = list.pop(mut terms) {
+            if !confined(t, term.expr, c.from_at + k) {
+                continue
+            }
+            for i in 0u32 .. q.cores_len {
+                let id: u64 = int.widen(q.cores_at + i)
+                let e = plant(mut t, s, term.expr, c.from_at + k, q, i)
+                if t.cores[id].aggregate {
+                    let old = t.cores[id].having
+                    let made = resolve.both(mut t, old, e)
+                    t.cores[id].having = made
+                } else {
+                    let old = t.cores[id].late
+                    let made = resolve.both(mut t, old, e)
+                    t.cores[id].late = made
+                }
+            }
+        }
+    }
+}
+
+fn mixed(t: ast.Tree, s: schema.Schema, q: ast.Select) -> bool {
+    let mut strict = false
+    for i in 0u32 .. q.cores_len {
+        let op = t.cores[int.widen(q.cores_at + i)].op
+        strict = strict || (op != Single && op != UnionAll)
+    }
+    if strict {
+        for i in 0u32 .. q.cores_len {
+            for j in 0u32 .. t.cores[int.widen(q.cores_at)].items_len {
+                if resolve.pair_collation(t, s, resolve.item_expr(t, q, i, j), ast.NONE)
+                    != record.BINARY {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn confined(t: ast.Tree, id: u32, source: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        match ast.node(t, e) {
+            Column(source: x, column) => {
+                if x != source || column >= schema.PRESENT {
+                    return false
+                }
+            },
+            Fixed(a: _, b: _) => {},
+            Exists(select) | Scalar(select) => {
+                if resolve.outer(t, select) {
+                    return false
+                }
+            },
+            InSelect(a, select) => {
+                if resolve.outer(t, select) {
+                    return false
+                }
+                list.push(mut stack, a)
+            },
+            Present(mark: _, a: _) | Register(at: _, like: _) => return false,
+            Null
+                | Int(value: _)
+                | Real(value: _)
+                | Text(at: _, len: _)
+                | Blob(at: _, len: _)
+                | Param(index: _)
+                | Name(table: _, name: _, quoted: _)
+                | Star(table: _)
+                | Unary(op: _, a: _)
+                | Binary(op: _, a: _, b: _)
+                | Between(a: _, low: _, high: _)
+                | InList(a: _, at: _, len: _)
+                | Case(base: _, at: _, len: _)
+                | Call(call: _)
+                | Cast(a: _, affinity: _)
+                | Collate(a: _, collation: _) => resolve.children(t, e, mut stack),
+        }
+    }
+    true
+}
+
+fn plant(mut t: ast.Tree, s: schema.Schema, id: u32, source: u32, q: ast.Select, arm: u32) -> u32 {
+    if id == ast.NONE {
+        return id
+    }
+    let n: ast.Node = match ast.node(t, id) {
+        Column(source: from, column) => {
+            if from != source {
+                Column(source: from, column: column)
+            } else {
+                let e = resolve.item_expr(t, q, arm, column)
+                let own = resolve.collation(t, s, e)
+                let wanted = resolve.collation(t, s, resolve.item_expr(t, q, 0, column))
+                let made = plant(mut t, s, e, ast.NONE, q, arm)
+                resolve.implied(mut t, made, own, wanted)
+            }
+        },
+        Unary(op, a) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            Unary(op: op, a: x)
+        },
+        Binary(op, a, b) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            let y = plant(mut t, s, b, source, q, arm)
+            Binary(op: op, a: x, b: y)
+        },
+        Between(a, low, high) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            let y = plant(mut t, s, low, source, q, arm)
+            let z = plant(mut t, s, high, source, q, arm)
+            Between(a: x, low: y, high: z)
+        },
+        InList(a, at: from, len) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            let all = plants(mut t, s, from, len, source, q, arm)
+            InList(a: x, at: all, len: len)
+        },
+        Case(base, at: from, len) => {
+            let x = plant(mut t, s, base, source, q, arm)
+            let all = plants(mut t, s, from, len, source, q, arm)
+            Case(base: x, at: all, len: len)
+        },
+        Call(call) => {
+            let mut c = t.calls[int.widen(call)]
+            c.at = plants(mut t, s, c.at, c.len, source, q, arm)
+            c.filter = plant(mut t, s, c.filter, source, q, arm)
+            list.push(mut t.calls, c)
+            Call(call: ast.size(t.calls) - 1)
+        },
+        Cast(a, affinity: kind) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            Cast(a: x, affinity: kind)
+        },
+        Collate(a, collation: how) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            Collate(a: x, collation: how)
+        },
+        Present(mark, a) => {
+            let x = plant(mut t, s, mark, source, q, arm)
+            let y = plant(mut t, s, a, source, q, arm)
+            Present(mark: x, a: y)
+        },
+        InSelect(a, select) => {
+            let x = plant(mut t, s, a, source, q, arm)
+            let made = apart(mut t, s, select)
+            InSelect(a: x, select: made)
+        },
+        Scalar(select) => {
+            let made = apart(mut t, s, select)
+            Scalar(select: made)
+        },
+        Exists(select) => {
+            let made = apart(mut t, s, select)
+            Exists(select: made)
+        },
+        Null
+            | Int(value: _)
+            | Real(value: _)
+            | Text(at: _, len: _)
+            | Blob(at: _, len: _)
+            | Param(index: _)
+            | Name(table: _, name: _, quoted: _)
+            | Star(table: _)
+            | Register(at: _, like: _)
+            | Fixed(a: _, b: _) => ast.node(t, id),
+    }
+    ast.add(mut t, n)
+}
+
+type Moved {
+    from: u32,
+    to: u32,
+    len: u32
+}
+
+fn copied(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    select: u32,
+    mut moved: List[Moved],
+    mut roots: List[u32],
+) -> u32 {
+    let mut q = t.selects[int.widen(select)]
+    let mut cores: List[ast.Core] = list.new()
+    for i in 0u32 .. q.cores_len {
+        let mut c = t.cores[int.widen(q.cores_at + i)]
+        let mut items: List[ast.Item] = list.new()
+        for k in 0u32 .. c.items_len {
+            let mut x = t.items[int.widen(c.items_at + k)]
+            x.expr = planted(mut t, s, x.expr, mut roots)
+            list.push(mut items, x)
+        }
+        c.items_at = ast.size(t.items)
+        list.append(mut t.items, items)
+        let mut group: List[u32] = list.new()
+        for k in 0u32 .. c.group_len {
+            let old = ast.link(t, c.group_at, k)
+            let x = planted(mut t, s, old, mut roots)
+            list.push(mut group, x)
+        }
+        c.group_at = ast.links(mut t, group)
+        c.filter = planted(mut t, s, c.filter, mut roots)
+        c.late = planted(mut t, s, c.late, mut roots)
+        c.having = planted(mut t, s, c.having, mut roots)
+        let mut sources: List[ast.Source] = list.new()
+        for k in 0u32 .. c.from_len {
+            let mut x = t.sources[int.widen(c.from_at + k)]
+            x.on = planted(mut t, s, x.on, mut roots)
+            if x.select != ast.NONE && x.cte == ast.NONE {
+                x.select = copied(mut t, s, x.select, mut moved, mut roots)
+            }
+            list.push(mut sources, x)
+        }
+        let to = ast.size(t.sources)
+        list.append(mut t.sources, sources)
+        list.push(mut moved, Moved(from: c.from_at, to: to, len: c.from_len))
+        c.from_at = to
+        list.push(mut cores, c)
+    }
+    q.cores_at = ast.size(t.cores)
+    list.append(mut t.cores, cores)
+    let mut terms: List[ast.Term] = list.new()
+    for i in 0u32 .. q.order_len {
+        let mut x = t.terms[int.widen(q.order_at + i)]
+        x.expr = planted(mut t, s, x.expr, mut roots)
+        list.push(mut terms, x)
+    }
+    q.order_at = ast.size(t.terms)
+    list.append(mut t.terms, terms)
+    q.limit = planted(mut t, s, q.limit, mut roots)
+    q.offset = planted(mut t, s, q.offset, mut roots)
+    list.push(mut t.selects, q)
+    ast.size(t.selects) - 1
+}
+
+fn planted(mut t: ast.Tree, s: schema.Schema, id: u32, mut roots: List[u32]) -> u32 {
+    let first = t.selects[0]
+    let made = plant(mut t, s, id, ast.NONE, first, 0)
+    list.push(mut roots, made)
+    made
+}
+
+fn apart(mut t: ast.Tree, s: schema.Schema, select: u32) -> u32 {
+    let mut moved: List[Moved] = list.new()
+    let mut stack: List[u32] = list.new()
+    let made = copied(mut t, s, select, mut moved, mut stack)
+    while let Some(id) = list.pop(mut stack) {
+        if id == ast.NONE {
+            continue
+        }
+        if let Column(source, column) = ast.node(t, id) {
+            for x in moved {
+                if source >= x.from && source < x.from + x.len {
+                    t.nodes[int.widen(id)] = Column(source: x.to + source - x.from, column: column)
+                }
+            }
+        }
+        resolve.children(t, id, mut stack)
+    }
+    made
+}
+
+fn plants(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    from: u32,
+    len: u32,
+    source: u32,
+    q: ast.Select,
+    arm: u32,
+) -> u32 {
+    let mut ids: List[u32] = list.new()
+    for i in 0u32 .. len {
+        let x = plant(mut t, s, ast.link(t, from, i), source, q, arm)
+        list.push(mut ids, x)
+    }
+    ast.links(mut t, ids)
+}
+
+fn grouped(t: ast.Tree, s: schema.Schema, c: ast.Core, id: u32) -> bool {
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        let mut key = false
+        for i in 0u32 .. c.group_len {
+            let g = ast.link(t, c.group_at, i)
+            if resolve.same(t, skip_collate(t, e), skip_collate(t, g))
+                && resolve.pair_collation(t, s, g, ast.NONE) == record.BINARY {
+                key = true
+            }
+        }
+        if key {
+            continue
+        }
+        if let Column(source: _, column: _)
+            | Exists(select: _)
+            | Scalar(select: _)
+            | InSelect(a: _, select: _) = ast.node(t, e) {
+            return false
+        }
+        if let Call(call) = ast.node(t, e) {
+            if resolve.is_aggregate(t.calls[int.widen(call)]) {
+                return false
+            }
+        }
+        resolve.children(t, e, mut stack)
+    }
+    true
+}
+
+fn promote(mut t: ast.Tree, s: schema.Schema, core: u32) {
+    let c = t.cores[int.widen(core)]
+    if !c.aggregate || c.group_len == 0 || c.having == ast.NONE {
+        return
+    }
+    let mut terms: List[Clause] = list.new()
+    split(t, c.having, ast.NONE, mut terms)
+    let mut late = c.late
+    let mut having = ast.NONE
+    for x in terms {
+        if grouped(t, s, c, x.expr) {
+            late = resolve.both(mut t, late, x.expr)
+        } else {
+            having = resolve.both(mut t, having, x.expr)
+        }
+    }
+    t.cores[int.widen(core)].late = late
+    t.cores[int.widen(core)].having = having
+}
+
+fn lone(t: ast.Tree, c: ast.Core) -> bool noalloc {
+    if c.filter == ast.NONE {
+        return false
+    }
+    let Unary(op: NotNull, a: _) = ast.node(t, c.filter) else {
+        return false
+    }
+    for i in 0u32 .. c.from_len {
+        if t.sources[int.widen(c.from_at + i)].on != ast.NONE {
+            return true
+        }
+    }
+    false
+}
+
+fn last(t: ast.Tree, filter: u32) -> u32 noalloc {
+    let mut id = filter
+    while let Binary(op: And, a: _, b) = ast.node(t, id) {
+        id = b
+    }
+    id
+}
+
+fn flatten(mut t: ast.Tree, s: schema.Schema) {
+    let mut id: u64 = 0
+    while id < list.len(t.selects) {
+        let mut q = t.selects[id]
+        for i in 0u32 .. q.cores_len {
+            let alone = lone(t, t.cores[int.widen(q.cores_at + i)])
+            let mut at: u32 = 0
+            loop {
+                let c = t.cores[int.widen(q.cores_at + i)]
+                if at >= c.from_len {
+                    break
+                }
+                let k: u64 = int.widen(c.from_at + at)
+                if t.sources[k].join == Left {
+                    let bare = alone && demanding(t, last(t, c.filter), c.from_at + at)
+                    if bare || needed(t, c, c.from_at + at) {
+                        t.sources[k].join = Inner
+                    }
+                }
+                let left = t.sources[k].join == Left
+                if resolve.mergeable(t, q, c, at, left) {
+                    let inner = t.selects[int.widen(t.sources[k].select)]
+                    resolve.merge(mut t, s, q.cores_at + i, at, left)
+                    if inner.order_len > 0 && q.order_len == 0 && c.from_len == 1 {
+                        q.order_at = inner.order_at
+                        q.order_len = inner.order_len
+                        for j in 0u32 .. inner.order_len {
+                            t.terms[int.widen(inner.order_at + j)].item = ast.NONE
+                        }
+                        t.selects[id] = q
+                    }
+                    at = 0
+                } else {
+                    at += 1
+                }
+            }
+        }
+        id += 1
+    }
+}

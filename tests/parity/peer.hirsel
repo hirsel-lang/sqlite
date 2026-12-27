@@ -1,0 +1,222 @@
+pub type Verdict = Same | Refused(why: String) | Different(why: String)
+
+pub type Pair {
+    c: sqlite.Db,
+    e: pure.engine.Database,
+    stale: bool
+}
+
+pub type Rows {
+    width: u32,
+    count: u64,
+    kinds: List[pure.engine.Kind],
+    words: List[u64],
+    ends: List[u64],
+    text: Bytes
+}
+
+pub fn none() -> Rows {
+    Rows(
+        width: 0,
+        count: 0,
+        kinds: list.new(),
+        words: list.new(),
+        ends: list.new(),
+        text: list.new(),
+    )
+}
+
+pub fn name(f: pure.pager.Fault) -> String {
+    match f {
+        NotADatabase => "not a database",
+        Corrupt(page) => "corrupt page \(page)",
+        Unsupported(feature) => match feature {
+            Utf16 => "unsupported utf16",
+            FormatVersion => "unsupported format version",
+            WriteAheadLog => "unsupported wal",
+            HotJournal => "unsupported hot journal",
+            PageCount => "unsupported page count",
+            Statement => "unsupported statement",
+            Expression => "unsupported expression",
+        },
+        Io(_) => "io",
+        IntegerOverflow => "integer overflow",
+        TooBig => "too big",
+        BadFunctionArgument => "bad function argument",
+        Interrupted => "interrupted",
+        Syntax(at) => "syntax at \(at)",
+        Unknown(at) => "unknown name at \(at)",
+        Schema => "schema",
+        Misuse => "misuse",
+    }
+}
+
+pub fn collect(
+    mut e: pure.engine.Database,
+    sql: Bytes,
+    mut out: Rows,
+) -> Result[(), pure.pager.Fault] waits {
+    let mut s = pure.engine.prepare(e, sql)?
+    let r = gather(mut e, mut s, mut out)
+    pure.engine.reset(mut e, mut s)
+    r
+}
+
+pub fn gather(
+    mut e: pure.engine.Database,
+    mut s: pure.engine.Statement,
+    mut out: Rows,
+) -> Result[(), pure.pager.Fault] waits {
+    let width = pure.engine.columns(s)
+    out.width = width
+    out.count = 0
+    list.clear(mut out.kinds)
+    list.clear(mut out.words)
+    list.clear(mut out.ends)
+    list.clear(mut out.text)
+    while pure.engine.step(mut e, mut s)? {
+        out.count += 1
+        for i in 0u32 .. width {
+            let kind = pure.engine.kind(s, i)
+            list.push(mut out.kinds, kind)
+            list.push(
+                mut out.words,
+                match kind {
+                    Null => 0,
+                    Integer => int.truncate(pure.engine.integer(s, i)),
+                    Real => float.to_bits64(pure.engine.real(s, i)),
+                    Text | Blob => {
+                        pure.engine.append(e, s, i, mut out.text)
+                        0
+                    },
+                },
+            )
+            list.push(mut out.ends, list.len(out.text))
+        }
+    }
+    Ok(())
+}
+
+pub fn body(r: Rows, i: u64) -> View[Bytes] in r {
+    list.slice(
+        r.text,
+        if i == 0 {
+            0
+        } else {
+            r.ends[i - 1]
+        },
+        r.ends[i],
+    )
+}
+
+fn shown(r: Rows, i: u64) -> String {
+    match r.kinds[i] {
+        Null => "NULL",
+        Integer => "integer \(signed(r.words[i]))",
+        Real => "real \(float.from_bits64(r.words[i]))",
+        Text => "text \(string.lossy_utf8(body(r, i)))",
+        Blob => "blob \(std.hex.encode(body(r, i)))",
+    }
+}
+
+fn peer_shown(c: sqlite.Rows, row: u64, i: u32) -> String {
+    match sqlite.row_kind(c, row, i) {
+        Null => "NULL",
+        Integer => "integer \(option.unwrap(sqlite.row_i64(c, row, i)))",
+        Float => "real \(option.unwrap(sqlite.row_f64(c, row, i)))",
+        Text => "text \(string.lossy_utf8(option.unwrap(sqlite.row_bytes(c, row, i))))",
+        Blob => "blob \(std.hex.encode(option.unwrap(sqlite.row_bytes(c, row, i))))",
+    }
+}
+
+fn equal(c: sqlite.Rows, row: u64, i: u32, r: Rows, at: u64) -> bool {
+    match sqlite.row_kind(c, row, i) {
+        Null => r.kinds[at] == Null,
+        Integer => r.kinds[at] == Integer
+            && int.truncate(option.unwrap(sqlite.row_i64(c, row, i))) == r.words[at],
+        Float => r.kinds[at] == Real
+            && float.to_bits64(option.unwrap(sqlite.row_f64(c, row, i))) == r.words[at],
+        Text => r.kinds[at] == Text && option.unwrap(sqlite.row_bytes(c, row, i)) == body(r, at),
+        Blob => r.kinds[at] == Blob && option.unwrap(sqlite.row_bytes(c, row, i)) == body(r, at),
+    }
+}
+
+pub fn same(c: sqlite.Rows, r: Rows) -> Option[String] {
+    for row in 0 .. std.order.min(sqlite.row_count(c), r.count) {
+        for i in 0u32 .. r.width {
+            let at = row * int.widen(r.width) + int.widen(i)
+            if !equal(c, row, i, r, at) {
+                return Some(
+                    "row \(row) column \(i): C \(peer_shown(c, row, i)), Hirsel \(shown(r, at))",
+                )
+            }
+        }
+    }
+    if sqlite.row_count(c) != r.count {
+        return Some("C \(sqlite.row_count(c)) rows, Hirsel \(r.count)")
+    }
+    None
+}
+
+pub fn renew(mut p: Pair) -> Result[(), pure.pager.Fault] waits {
+    if p.stale {
+        let _ = pure.engine.refresh(mut p.e)?
+        p.stale = false
+    }
+    Ok(())
+}
+
+pub fn run_peer(
+    mut c: sqlite.Db,
+    sql: String,
+    mut rows: sqlite.Rows,
+) -> Result[(), sqlite.SqliteError] waits {
+    let mut s = sqlite.prepare(mut c, sql)?
+    let r = sqlite.collect(mut s, mut rows, 1 << 30)
+    let _ = sqlite.finalize(take s)
+    r
+}
+
+pub fn compare(mut p: Pair, sql: String, mut rows: Rows) -> Verdict waits {
+    if let Error(f) = renew(mut p) {
+        return Different(why: "refresh: \(name(f))")
+    }
+    let mut theirs = sqlite.rows()
+    let c = run_peer(mut p.c, sql, mut theirs)
+    match collect(mut p.e, string.as_bytes(sql), mut rows) {
+        Error(f) => {
+            if let Unsupported(_) = f {
+                return Refused(why: name(f))
+            }
+            match c {
+                Ok(_) => Different(why: "Hirsel failed: \(name(f))"),
+                Error(_) => Same,
+            }
+        },
+        Ok(_) => match c {
+            Error(x) => Different(why: "C failed: \(x.message)"),
+            Ok(_) => match same(theirs, rows) {
+                None => Same,
+                Some(why) => Different(why: why),
+            },
+        },
+    }
+}
+
+pub fn signed(x: u64) -> i64 noalloc {
+    int.truncate(x)
+}
+
+pub fn explain(mut p: Pair, sql: String) -> String waits {
+    let mut rows = sqlite.rows()
+    let mut out = string.new()
+    if let Error(_) = run_peer(mut p.c, "EXPLAIN QUERY PLAN \(sql)", mut rows) {
+        return out
+    }
+    for row in 0 .. sqlite.row_count(rows) {
+        string.push(
+            mut out, "\n      | \(string.lossy_utf8(option.unwrap(sqlite.row_bytes(rows, row, 3))))",
+        )
+    }
+    out
+}

@@ -1,0 +1,406 @@
+pub const NULL: u32 = 0
+
+pub const INTEGER: u32 = 1
+
+pub const REAL: u32 = 2
+
+pub const TEXT: u32 = 3
+
+pub const BLOB: u32 = 4
+
+pub const BINARY: u32 = 0
+
+pub const NOCASE: u32 = 1
+
+pub const RTRIM: u32 = 2
+
+pub type Reg {
+    tag: u32,
+    len: u32,
+    bits: u64
+}
+
+pub type Field {
+    collation: u32,
+    descending: bool
+}
+
+pub type Key {
+    fields: List[Reg],
+    bytes: Bytes,
+    order: List[Field]
+}
+
+pub const EMPTY: Reg = Reg(tag: 0, len: 0, bits: 0)
+
+pub const LIMIT: u64 = 1_000_000_000
+
+const SIZES: Inline[u8, 12] = [0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0]
+
+const SHIFTS: Inline[u8, 8] = [0, 56, 48, 40, 32, 16, 0, 0]
+
+pub fn integer(x: i64) -> Reg noalloc {
+    Reg(tag: INTEGER, len: 0, bits: int.truncate(x))
+}
+
+pub fn real(x: f64) -> Reg noalloc {
+    if float.eq(x, x) {
+        Reg(tag: REAL, len: 0, bits: float.to_bits64(x))
+    } else {
+        EMPTY
+    }
+}
+
+pub fn as_integer(r: Reg) -> i64 noalloc {
+    int.truncate(r.bits)
+}
+
+pub fn as_real(r: Reg) -> f64 noalloc {
+    float.from_bits64(r.bits)
+}
+
+pub fn varint(mem: Bytes, at: u64) -> (u64, u64) noalloc {
+    let a = mem[at]
+    if a < 128 {
+        return (int.widen(a), at + 1)
+    }
+    let b = mem[at + 1]
+    if b < 128 {
+        let high: u64 = int.widen(a & 127)
+        let low: u64 = int.widen(b)
+        return ((high << 7) | low, at + 2)
+    }
+    long_varint(mem, at)
+}
+
+fn long_varint(mem: Bytes, at: u64) -> (u64, u64) noalloc {
+    let mut value: u64 = 0
+    for i in 0u64 .. 8 {
+        let b = mem[at + i]
+        let low: u64 = int.widen(b & 127)
+        value = (value << 7) | low
+        if b < 128 {
+            return (value, at + i + 1)
+        }
+    }
+    let last: u64 = int.widen(mem[at + 8])
+    ((value << 8) | last, at + 9)
+}
+
+pub fn short(word: u64) -> (u64, u64) noalloc {
+    if word >> 63 == 0 {
+        return (word >> 56, 1)
+    }
+    let two = ((word >> 49) & 0x3f80) | ((word >> 48) & 0x7f)
+    if word & 0x80_0000_0000_0000 == 0 {
+        return (two, 2)
+    }
+    if word & 0x8000_0000_0000 == 0 {
+        return ((two << 7) | ((word >> 40) & 0x7f), 3)
+    }
+    if word & 0x80_0000_0000 == 0 {
+        return ((two << 14) | ((word >> 33) & 0x3f80) | ((word >> 32) & 0x7f), 4)
+    }
+    (0, 0)
+}
+
+pub fn reach(word: u64) -> u64 noalloc {
+    let zeros: u64 = int.widen(int.leading_zeros(~word & 0x8080_8080_8080_8080))
+    (zeros >> 3) + 1
+}
+
+pub const NARROW: i64 = 0x1_ffff_ffff_ffff
+
+const MARKS: u64 = 0x8080_8080_8080_8080
+
+pub fn packed(word: u64) -> u64 noalloc {
+    let zeros: u64 = int.widen(int.leading_zeros((~word & MARKS) | 0x80))
+    word >> (56 - zeros)
+}
+
+pub fn pack(x: i64) -> u64 noalloc {
+    let mut left: u64 = int.truncate(x)
+    let mut out = left & 127
+    let mut shift: u64 = 8
+    left = left >> 7
+    while left != 0 {
+        out = out | (((left & 127) | 128) << shift)
+        left = left >> 7
+        shift += 8
+    }
+    out
+}
+
+pub fn rowid_at(page: Bytes, array: u64, leaf: bool, slot: u64) -> i64 noalloc {
+    let offset: u16 = list.word_be(page, array + (slot << 1))
+    let mut at: u64 = int.widen(offset)
+    if leaf {
+        let (_, after) = varint(page, at)
+        at = after
+    } else {
+        at += 4
+    }
+    let (rowid, _) = varint(page, at)
+    int.truncate(rowid)
+}
+
+pub fn width(serial: u64) -> u64 noalloc {
+    if serial >= 12 {
+        (serial - 12) >> 1
+    } else {
+        int.widen(SIZES[serial])
+    }
+}
+
+pub fn load(mem: Bytes, serial: u64, at: u64) -> Reg noalloc {
+    if serial >= 12 {
+        let len: u32 = int.truncate((serial - 12) >> 1)
+        return Reg(
+            tag: if serial & 1 == 1 {
+                TEXT
+            } else {
+                BLOB
+            },
+            len: len,
+            bits: at,
+        )
+    }
+    if serial == 0 || serial >= 10 {
+        return EMPTY
+    }
+    if serial >= 8 {
+        return Reg(tag: INTEGER, len: 0, bits: serial - 8)
+    }
+    let word: u64 = list.word_be(mem, at)
+    if serial == 7 {
+        return real(float.from_bits64(word))
+    }
+    let size: u64 = int.widen(SIZES[serial])
+    let signed: i64 = int.truncate(word)
+    Reg(tag: INTEGER, len: 0, bits: int.truncate(signed >> int.truncate(64 - size * 8)))
+}
+
+pub fn small(mem: Bytes, serial: u64, at: u64) -> i64 noalloc {
+    if serial >= 8 {
+        return int.truncate(serial - 8)
+    }
+    let word: u64 = list.word_be(mem, at)
+    let signed: i64 = int.truncate(word)
+    signed >> int.widen(SHIFTS[serial])
+}
+
+pub fn prefix(z: Bytes) -> (bool, u64) noalloc {
+    let n = std.order.min(list.len(z), 8)
+    let mut out: u64 = 0
+    for i in 0 .. n {
+        out = (out << 8) | int.widen(z[i])
+    }
+    (
+        list.len(z) > 8,
+        if n == 0 {
+            0
+        } else {
+            out << int.truncate(64 - (n << 3))
+        },
+    )
+}
+
+pub fn order_lengths(a: u64, b: u64) -> Order noalloc {
+    if a < b {
+        Less
+    } else if a > b {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+pub fn order_integers(a: i64, b: i64) -> Order noalloc {
+    if a < b {
+        Less
+    } else if a > b {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+pub fn order_reals(a: f64, b: f64) -> Order noalloc {
+    if a < b {
+        Less
+    } else if a > b {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+pub fn order_mixed(a: i64, b: f64) -> Order noalloc {
+    if b < -9223372036854775808.0 {
+        return Greater
+    }
+    if b >= 9223372036854775808.0 {
+        return Less
+    }
+    let whole: i64 = option.unwrap_or(ok(float.to_int(float.trunc(b))), 0)
+    if a < whole {
+        return Less
+    }
+    if a > whole {
+        return Greater
+    }
+    order_reals(float.from_int(a), b)
+}
+
+fn ok(x: Result[i64, FloatError]) -> Option[i64] noalloc {
+    match x {
+        Ok(v) => Some(v),
+        Error(NaN) | Error(OutOfRange) => None,
+    }
+}
+
+pub fn reverse(o: Order) -> Order noalloc {
+    match o {
+        Less => Greater,
+        Equal => Equal,
+        Greater => Less,
+    }
+}
+
+pub fn fold(b: u8) -> u8 noalloc {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+pub fn order_text(a: Bytes, b: Bytes, collation: u32) -> Order noalloc {
+    if collation == BINARY {
+        return list.compare_bytes(a, b)
+    }
+    if collation == RTRIM {
+        return list.compare_bytes(list.slice(a, 0, trimmed(a)), list.slice(b, 0, trimmed(b)))
+    }
+    let n = std.order.min(list.len(a), list.len(b))
+    for i in 0 .. n {
+        let x = fold(a[i])
+        let y = fold(b[i])
+        if x != y {
+            return if x < y {
+                Less
+            } else {
+                Greater
+            }
+        }
+        if x == 0 {
+            break
+        }
+    }
+    if list.len(a) < list.len(b) {
+        Less
+    } else if list.len(a) > list.len(b) {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+pub fn trimmed(a: Bytes) -> u64 noalloc {
+    let mut n = list.len(a)
+    while n > 0 && a[n - 1] == b' ' {
+        n -= 1
+    }
+    n
+}
+
+pub fn order(a: Reg, a_bytes: Bytes, b: Reg, b_bytes: Bytes, collation: u32) -> Order noalloc {
+    if a.tag == INTEGER && b.tag == INTEGER {
+        return order_integers(as_integer(a), as_integer(b))
+    }
+    if a.tag >= TEXT && b.tag >= TEXT {
+        if a.tag != b.tag {
+            return if a.tag < b.tag {
+                Less
+            } else {
+                Greater
+            }
+        }
+        let x = list.slice(a_bytes, a.bits, a.bits + int.widen(a.len))
+        let y = list.slice(b_bytes, b.bits, b.bits + int.widen(b.len))
+        return if a.tag == TEXT {
+            order_text(x, y, collation)
+        } else {
+            list.compare_bytes(x, y)
+        }
+    }
+    if a.tag == NULL || b.tag == NULL {
+        return if a.tag == b.tag {
+            Equal
+        } else if a.tag == NULL {
+            Less
+        } else {
+            Greater
+        }
+    }
+    if a.tag >= TEXT {
+        return Greater
+    }
+    if b.tag >= TEXT {
+        return Less
+    }
+    if a.tag == REAL {
+        if b.tag == REAL {
+            return order_reals(as_real(a), as_real(b))
+        }
+        return reverse(order_mixed(as_integer(b), as_real(a)))
+    }
+    order_mixed(as_integer(a), as_real(b))
+}
+
+pub fn compare(mem: Bytes, body: u64, size: u64, key: Key) -> Option[Order] noalloc {
+    let (head, first) = varint(mem, body)
+    if head > size {
+        return None
+    }
+    let stop = body + head
+    let end = body + size
+    let mut at = first
+    let mut data = stop
+    let n = list.len(key.fields)
+    let mut i: u64 = 0
+    while i < n {
+        if at >= stop {
+            return Some(Less)
+        }
+        let (serial, next) = varint(mem, at)
+        at = next
+        let wide = width(serial)
+        if wide > end - data {
+            return None
+        }
+        let wanted = key.fields[i]
+        let mut found = if serial <= 9 && serial != 7 && wanted.tag == INTEGER {
+            if serial == 0 {
+                Less
+            } else {
+                order_integers(as_integer(load(mem, serial, data)), as_integer(wanted))
+            }
+        } else {
+            order(load(mem, serial, data), mem, wanted, key.bytes, key.order[i].collation)
+        }
+        match found {
+            Equal => {},
+            Less | Greater => return Some(
+                if key.order[i].descending {
+                    reverse(found)
+                } else {
+                    found
+                },
+            ),
+        }
+        data += wide
+        i += 1
+    }
+    Some(Equal)
+}

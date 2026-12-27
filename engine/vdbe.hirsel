@@ -1,0 +1,1941 @@
+pub const LESS: u32 = 1
+
+pub const EQUAL: u32 = 2
+
+pub const GREATER: u32 = 4
+
+pub const WHEN_NULL: u32 = 8
+
+pub const NULLS_EQUAL: u32 = 256
+
+pub const APPEND: u32 = 0
+
+pub const UNION: u32 = 1
+
+pub const EXCEPT: u32 = 2
+
+pub const INTERSECT: u32 = 3
+
+const LOW: u64 = 0xffff_ffff_ffff
+
+const FIXED: u64 = 3
+
+pub type Op =
+    Halt
+    | Torn
+    | Goto(to: u32)
+    | Row(at: u32, len: u32)
+    | Once(flag: u32, to: u32)
+    | Enter(r: u32, to: u32)
+    | Leave(r: u32)
+    | If(r: u32, to: u32, null: u32)
+    | IfNot(r: u32, to: u32, null: u32)
+    | IsNull(r: u32, to: u32)
+    | NotNull(r: u32, to: u32)
+    | Branch(how: u32, pair: u32, to: u32)
+    | Whole(r: u32)
+    | Spend(r: u32, to: u32)
+    | Skip(r: u32, to: u32)
+    | Null(at: u32, len: u32)
+    | Small(d: u32, x: u32)
+    | Copy(a: u32, d: u32)
+    | Move(a: u32, d: u32)
+    | Add(a: u32, b: u32, d: u32)
+    | Subtract(a: u32, b: u32, d: u32)
+    | Multiply(a: u32, b: u32, d: u32)
+    | Divide(a: u32, b: u32, d: u32)
+    | Remainder(a: u32, b: u32, d: u32)
+    | Bits(op: u32, pair: u32, d: u32)
+    | Negate(a: u32, d: u32)
+    | Concat(a: u32, b: u32, d: u32)
+    | Compare(how: u32, pair: u32, d: u32)
+    | And(a: u32, b: u32, d: u32)
+    | Or(a: u32, b: u32, d: u32)
+    | Not(a: u32, d: u32)
+    | Nullness(a: u32, want: u32, d: u32)
+    | Affinity(a: u32, kind: u32, d: u32)
+    | Cast(a: u32, kind: u32, d: u32)
+    | Call(what: u32, at: u32, d: u32)
+    | Like(how: u32, pair: u32, d: u32)
+    | Rewind(c: u32, to: u32)
+    | IfEmpty(c: u32, to: u32)
+    | Next(c: u32, to: u32)
+    | Last(c: u32, to: u32)
+    | Prev(c: u32, to: u32)
+    | End(c: u32)
+    | SeekRowid(c: u32, r: u32, to: u32)
+    | SeekRow(c: u32, r: u32, to: u32)
+    | RowidStop(c: u32, r: u32, to: u32)
+    | MakeKey(k: u32, at: u32, len: u32)
+    | SeekKey(c: u32, k: u32, to: u32)
+    | SeekSame(c: u32, k: u32, to: u32)
+    | NextSame(c: u32, k: u32, to: u32)
+    | KeyStop(c: u32, k: u32, to: u32)
+    | Columns(c: u32, at: u32, first: u32)
+    | Rowid(c: u32, d: u32)
+    | CountRows(c: u32, d: u32)
+    | BagClear(b: u32)
+    | BagAdd(b: u32, at: u32, len: u32)
+    | BagInsert(b: u32, at: u32, len: u32)
+    | BagDistinct(b: u32, at: u32, to: u32)
+    | BagOffer(b: u32, at: u32, len: u32)
+    | BagLimit(b: u32, limit: u32, offset: u32)
+    | BagSort(b: u32)
+    | BagIndex(b: u32, at: u32)
+    | BagFirst(b: u32, to: u32)
+    | BagNext(b: u32, to: u32)
+    | BagLast(b: u32, to: u32)
+    | BagPrev(b: u32, to: u32)
+    | BagProbe(b: u32, at: u32, to: u32)
+    | BagFollow(b: u32, to: u32)
+    | BagLoad(b: u32, at: u32)
+    | Member(b: u32, r: u32, to: u32)
+    | Combine(b: u32, other: u32, how: u32)
+    | GroupClear(g: u32)
+    | GroupStart(g: u32)
+    | Group(g: u32, at: u32, len: u32)
+    | GroupId(g: u32, d: u32)
+    | Fresh(g: u32, to: u32)
+    | Hit(g: u32, to: u32)
+    | Anew(g: u32)
+    | Recall(g: u32)
+    | Retain(g: u32)
+    | Keep(g: u32, at: u32, len: u32)
+    | CountStar(g: u32)
+    | CountValue(g: u32, r: u32)
+    | Sum(g: u32, r: u32)
+    | Extreme(g: u32, r: u32, how: u32)
+    | Gather(g: u32, r: u32, separator: u32)
+    | Final(g: u32, d: u32, f: u32)
+
+pub type Want {
+    column: u32,
+    reg: u32,
+    fill: u32,
+    real: u32
+}
+
+pub type Opening {
+    root: u32,
+    table: bool
+}
+
+pub type Holding {
+    width: u32,
+    fields: List[record.Field]
+}
+
+pub type Grouping {
+    bag: u32,
+    keys: u32,
+    calls: u32
+}
+
+pub type Program {
+    code: List[Op],
+    lists: List[u32],
+    wants: List[Want],
+    regs: List[record.Reg],
+    consts: Bytes,
+    cursors: List[Opening],
+    keys: List[List[record.Field]],
+    bags: List[Holding],
+    ties: List[List[record.Field]],
+    groups: List[Grouping],
+    functions: List[ast.Function],
+    params: u32
+}
+
+pub type Scan {
+    cursor: btree.Cursor,
+    head: u64,
+    stop: u64,
+    data: u64,
+    column: u32
+}
+
+pub type Group {
+    tally: tally.Tally,
+    current: u64,
+    fresh: bool,
+    hit: bool,
+    hits: List[bool]
+}
+
+pub type Machine {
+    regs: List[record.Reg],
+    heaps: List[Bytes],
+    scans: List[Scan],
+    keys: List[record.Key],
+    bags: List[bag.Bag],
+    groups: List[Group],
+    row: List[record.Reg],
+    scratch: Bytes,
+    pc: u64,
+    at: u32,
+    len: u32,
+    params: List[record.Reg],
+    bag_base: u64,
+    spill_base: u64
+}
+
+pub fn machine(p: pager.Pager, x: Program) -> Machine {
+    let regs = list.len(x.regs)
+    let mut heaps: List[Bytes] = list.new()
+    let spill_base = FIXED + regs
+    let bag_base = spill_base + list.len(x.cursors)
+    for _ in 0 .. bag_base + list.len(x.bags) {
+        list.push(mut heaps, list.new())
+    }
+    list.append(mut heaps[1], x.consts)
+    let mut scans: List[Scan] = list.new()
+    for o in x.cursors {
+        list.push(
+            mut scans,
+            Scan(cursor: btree.cursor(p, o.root, o.table), head: 0, stop: 0, data: 0, column: 0),
+        )
+    }
+    let mut keys: List[record.Key] = list.new()
+    for order in x.keys {
+        list.push(mut keys, record.Key(fields: list.new(), bytes: list.new(), order: clone(order)))
+    }
+    let mut bags: List[bag.Bag] = list.new()
+    for h in x.bags {
+        list.push(mut bags, bag.bag(int.widen(h.width), h.fields))
+    }
+    let mut groups: List[Group] = list.new()
+    for g in x.groups {
+        list.push(
+            mut groups,
+            Group(
+                tally: tally.tally(int.widen(g.calls)),
+                current: 0,
+                fresh: false,
+                hit: false,
+                hits: list.new(),
+            ),
+        )
+    }
+    let mut params: List[record.Reg] = list.new()
+    list.fill(mut params, int.widen(x.params), record.EMPTY)
+    let mut vm = Machine(
+        regs: list.new(),
+        heaps: heaps,
+        scans: scans,
+        keys: keys,
+        bags: bags,
+        groups: groups,
+        row: list.new(),
+        scratch: list.new(),
+        pc: 0,
+        at: 0,
+        len: 0,
+        params: params,
+        bag_base: bag_base,
+        spill_base: spill_base,
+    )
+    restart(mut vm, x)
+    vm
+}
+
+fn restart(mut vm: Machine, x: Program) {
+    list.clear(mut vm.regs)
+    list.append(mut vm.regs, x.regs)
+    for i in 0 .. list.len(vm.params) {
+        vm.regs[1 + i] = vm.params[i]
+    }
+    vm.pc = 0
+    vm.at = 0
+    vm.len = 0
+}
+
+pub fn reset(mut p: pager.Pager, mut vm: Machine, x: Program) {
+    for i in 0 .. list.len(vm.scans) {
+        btree.close(mut p, mut vm.scans[i].cursor)
+    }
+    restart(mut vm, x)
+}
+
+pub fn bind(mut vm: Machine, i: u64, r: record.Reg, text: Bytes) -> bool {
+    if i >= list.len(vm.params) {
+        return false
+    }
+    let mut x = r
+    if r.tag >= record.TEXT {
+        x.bits = (2u64 << 48) | list.len(vm.heaps[2])
+        list.append(mut vm.heaps[2], text)
+    }
+    vm.params[i] = x
+    vm.regs[1 + i] = x
+    true
+}
+
+pub fn inherit(mut vm: Machine, old: Machine) {
+    list.clear(mut vm.heaps[2])
+    list.append(mut vm.heaps[2], old.heaps[2])
+    for i in 0 .. std.order.min(list.len(vm.params), list.len(old.params)) {
+        vm.params[i] = old.params[i]
+        vm.regs[1 + i] = old.params[i]
+    }
+}
+
+pub fn unbind(mut vm: Machine) {
+    list.clear(mut vm.heaps[2])
+    for i in 0 .. list.len(vm.params) {
+        vm.params[i] = record.EMPTY
+        vm.regs[1 + i] = record.EMPTY
+    }
+}
+
+fn at(i: u32) -> u64 noalloc {
+    int.widen(i)
+}
+
+fn low(x: u32) -> u64 noalloc {
+    int.widen(x & 0xffff)
+}
+
+fn high(x: u32) -> u64 noalloc {
+    int.widen(x >> 16)
+}
+
+fn plain(r: record.Reg) -> record.Reg noalloc {
+    record.Reg(
+        tag: r.tag,
+        len: r.len,
+        bits: if r.tag >= record.TEXT {
+            r.bits & LOW
+        } else {
+            r.bits
+        },
+    )
+}
+
+fn placed(r: record.Reg, space: u64) -> record.Reg noalloc {
+    record.Reg(
+        tag: r.tag,
+        len: r.len,
+        bits: if r.tag >= record.TEXT {
+            r.bits | (space << 48)
+        } else {
+            r.bits
+        },
+    )
+}
+
+pub fn append_bytes(mem: Bytes, heaps: List[Bytes], r: record.Reg, mut out: Bytes) {
+    if r.tag < record.TEXT {
+        value.append_text(mut out, r)
+        return
+    }
+    let space = r.bits >> 48
+    let from = r.bits & LOW
+    let to = from + int.widen(r.len)
+    if space == 0 {
+        list.append(mut out, list.slice(mem, from, to))
+    } else {
+        list.append(mut out, list.slice(heaps[space], from, to))
+    }
+}
+
+pub fn order(
+    mem: Bytes,
+    heaps: List[Bytes],
+    a: record.Reg,
+    b: record.Reg,
+    collation: u32,
+) -> Order noalloc {
+    if a.tag < record.TEXT || b.tag < record.TEXT {
+        return record.order(a, mem, b, mem, collation)
+    }
+    let space = a.bits >> 48
+    if space == 0 {
+        order_with(mem, heaps, plain(a), mem, b, collation)
+    } else {
+        order_with(mem, heaps, plain(a), heaps[space], b, collation)
+    }
+}
+
+fn order_with(
+    mem: Bytes,
+    heaps: List[Bytes],
+    a: record.Reg,
+    a_bytes: Bytes,
+    b: record.Reg,
+    collation: u32,
+) -> Order noalloc {
+    let space = b.bits >> 48
+    if space == 0 {
+        record.order(a, a_bytes, plain(b), mem, collation)
+    } else {
+        record.order(a, a_bytes, plain(b), heaps[space], collation)
+    }
+}
+
+fn numeric(mem: Bytes, heaps: List[Bytes], r: record.Reg, whole: bool) -> record.Reg noalloc {
+    if r.tag != record.TEXT {
+        return r
+    }
+    let space = r.bits >> 48
+    let from = r.bits & LOW
+    let to = from + int.widen(r.len)
+    let found = if space == 0 {
+        value.numeric(list.slice(mem, from, to), whole)
+    } else {
+        value.numeric(list.slice(heaps[space], from, to), whole)
+    }
+    option.unwrap_or(found, r)
+}
+
+fn lenient(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> record.Reg noalloc {
+    if r.tag < record.TEXT {
+        return r
+    }
+    let space = r.bits >> 48
+    let from = r.bits & LOW
+    let to = from + int.widen(r.len)
+    if space == 0 {
+        value.lenient(list.slice(mem, from, to))
+    } else {
+        value.lenient(list.slice(heaps[space], from, to))
+    }
+}
+
+fn operand(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> record.Reg noalloc {
+    if r.tag < record.TEXT {
+        return r
+    }
+    let space = r.bits >> 48
+    let from = r.bits & LOW
+    let to = from + int.widen(r.len)
+    if space == 0 {
+        value.operand(list.slice(mem, from, to))
+    } else {
+        value.operand(list.slice(heaps[space], from, to))
+    }
+}
+
+fn as_whole(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> i64 noalloc {
+    if r.tag < record.TEXT {
+        return scalar.whole(mem, r)
+    }
+    let space = r.bits >> 48
+    if space == 0 {
+        scalar.whole(mem, plain(r))
+    } else {
+        scalar.whole(heaps[space], plain(r))
+    }
+}
+
+fn as_real(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> f64 noalloc {
+    if r.tag < record.TEXT {
+        return scalar.approximate(mem, r)
+    }
+    let space = r.bits >> 48
+    if space == 0 {
+        scalar.approximate(mem, plain(r))
+    } else {
+        scalar.approximate(heaps[space], plain(r))
+    }
+}
+
+fn truth(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> bool noalloc {
+    if r.tag == record.INTEGER {
+        r.bits != 0
+    } else {
+        !float.eq(as_real(mem, heaps, r), 0.0)
+    }
+}
+
+fn verdict(mem: Bytes, heaps: List[Bytes], how: u32, x: record.Reg, y: record.Reg) -> u32 {
+    if x.tag == record.NULL || y.tag == record.NULL {
+        if how & NULLS_EQUAL == 0 {
+            return WHEN_NULL
+        }
+        return if x.tag == y.tag {
+            EQUAL
+        } else if x.tag == record.NULL {
+            LESS
+        } else {
+            GREATER
+        }
+    }
+    let mut a = x
+    let mut b = y
+    let kind = (how >> 6) & 3
+    if kind == 2 {
+        a = numeric(mem, heaps, a, false)
+        b = numeric(mem, heaps, b, false)
+    } else if kind == 1 && (a.tag == record.TEXT) != (b.tag == record.TEXT) {
+        let mut z: Bytes = list.new()
+        if a.tag < record.TEXT {
+            value.append_text(mut z, a)
+            let made = record.Reg(tag: record.TEXT, len: ast.size(z), bits: 0)
+            return bit_of(record.reverse(order_with(mem, heaps, made, z, b, (how >> 4) & 3)), true)
+        }
+        if b.tag < record.TEXT {
+            value.append_text(mut z, b)
+            let made = record.Reg(tag: record.TEXT, len: ast.size(z), bits: 0)
+            return bit_of(order_with(mem, heaps, made, z, a, (how >> 4) & 3), true)
+        }
+    }
+    bit_of(order(mem, heaps, a, b, (how >> 4) & 3), false)
+}
+
+fn bit_of(o: Order, reversed: bool) -> u32 noalloc {
+    match o {
+        Less => if reversed {
+            GREATER
+        } else {
+            LESS
+        },
+        Equal => EQUAL,
+        Greater => if reversed {
+            LESS
+        } else {
+            GREATER
+        },
+    }
+}
+
+fn judge(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg) -> u32 {
+    if a.tag == record.INTEGER && b.tag == record.INTEGER {
+        let x = record.as_integer(a)
+        let y = record.as_integer(b)
+        return if x < y {
+            LESS
+        } else if x == y {
+            EQUAL
+        } else {
+            GREATER
+        }
+    }
+    verdict(mem, heaps, how, a, b)
+}
+
+type Math: key = Plus | Minus | Times | Over | Modulo
+
+fn compute(
+    mem: Bytes,
+    heaps: List[Bytes],
+    op: Math,
+    x: record.Reg,
+    y: record.Reg,
+) -> record.Reg noalloc {
+    if x.tag == record.NULL || y.tag == record.NULL {
+        return record.EMPTY
+    }
+    let p = operand(mem, heaps, x)
+    let q = operand(mem, heaps, y)
+    if p.tag == record.INTEGER && q.tag == record.INTEGER {
+        let a = record.as_integer(p)
+        let b = record.as_integer(q)
+        match op {
+            Plus => {
+                if let Some(total) = int.checked_add(a, b) {
+                    return record.integer(total)
+                }
+            },
+            Minus => {
+                if let Some(gap) = int.checked_sub(a, b) {
+                    return record.integer(gap)
+                }
+            },
+            Times => {
+                if let Some(product) = int.checked_mul(a, b) {
+                    return record.integer(product)
+                }
+            },
+            Over => {
+                if b == 0 {
+                    return record.EMPTY
+                }
+                if !(b == -1 && a == int.I64_MIN) {
+                    return record.integer(a / b)
+                }
+            },
+            Modulo => {
+                if b == 0 {
+                    return record.EMPTY
+                }
+                return record.integer(
+                    if b == -1 {
+                        0
+                    } else {
+                        a % b
+                    },
+                )
+            },
+        }
+    }
+    let a = as_real(mem, heaps, x)
+    let b = as_real(mem, heaps, y)
+    match op {
+        Plus => record.real(a + b),
+        Minus => record.real(a - b),
+        Times => record.real(a * b),
+        Over => if float.eq(b, 0.0) {
+            record.EMPTY
+        } else {
+            record.real(a / b)
+        },
+        Modulo => {
+            let i = as_whole(mem, heaps, x)
+            let j = as_whole(mem, heaps, y)
+            if j == 0 {
+                record.EMPTY
+            } else {
+                record.real(float.from_int(
+                    if j == -1 {
+                        0
+                    } else {
+                        i % j
+                    },
+                ))
+            }
+        },
+    }
+}
+
+fn bitwise(op: u32, a: i64, b: i64) -> i64 noalloc {
+    if op == 4 {
+        return ~a
+    }
+    if op == 0 {
+        return a & b
+    }
+    if op == 1 {
+        return a | b
+    }
+    let mut left = op == 2
+    let mut n = b
+    if n < 0 {
+        left = !left
+        n = if n > -64 {
+            0 - n
+        } else {
+            64
+        }
+    }
+    if n >= 64 {
+        return if a >= 0 || left {
+            0
+        } else {
+            -1
+        }
+    }
+    if left {
+        a << n
+    } else {
+        a >> n
+    }
+}
+
+fn affine(mem: Bytes, heaps: List[Bytes], r: record.Reg, kind: u32) -> record.Reg noalloc {
+    if kind < parse.AS_NUMERIC
+        || r.tag == record.INTEGER
+        || r.tag == record.NULL
+        || r.tag == record.BLOB {
+        return r
+    }
+    if r.tag == record.REAL {
+        value.integral(record.as_real(r))
+    } else {
+        numeric(mem, heaps, r, true)
+    }
+}
+
+fn hand_over(mut vm: Machine, d: u32, tag: u32) {
+    let made = core.replace(mut vm.scratch, list.new())
+    let len = ast.size(made)
+    let space = FIXED + at(d)
+    vm.scratch = core.replace(mut vm.heaps[space], made)
+    vm.regs[at(d)] = record.Reg(tag: tag, len: len, bits: space << 48)
+}
+
+fn copied(mem: Bytes, mut vm: Machine, from: u32, d: u32) {
+    let r = vm.regs[at(from)]
+    if r.tag < record.TEXT {
+        vm.regs[at(d)] = r
+        return
+    }
+    list.clear(mut vm.scratch)
+    append_bytes(mem, vm.heaps, r, mut vm.scratch)
+    hand_over(mut vm, d, r.tag)
+}
+
+fn affinity(mem: Bytes, mut vm: Machine, from: u32, kind: u32, d: u32) {
+    let r = vm.regs[at(from)]
+    if kind == parse.AS_TEXT && (r.tag == record.INTEGER || r.tag == record.REAL) {
+        list.clear(mut vm.scratch)
+        value.append_text(mut vm.scratch, r)
+        hand_over(mut vm, d, record.TEXT)
+        return
+    }
+    vm.regs[at(d)] = affine(mem, vm.heaps, r, kind)
+}
+
+fn cast(mem: Bytes, mut vm: Machine, from: u32, kind: u32, d: u32) {
+    let r = vm.regs[at(from)]
+    if r.tag == record.NULL {
+        vm.regs[at(d)] = r
+        return
+    }
+    if kind == parse.AS_TEXT || kind == parse.AS_BLOB {
+        if r.tag >= record.TEXT {
+            vm.regs[at(d)] = record.Reg(
+                tag: if kind == parse.AS_TEXT {
+                    record.TEXT
+                } else {
+                    record.BLOB
+                },
+                len: r.len,
+                bits: r.bits,
+            )
+            return
+        }
+        list.clear(mut vm.scratch)
+        value.append_text(mut vm.scratch, r)
+        hand_over(
+            mut vm,
+            d,
+            if kind == parse.AS_TEXT {
+                record.TEXT
+            } else {
+                record.BLOB
+            },
+        )
+        return
+    }
+    vm.regs[at(d)] = if kind == parse.AS_INTEGER {
+        record.integer(as_whole(mem, vm.heaps, r))
+    } else if kind == parse.AS_REAL {
+        record.real(as_real(mem, vm.heaps, r))
+    } else {
+        lenient(mem, vm.heaps, r)
+    }
+}
+
+fn gather(mem: Bytes, mut vm: Machine, lists: List[u32], from: u32, len: u32) {
+    list.clear(mut vm.row)
+    list.clear(mut vm.scratch)
+    for i in at(from) .. at(from + len) {
+        let r = vm.regs[at(lists[i])]
+        if r.tag < record.TEXT {
+            list.push(mut vm.row, r)
+        } else {
+            list.push(mut vm.row, record.Reg(tag: r.tag, len: r.len, bits: list.len(vm.scratch)))
+            append_bytes(mem, vm.heaps, r, mut vm.scratch)
+        }
+    }
+}
+
+fn one(mem: Bytes, mut vm: Machine, r: record.Reg) {
+    list.clear(mut vm.row)
+    list.clear(mut vm.scratch)
+    if r.tag < record.TEXT {
+        list.push(mut vm.row, r)
+    } else {
+        list.push(mut vm.row, record.Reg(tag: r.tag, len: r.len, bits: 0))
+        append_bytes(mem, vm.heaps, r, mut vm.scratch)
+    }
+}
+
+fn extent_of(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> u64 noalloc {
+    if r.tag == record.BLOB {
+        return int.widen(r.len)
+    }
+    let space = r.bits >> 48
+    let from = r.bits & LOW
+    let to = from + int.widen(r.len)
+    if space == 0 {
+        scalar.runes(list.slice(mem, from, to))
+    } else {
+        scalar.runes(list.slice(heaps[space], from, to))
+    }
+}
+
+fn call(
+    mem: Bytes,
+    mut vm: Machine,
+    x: Program,
+    what: u32,
+    from: u32,
+    d: u32,
+) -> Result[(), pager.Fault] {
+    let f = x.functions[at(what & 0xff)]
+    if f == Length {
+        let r = vm.regs[at(x.lists[at(from)])]
+        if r.tag >= record.TEXT {
+            vm.regs[at(d)] = record.integer(int.truncate(extent_of(mem, vm.heaps, r)))
+            return Ok(())
+        }
+    }
+    gather(mem, mut vm, x.lists, from, what >> 16)
+    let mut out: Bytes = core.replace(mut vm.heaps[FIXED + at(d)], list.new())
+    let made = scalar.apply(f, vm.row, vm.scratch, (what >> 8) & 3, mut out)?
+    vm.heaps[FIXED + at(d)] = out
+    vm.regs[at(d)] = placed(made, FIXED + at(d))
+    Ok(())
+}
+
+fn resembles(
+    mem: Bytes,
+    heaps: List[Bytes],
+    a: record.Reg,
+    b: record.Reg,
+    how: scalar.Pattern,
+) -> bool {
+    if a.tag < record.TEXT || b.tag < record.TEXT {
+        let mut x: Bytes = list.new()
+        let mut y: Bytes = list.new()
+        append_bytes(mem, heaps, a, mut x)
+        append_bytes(mem, heaps, b, mut y)
+        return scalar.matches(x, y, how)
+    }
+    let from = a.bits & LOW
+    let to = from + int.widen(a.len)
+    let space = a.bits >> 48
+    if space == 0 {
+        resembles_with(mem, heaps, list.slice(mem, from, to), b, how)
+    } else {
+        resembles_with(mem, heaps, list.slice(heaps[space], from, to), b, how)
+    }
+}
+
+fn resembles_with(
+    mem: Bytes,
+    heaps: List[Bytes],
+    pattern: Bytes,
+    b: record.Reg,
+    how: scalar.Pattern,
+) -> bool noalloc {
+    let from = b.bits & LOW
+    let to = from + int.widen(b.len)
+    let space = b.bits >> 48
+    if space == 0 {
+        scalar.matches(pattern, list.slice(mem, from, to), how)
+    } else {
+        scalar.matches(pattern, list.slice(heaps[space], from, to), how)
+    }
+}
+
+fn like(mem: Bytes, mut vm: Machine, how: u32, pair: u32, d: u32) -> Result[(), pager.Fault] {
+    let a = vm.regs[low(pair)]
+    let b = vm.regs[high(pair)]
+    let mut pattern = if how & 1 == 1 {
+        scalar.GLOB
+    } else {
+        scalar.LIKE
+    }
+    let escape = how >> 1
+    if escape != 0 {
+        let e = vm.regs[at(escape)]
+        if e.tag == record.NULL {
+            vm.regs[at(d)] = record.EMPTY
+            return Ok(())
+        }
+        let mut z: Bytes = list.new()
+        append_bytes(mem, vm.heaps, e, mut z)
+        let Some(c) = scalar.escape_of(z) else {
+            return Error(BadFunctionArgument)
+        }
+        pattern = scalar.escaping(pattern, c)
+    }
+    if a.tag == record.NULL || b.tag == record.NULL {
+        vm.regs[at(d)] = record.EMPTY
+        return Ok(())
+    }
+    vm.regs[at(d)] = record.integer(
+        if resembles(mem, vm.heaps, a, b, pattern) {
+            1
+        } else {
+            0
+        },
+    )
+    Ok(())
+}
+
+fn here(p: pager.Pager, s: Scan) -> pager.Fault noalloc {
+    Corrupt(
+        page: if s.cursor.frame == pager.NONE {
+            s.cursor.root
+        } else {
+            p.frames[at(s.cursor.frame)].page
+        },
+    )
+}
+
+type Load = Whole | Long | Broken
+
+fn columns(
+    mem: Bytes,
+    mut s: Scan,
+    wants: List[Want],
+    from: u64,
+    len: u64,
+    first: bool,
+    mut regs: List[record.Reg],
+) -> Load noalloc {
+    let (body, size) = (s.cursor.body, s.cursor.size)
+    if s.cursor.local != size {
+        return Long
+    }
+    if decode(mem, mut s, body, size, wants, from, len, first, mut regs) {
+        Whole
+    } else {
+        Broken
+    }
+}
+
+fn decode(
+    mem: Bytes,
+    mut s: Scan,
+    body: u64,
+    size: u64,
+    wants: List[Want],
+    from: u64,
+    len: u64,
+    first: bool,
+    mut regs: List[record.Reg],
+) -> bool noalloc {
+    let end = body + size
+    let mut head = s.head
+    let mut stop = s.stop
+    let mut data = s.data
+    let mut column = s.column
+    if first || column > wants[from].column {
+        let mut lead: u64 = int.widen(mem[body])
+        head = body + 1
+        if lead >= 128 {
+            let (long, after) = record.varint(mem, body)
+            lead = long
+            head = after
+        }
+        stop = body + lead
+        data = stop
+        column = 0
+        if stop > end {
+            return false
+        }
+        s.stop = stop
+    }
+    for w in list.slice(wants, from, from + len) {
+        let mut serial: u64 = 0
+        let mut wide: u64 = 0
+        let mut missing = false
+        loop {
+            if head >= stop {
+                missing = true
+                break
+            }
+            serial = int.widen(mem[head])
+            head += 1
+            if serial >= 128 {
+                let (long, next) = record.varint(mem, head - 1)
+                serial = long
+                head = next
+            }
+            wide = record.width(serial)
+            data += wide
+            if column == w.column {
+                break
+            }
+            column += 1
+        }
+        if missing {
+            regs[at(w.reg)] = regs[at(w.fill)]
+            continue
+        }
+        column += 1
+        if data > end {
+            return false
+        }
+        let place = data - wide
+        regs[at(w.reg)] = if serial >= 12 {
+            record.Reg(
+                tag: if serial & 1 == 1 {
+                    record.TEXT
+                } else {
+                    record.BLOB
+                },
+                len: int.truncate(wide),
+                bits: place,
+            )
+        } else if w.real == 0 && serial != 7 && serial != 0 && serial < 10 {
+            record.integer(record.small(mem, serial, place))
+        } else {
+            special(mem, serial, place, w.real != 0)
+        }
+    }
+    s.head = head
+    s.data = data
+    s.column = column
+    true
+}
+
+fn special(mem: Bytes, serial: u64, place: u64, real: bool) -> record.Reg noalloc {
+    let r = record.load(mem, serial, place)
+    if real && r.tag == record.INTEGER {
+        record.real(float.from_int(record.as_integer(r)))
+    } else {
+        r
+    }
+}
+
+fn extent(mem: Bytes, body: u64, wants: List[Want], from: u64, len: u64) -> u64 noalloc {
+    let (head, first) = record.varint(mem, body)
+    let last = wants[from + len - 1].column
+    let stop = body + head
+    let mut place = first
+    let mut data = head
+    let mut column: u32 = 0
+    while column <= last && place < stop {
+        let (serial, next) = record.varint(mem, place)
+        place = next
+        data += record.width(serial)
+        column += 1
+    }
+    data
+}
+
+fn spilled(
+    mut p: pager.Pager,
+    mut vm: Machine,
+    c: u64,
+    wants: List[Want],
+    from: u64,
+    len: u64,
+) -> Result[(), pager.Fault] waits {
+    let k = vm.scans[c].cursor
+    let space = vm.spill_base + c
+    let (head, _) = record.varint(p.mem, k.body)
+    if head > k.size {
+        return Error(here(p, vm.scans[c]))
+    }
+    let mut need = head
+    if head <= k.local {
+        need = extent(p.mem, k.body, wants, from, len)
+    } else {
+        list.clear(mut vm.heaps[space])
+        btree.read_payload(mut p, k, 0, head, mut vm.heaps[space])?
+        list.fill(mut vm.heaps[space], pager.PADDING, 0)
+        need = extent(vm.heaps[space], 0, wants, from, len)
+    }
+    if need > k.size {
+        return Error(here(p, vm.scans[c]))
+    }
+    if need <= k.local {
+        let ok = decode(p.mem, mut vm.scans[c], k.body, k.size, wants, from, len, true, mut vm.regs)
+        return if ok {
+            Ok(())
+        } else {
+            Error(here(p, vm.scans[c]))
+        }
+    }
+    list.clear(mut vm.heaps[space])
+    btree.read_payload(mut p, k, 0, need, mut vm.heaps[space])?
+    list.fill(mut vm.heaps[space], pager.PADDING, 0)
+    let ok = decode(
+        vm.heaps[space],
+        mut vm.scans[c],
+        0,
+        k.size,
+        wants,
+        from,
+        len,
+        true,
+        mut vm.regs,
+    )
+    if !ok {
+        return Error(here(p, vm.scans[c]))
+    }
+    for i in from .. from + len {
+        let r = at(wants[i].reg)
+        if vm.regs[r].tag >= record.TEXT && vm.regs[r].bits >> 48 == 0 {
+            vm.regs[r] = placed(vm.regs[r], space)
+        }
+    }
+    Ok(())
+}
+
+fn rowid_bits(mem: Bytes, heaps: List[Bytes], x: i64, r: record.Reg) -> u32 noalloc {
+    let other = numeric(mem, heaps, r, false)
+    if other.tag == record.INTEGER {
+        let y = record.as_integer(other)
+        return if x < y {
+            LESS
+        } else if x == y {
+            EQUAL
+        } else {
+            GREATER
+        }
+    }
+    if other.tag == record.NULL {
+        return GREATER
+    }
+    if other.tag >= record.TEXT {
+        return LESS
+    }
+    bit_of(record.order_mixed(x, record.as_real(other)), false)
+}
+
+fn bound_of(k: u32) -> btree.Bound noalloc {
+    if k == 0 {
+        AtLeast
+    } else if k == 1 {
+        Above
+    } else if k == 2 {
+        AtMost
+    } else {
+        Below
+    }
+}
+
+fn seek_row(
+    mut p: pager.Pager,
+    mut vm: Machine,
+    c: u32,
+    r: u32,
+) -> Result[bool, pager.Fault] waits {
+    let k = low(c)
+    let how: u32 = c >> 16
+    let up = how < 2
+    let x = numeric(p.mem, vm.heaps, vm.regs[at(r)], false)
+    if x.tag == record.NULL {
+        return Ok(false)
+    }
+    if x.tag == record.INTEGER {
+        return btree.seek_range(mut p, mut vm.scans[k].cursor, record.as_integer(x), bound_of(how))
+    }
+    if x.tag == record.REAL {
+        let y = record.as_real(x)
+        if y >= -9223372036854775808.0 && y < 9223372036854775808.0 {
+            let below = float.floor(y)
+            let i = number.real_to_int(below)
+            let bound: btree.Bound = if float.eq(below, y) {
+                bound_of(how)
+            } else if up {
+                Above
+            } else {
+                AtMost
+            }
+            return btree.seek_range(mut p, mut vm.scans[k].cursor, i, bound)
+        }
+        let past = y > 0.0
+        if past == up {
+            return Ok(false)
+        }
+    } else if up {
+        return Ok(false)
+    }
+    if up {
+        btree.first(mut p, mut vm.scans[k].cursor)
+    } else {
+        btree.last(mut p, mut vm.scans[k].cursor)
+    }
+}
+
+fn seek_exact(
+    mut p: pager.Pager,
+    mut vm: Machine,
+    c: u32,
+    r: u32,
+) -> Result[bool, pager.Fault] waits {
+    let x = affine(p.mem, vm.heaps, vm.regs[at(r)], parse.AS_NUMERIC)
+    if x.tag != record.INTEGER {
+        return Ok(false)
+    }
+    btree.seek_rowid(mut p, mut vm.scans[at(c)].cursor, record.as_integer(x))
+}
+
+fn make_key(mem: Bytes, mut vm: Machine, lists: List[u32], k: u32, from: u32, len: u32) {
+    let slot = at(k)
+    list.clear(mut vm.keys[slot].fields)
+    list.clear(mut vm.keys[slot].bytes)
+    for i in at(from) .. at(from + len) {
+        let r = vm.regs[at(lists[i])]
+        if r.tag < record.TEXT {
+            list.push(mut vm.keys[slot].fields, r)
+        } else {
+            let place = list.len(vm.keys[slot].bytes)
+            append_bytes(mem, vm.heaps, r, mut vm.keys[slot].bytes)
+            list.push(mut vm.keys[slot].fields, record.Reg(tag: r.tag, len: r.len, bits: place))
+        }
+    }
+}
+
+fn key_bits(mut p: pager.Pager, mut vm: Machine, c: u64, k: u32) -> Result[u32, pager.Fault] waits {
+    let size = vm.scans[c].cursor.size
+    let found = if vm.scans[c].cursor.local == size {
+        record.compare(p.mem, vm.scans[c].cursor.body, size, vm.keys[at(k)])
+    } else {
+        let cursor = vm.scans[c].cursor
+        list.clear(mut vm.scratch)
+        btree.read_payload(mut p, cursor, 0, cursor.size, mut vm.scratch)?
+        list.fill(mut vm.scratch, pager.PADDING, 0)
+        record.compare(vm.scratch, 0, size, vm.keys[at(k)])
+    }
+    match found {
+        Some(o) => Ok(bit_of(o, false)),
+        None => Error(here(p, vm.scans[c])),
+    }
+}
+
+fn load_row(mut vm: Machine, b: u64, wants: List[Want], from: u64, len: u64) noalloc {
+    let row = bag.row_at(vm.bags[b], vm.bags[b].at) * vm.bags[b].width
+    let space = vm.bag_base + b
+    for i in from .. from + len {
+        let w = wants[i]
+        vm.regs[at(w.reg)] = placed(vm.bags[b].cells[row + at(w.column)], space)
+    }
+}
+
+fn combine(mut vm: Machine, b: u64, other: u64, how: u32) {
+    let left = vm.bag_base + b
+    let right = vm.bag_base + other
+    let mut made = bag.bag(vm.bags[b].width, vm.bags[b].fields)
+    let mut text: Bytes = list.new()
+    let width = vm.bags[b].width
+    let mut row: List[record.Reg] = list.new()
+    for side in 0u32 .. 2 {
+        if side == 1 && how != UNION && how != APPEND {
+            break
+        }
+        let near = (side == 0) != (how == UNION)
+        let from = if near {
+            b
+        } else {
+            other
+        }
+        let source = if near {
+            left
+        } else {
+            right
+        }
+        for i in 0 .. vm.bags[from].rows {
+            list.clear(mut row)
+            list.append(mut row, list.slice(vm.bags[from].cells, i * width, i * width + width))
+            if how == APPEND {
+                bag.push(mut made, mut text, row, vm.heaps[source])
+                continue
+            }
+            let h = bag.hash(row, vm.heaps[source], made.fields, 0)
+            if how != UNION {
+                let found = bag.find(vm.bags[other], vm.heaps[right], row, vm.heaps[source], h)
+                    != bag.NONE
+                if found != (how == INTERSECT) {
+                    continue
+                }
+            }
+            if bag.find(made, text, row, vm.heaps[source], h) == bag.NONE {
+                bag.insert(mut made, mut text, row, vm.heaps[source], h)
+            }
+        }
+    }
+    vm.bags[b] = made
+    vm.heaps[left] = text
+}
+
+fn enter_group(mut vm: Machine, x: Program, g: u64) {
+    let b = at(x.groups[g].bag)
+    let space = vm.bag_base + b
+    vm.groups[g].fresh = false
+    if bag.holds(vm.bags[b], vm.heaps[space], vm.groups[g].current, vm.row, vm.scratch) {
+        return
+    }
+    let h = bag.hash(vm.row, vm.scratch, vm.bags[b].fields, 0)
+    let found = bag.find(vm.bags[b], vm.heaps[space], vm.row, vm.scratch, h)
+    if found != bag.NONE {
+        vm.groups[g].current = at(found)
+        return
+    }
+    list.fill(mut vm.row, vm.bags[b].width - list.len(vm.row), record.EMPTY)
+    vm.groups[g].current = vm.bags[b].rows
+    bag.insert(mut vm.bags[b], mut vm.heaps[space], vm.row, vm.scratch, h)
+    tally.grow(mut vm.groups[g].tally)
+    vm.groups[g].fresh = true
+}
+
+fn tally_at(vm: Machine, g: u32) -> u64 noalloc {
+    let k = low(g)
+    vm.groups[k].current * vm.groups[k].tally.width + high(g)
+}
+
+fn sum(mem: Bytes, mut vm: Machine, g: u32, from: u32) noalloc {
+    let r = vm.regs[at(from)]
+    if r.tag == record.NULL {
+        return
+    }
+    let place = tally_at(vm, g)
+    let x = if r.tag == record.TEXT {
+        numeric(mem, vm.heaps, r, false)
+    } else {
+        r
+    }
+    if x.tag == record.INTEGER {
+        tally.add_whole(mut vm.groups[low(g)].tally.counts[place], record.as_integer(x))
+    } else {
+        tally.add_real(mut vm.groups[low(g)].tally.counts[place], as_real(mem, vm.heaps, x))
+    }
+}
+
+fn extreme(mem: Bytes, mut vm: Machine, g: u32, from: u32, how: u32) {
+    let r = vm.regs[at(from)]
+    let k = low(g)
+    let place = tally_at(vm, g)
+    if r.tag == record.NULL {
+        vm.groups[k].hit = vm.groups[k].tally.counts[place].rows == 0
+        return
+    }
+    one(mem, mut vm, r)
+    let x = vm.row[0]
+    if tally.better(vm.groups[k].tally, place, x, vm.scratch, how & 3, how & 256 != 0) {
+        tally.keep(mut vm.groups[k].tally, place, x, vm.scratch)
+        vm.groups[k].hit = true
+    } else {
+        vm.groups[k].hit = false
+    }
+}
+
+fn collect(mem: Bytes, mut vm: Machine, g: u32, from: u32, between: u32) {
+    let r = vm.regs[at(from)]
+    let separator = vm.regs[at(between)]
+    if r.tag == record.NULL {
+        return
+    }
+    let k = low(g)
+    let place = tally_at(vm, g)
+    let b = tally.buffer(mut vm.groups[k].tally, place)
+    if vm.groups[k].tally.counts[place].rows > 0 && separator.tag != record.NULL {
+        append_bytes(mem, vm.heaps, separator, mut vm.groups[k].tally.buffers[b])
+    }
+    append_bytes(mem, vm.heaps, r, mut vm.groups[k].tally.buffers[b])
+    vm.groups[k].tally.counts[place].rows += 1
+}
+
+fn final(mut vm: Machine, x: Program, g: u32, d: u32, f: u32) -> Result[(), pager.Fault] {
+    let k = low(g)
+    let b = at(x.groups[k].bag)
+    let row = bag.row_at(vm.bags[b], vm.bags[b].at)
+    let c = vm.groups[k].tally.counts[row * vm.groups[k].tally.width + high(g)]
+    let what = x.functions[at(f)]
+    if what == Min || what == Max || what == GroupConcat {
+        if c.rows == 0 {
+            vm.regs[at(d)] = record.EMPTY
+            return Ok(())
+        }
+        let mut tag = record.TEXT
+        if what != GroupConcat {
+            if c.best.tag < record.TEXT {
+                vm.regs[at(d)] = c.best
+                return Ok(())
+            }
+            tag = c.best.tag
+        }
+        list.clear(mut vm.scratch)
+        list.append(mut vm.scratch, vm.groups[k].tally.buffers[at(c.buffer)])
+        hand_over(mut vm, d, tag)
+        return Ok(())
+    }
+    vm.regs[at(d)] = tally.result(c, what)?
+    Ok(())
+}
+
+fn whole_count(
+    mem: Bytes,
+    heaps: List[Bytes],
+    r: record.Reg,
+) -> Result[record.Reg, pager.Fault] noalloc {
+    let x = affine(mem, heaps, r, parse.AS_NUMERIC)
+    if x.tag == record.INTEGER {
+        Ok(x)
+    } else {
+        Error(Misuse)
+    }
+}
+
+pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, pager.Fault] waits {
+    let mut pc = vm.pc
+    loop {
+        let op = x.code[pc]
+        pc += 1
+        match op {
+            Halt => {
+                vm.pc = pc - 1
+                return Ok(false)
+            },
+            Torn => return Error(Corrupt(page: 0)),
+            Goto(to) => {
+                pc = at(to)
+            },
+            Row(at: from, len) => {
+                vm.pc = pc
+                vm.at = from
+                vm.len = len
+                return Ok(true)
+            },
+            Enter(r, to) => {
+                vm.regs[at(r)] = record.integer(int.truncate(pc))
+                pc = at(to)
+            },
+            Leave(r) => {
+                pc = vm.regs[at(r)].bits
+            },
+            Once(flag, to) => {
+                if vm.regs[at(flag)].tag != record.NULL {
+                    pc = at(to)
+                } else {
+                    vm.regs[at(flag)] = record.integer(1)
+                }
+            },
+            If(r, to, null) => {
+                let v = vm.regs[at(r)]
+                if (
+                    if v.tag == record.NULL {
+                        null != 0
+                    } else {
+                        truth(p.mem, vm.heaps, v)
+                    }
+                ) {
+                    pc = at(to)
+                }
+            },
+            IfNot(r, to, null) => {
+                let v = vm.regs[at(r)]
+                if (
+                    if v.tag == record.NULL {
+                        null != 0
+                    } else {
+                        !truth(p.mem, vm.heaps, v)
+                    }
+                ) {
+                    pc = at(to)
+                }
+            },
+            IsNull(r, to) => {
+                if vm.regs[at(r)].tag == record.NULL {
+                    pc = at(to)
+                }
+            },
+            NotNull(r, to) => {
+                if vm.regs[at(r)].tag != record.NULL {
+                    pc = at(to)
+                }
+            },
+            Branch(how, pair, to) => {
+                let (u, v) = (vm.regs[low(pair)], vm.regs[high(pair)])
+                let mut found: u32 = 0
+                if u.tag == record.INTEGER && v.tag == record.INTEGER {
+                    let (i, j) = (record.as_integer(u), record.as_integer(v))
+                    found = if i < j {
+                        LESS
+                    } else if i == j {
+                        EQUAL
+                    } else {
+                        GREATER
+                    }
+                } else {
+                    found = verdict(p.mem, vm.heaps, how, u, v)
+                }
+                if found & how != 0 {
+                    pc = at(to)
+                }
+            },
+            Whole(r) => {
+                vm.regs[at(r)] = whole_count(p.mem, vm.heaps, vm.regs[at(r)])?
+            },
+            Spend(r, to) => {
+                let n = record.as_integer(vm.regs[at(r)])
+                if n > 0 {
+                    vm.regs[at(r)] = record.integer(n - 1)
+                    if n == 1 {
+                        pc = at(to)
+                    }
+                }
+            },
+            Skip(r, to) => {
+                let n = record.as_integer(vm.regs[at(r)])
+                if n > 0 {
+                    vm.regs[at(r)] = record.integer(n - 1)
+                    pc = at(to)
+                }
+            },
+            Null(at: from, len) => {
+                for i in at(from) .. at(from + len) {
+                    vm.regs[at(x.lists[i])] = record.EMPTY
+                }
+            },
+            Small(d, x: v) => {
+                vm.regs[at(d)] = record.Reg(tag: record.INTEGER, len: 0, bits: int.widen(v))
+            },
+            Copy(a, d) => copied(p.mem, mut vm, a, d),
+            Move(a, d) => {
+                vm.regs[at(d)] = vm.regs[at(a)]
+            },
+            Add(a, b, d) => {
+                let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
+                if u.tag == record.INTEGER && v.tag == record.INTEGER {
+                    if let Some(
+                        total,
+                    ) = int.checked_add(record.as_integer(u), record.as_integer(v)) {
+                        vm.regs[at(d)] = record.integer(total)
+                        continue
+                    }
+                }
+                vm.regs[at(d)] = compute(p.mem, vm.heaps, Plus, vm.regs[at(a)], vm.regs[at(b)])
+            },
+            Subtract(a, b, d) => {
+                let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
+                if u.tag == record.INTEGER && v.tag == record.INTEGER {
+                    if let Some(
+                        total,
+                    ) = int.checked_sub(record.as_integer(u), record.as_integer(v)) {
+                        vm.regs[at(d)] = record.integer(total)
+                        continue
+                    }
+                }
+                vm.regs[at(d)] = compute(p.mem, vm.heaps, Minus, vm.regs[at(a)], vm.regs[at(b)])
+            },
+            Multiply(a, b, d) => {
+                let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
+                if u.tag == record.INTEGER && v.tag == record.INTEGER {
+                    if let Some(
+                        total,
+                    ) = int.checked_mul(record.as_integer(u), record.as_integer(v)) {
+                        vm.regs[at(d)] = record.integer(total)
+                        continue
+                    }
+                }
+                vm.regs[at(d)] = compute(p.mem, vm.heaps, Times, vm.regs[at(a)], vm.regs[at(b)])
+            },
+            Divide(a, b, d) => {
+                vm.regs[at(d)] = compute(p.mem, vm.heaps, Over, vm.regs[at(a)], vm.regs[at(b)])
+            },
+            Remainder(a, b, d) => {
+                let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
+                if u.tag == record.INTEGER && v.tag == record.INTEGER && record.as_integer(v) > 0 {
+                    vm.regs[at(d)] = record.integer(record.as_integer(u) % record.as_integer(v))
+                    continue
+                }
+                vm.regs[at(d)] = compute(p.mem, vm.heaps, Modulo, vm.regs[at(a)], vm.regs[at(b)])
+            },
+            Bits(op: kind, pair, d) => {
+                let a = vm.regs[low(pair)]
+                let b = vm.regs[high(pair)]
+                vm.regs[at(d)] = if a.tag == record.NULL || b.tag == record.NULL {
+                    record.EMPTY
+                } else {
+                    record
+                        .integer(bitwise(
+                        kind,
+                        as_whole(p.mem, vm.heaps, a),
+                        as_whole(p.mem, vm.heaps, b),
+                    ))
+                }
+            },
+            Negate(a, d) => {
+                vm.regs[at(d)] = compute(p.mem, vm.heaps, Minus, record.integer(0), vm.regs[at(a)])
+            },
+            Concat(a, b, d) => {
+                let u = vm.regs[at(a)]
+                let v = vm.regs[at(b)]
+                if u.tag == record.NULL || v.tag == record.NULL {
+                    vm.regs[at(d)] = record.EMPTY
+                } else {
+                    list.clear(mut vm.scratch)
+                    append_bytes(p.mem, vm.heaps, u, mut vm.scratch)
+                    append_bytes(p.mem, vm.heaps, v, mut vm.scratch)
+                    if list.len(vm.scratch) > record.LIMIT {
+                        return Error(TooBig)
+                    }
+                    hand_over(mut vm, d, record.TEXT)
+                }
+            },
+            Compare(how, pair, d) => {
+                let found = judge(p.mem, vm.heaps, how, vm.regs[low(pair)], vm.regs[high(pair)])
+                vm.regs[at(d)] = if found == WHEN_NULL {
+                    record.EMPTY
+                } else {
+                    record.integer(
+                        if found & how != 0 {
+                            1
+                        } else {
+                            0
+                        },
+                    )
+                }
+            },
+            And(a, b, d) => {
+                let u = vm.regs[at(a)]
+                let v = vm.regs[at(b)]
+                let no = (u.tag != record.NULL && !truth(p.mem, vm.heaps, u))
+                    || (v.tag != record.NULL && !truth(p.mem, vm.heaps, v))
+                vm.regs[at(d)] = if no {
+                    record.integer(0)
+                } else if u.tag == record.NULL || v.tag == record.NULL {
+                    record.EMPTY
+                } else {
+                    record.integer(1)
+                }
+            },
+            Or(a, b, d) => {
+                let u = vm.regs[at(a)]
+                let v = vm.regs[at(b)]
+                let yes = (u.tag != record.NULL && truth(p.mem, vm.heaps, u))
+                    || (v.tag != record.NULL && truth(p.mem, vm.heaps, v))
+                vm.regs[at(d)] = if yes {
+                    record.integer(1)
+                } else if u.tag == record.NULL || v.tag == record.NULL {
+                    record.EMPTY
+                } else {
+                    record.integer(0)
+                }
+            },
+            Not(a, d) => {
+                let u = vm.regs[at(a)]
+                vm.regs[at(d)] = if u.tag == record.NULL {
+                    record.EMPTY
+                } else {
+                    record.integer(
+                        if truth(p.mem, vm.heaps, u) {
+                            0
+                        } else {
+                            1
+                        },
+                    )
+                }
+            },
+            Nullness(a, want, d) => {
+                let is_null = vm.regs[at(a)].tag == record.NULL
+                vm.regs[at(d)] = record.integer(
+                    if is_null == (want == 1) {
+                        1
+                    } else {
+                        0
+                    },
+                )
+            },
+            Affinity(a, kind, d) => affinity(p.mem, mut vm, a, kind, d),
+            Cast(a, kind, d) => cast(p.mem, mut vm, a, kind, d),
+            Call(what, at: from, d) => call(p.mem, mut vm, x, what, from, d)?,
+            Like(how, pair, d) => like(p.mem, mut vm, how, pair, d)?,
+            Rewind(c, to) => {
+                if !btree.first(mut p, mut vm.scans[at(c)].cursor)? {
+                    pc = at(to)
+                }
+            },
+            IfEmpty(c, to) => {
+                if btree.empty(mut p, mut vm.scans[at(c)].cursor)? {
+                    pc = at(to)
+                }
+            },
+            Next(c, to) => {
+                let k = at(c)
+                if btree.step(p, mut vm.scans[k].cursor)
+                    || btree.next(mut p, mut vm.scans[k].cursor)? {
+                    pc = at(to)
+                }
+            },
+            Last(c, to) => {
+                if !btree.last(mut p, mut vm.scans[at(c)].cursor)? {
+                    pc = at(to)
+                }
+            },
+            Prev(c, to) => {
+                if btree.prev(mut p, mut vm.scans[at(c)].cursor)? {
+                    pc = at(to)
+                }
+            },
+            End(c) => btree.close(mut p, mut vm.scans[at(c)].cursor),
+            SeekRowid(c, r, to) => {
+                if !seek_exact(mut p, mut vm, c, r)? {
+                    pc = at(to)
+                }
+            },
+            SeekRow(c, r, to) => {
+                if !seek_row(mut p, mut vm, c, r)? {
+                    pc = at(to)
+                }
+            },
+            RowidStop(c, r, to) => {
+                let i = btree.rowid(p, vm.scans[low(c)].cursor)
+                if rowid_bits(p.mem, vm.heaps, i, vm.regs[at(r)]) & (c >> 16) != 0 {
+                    pc = at(to)
+                }
+            },
+            MakeKey(k, at: from, len) => make_key(p.mem, mut vm, x.lists, k, from, len),
+            SeekKey(c, k, to) => {
+                let i = low(c)
+                if !btree.seek_key(
+                    mut p,
+                    mut vm.scans[i].cursor,
+                    vm.keys[at(k)],
+                    bound_of(c >> 16),
+                    mut vm.scratch,
+                )? {
+                    pc = at(to)
+                }
+            },
+            SeekSame(c, k, to) => {
+                let i = at(c)
+                let found = btree.seek_key(
+                    mut p,
+                    mut vm.scans[i].cursor,
+                    vm.keys[at(k)],
+                    AtLeast,
+                    mut vm.scratch,
+                )?
+                if !found || !vm.scans[i].cursor.same {
+                    pc = at(to)
+                }
+            },
+            NextSame(c, k, to) => {
+                let i = at(c)
+                if btree.step(p, mut vm.scans[i].cursor)
+                    || btree.next(mut p, mut vm.scans[i].cursor)? {
+                    if key_bits(mut p, mut vm, i, k)? & GREATER == 0 {
+                        pc = at(to)
+                    }
+                }
+            },
+            KeyStop(c, k, to) => {
+                if key_bits(mut p, mut vm, low(c), k)? & (c >> 16) != 0 {
+                    pc = at(to)
+                }
+            },
+            Columns(c, at: from, first) => {
+                let k = low(c)
+                match columns(
+                    p.mem,
+                    mut vm.scans[k],
+                    x.wants,
+                    at(from),
+                    high(c),
+                    first != 0,
+                    mut vm.regs,
+                ) {
+                    Whole => {},
+                    Long => spilled(mut p, mut vm, k, x.wants, at(from), high(c))?,
+                    Broken => return Error(here(p, vm.scans[k])),
+                }
+            },
+            Rowid(c, d) => {
+                vm.regs[at(d)] = record.integer(btree.rowid(p, vm.scans[at(c)].cursor))
+            },
+            CountRows(c, d) => {
+                let n = btree.count(mut p, mut vm.scans[at(c)].cursor)?
+                vm.regs[at(d)] = record.integer(int.truncate(n))
+            },
+            BagClear(b) => {
+                let k = at(b)
+                bag.clear(mut vm.bags[k], mut vm.heaps[vm.bag_base + k])
+            },
+            BagAdd(b, at: from, len) => {
+                let k = at(b)
+                gather(p.mem, mut vm, x.lists, from, len)
+                bag.push(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch)
+            },
+            BagInsert(b, at: from, len) => {
+                let k = at(b)
+                gather(p.mem, mut vm, x.lists, from, len)
+                let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
+                if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                    == bag.NONE {
+                    bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                }
+            },
+            BagDistinct(b, at: from, to) => {
+                let k = low(b)
+                gather(p.mem, mut vm, x.lists, from, b >> 16)
+                let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
+                if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                    == bag.NONE {
+                    bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                } else {
+                    pc = at(to)
+                }
+            },
+            BagOffer(b, at: from, len) => {
+                let k = at(b)
+                gather(p.mem, mut vm, x.lists, from, len)
+                bag.offer(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch)
+            },
+            BagLimit(b, limit, offset) => {
+                let n = record.as_integer(vm.regs[at(limit)])
+                let skip = std.order.max(record.as_integer(vm.regs[at(offset)]), 0)
+                vm.bags[at(b)].limit = if n < 0 || n > 0x1000_0000 || skip > 0x1000_0000 {
+                    int.U64_MAX
+                } else {
+                    int.truncate(n + skip)
+                }
+            },
+            BagSort(b) => {
+                let k = at(b)
+                bag.settle(mut vm.bags[k], mut vm.heaps[vm.bag_base + k])
+            },
+            BagIndex(b, at: tie) => {
+                let k = at(b)
+                bag.index(mut vm.bags[k], vm.heaps[vm.bag_base + k], x.ties[at(tie)])
+            },
+            BagFirst(b, to) => {
+                let k = at(b)
+                vm.bags[k].at = 0
+                if vm.bags[k].rows == 0 {
+                    pc = at(to)
+                }
+            },
+            BagNext(b, to) => {
+                let k = at(b)
+                if vm.bags[k].at + 1 < vm.bags[k].rows {
+                    vm.bags[k].at += 1
+                    pc = at(to)
+                }
+            },
+            BagLast(b, to) => {
+                let k = at(b)
+                if vm.bags[k].rows == 0 {
+                    pc = at(to)
+                } else {
+                    vm.bags[k].at = vm.bags[k].rows - 1
+                }
+            },
+            BagPrev(b, to) => {
+                let k = at(b)
+                if vm.bags[k].at > 0 {
+                    vm.bags[k].at -= 1
+                    pc = at(to)
+                }
+            },
+            BagProbe(b, at: from, to) => {
+                let k = at(b)
+                gather(p.mem, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
+                let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
+                let head = bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                if head == bag.NONE {
+                    vm.bags[k].at = int.U64_MAX
+                    pc = at(to)
+                } else {
+                    vm.bags[k].at = at(vm.bags[k].start[at(head)])
+                }
+            },
+            BagFollow(b, to) => {
+                let k = at(b)
+                if vm.bags[k].at != int.U64_MAX {
+                    let n = vm.bags[k].follow[vm.bags[k].at]
+                    if n == bag.NONE {
+                        vm.bags[k].at = int.U64_MAX
+                    } else {
+                        vm.bags[k].at = at(n)
+                        pc = at(to)
+                    }
+                }
+            },
+            BagLoad(b, at: from) => load_row(mut vm, low(b), x.wants, at(from), high(b)),
+            Member(b, r, to) => {
+                let k = low(b)
+                let v = vm.regs[at(r)]
+                let mut found = LESS
+                if vm.bags[k].rows == 0 {
+                    found = LESS
+                } else if v.tag == record.NULL {
+                    found = WHEN_NULL
+                } else {
+                    one(p.mem, mut vm, v)
+                    let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
+                    if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                        != bag.NONE {
+                        found = EQUAL
+                    } else if vm.bags[k].nulls {
+                        found = WHEN_NULL
+                    }
+                }
+                if found & (b >> 16) != 0 {
+                    pc = at(to)
+                }
+            },
+            Combine(b, other, how) => combine(mut vm, at(b), at(other), how),
+            GroupClear(g) => {
+                let k = at(g)
+                let b = at(x.groups[k].bag)
+                bag.clear(mut vm.bags[b], mut vm.heaps[vm.bag_base + b])
+                tally.clear(mut vm.groups[k].tally)
+                vm.groups[k].current = 0
+            },
+            GroupStart(g) => {
+                let k = at(g)
+                let b = at(x.groups[k].bag)
+                list.clear(mut vm.row)
+                list.fill(mut vm.row, vm.bags[b].width, record.EMPTY)
+                bag.push(mut vm.bags[b], mut vm.heaps[vm.bag_base + b], vm.row, vm.scratch)
+                tally.grow(mut vm.groups[k].tally)
+                vm.groups[k].fresh = true
+            },
+            Group(g, at: from, len) => {
+                gather(p.mem, mut vm, x.lists, from, len)
+                enter_group(mut vm, x, at(g))
+            },
+            GroupId(g, d) => {
+                vm.regs[at(d)] = record.integer(int.truncate(vm.groups[at(g)].current))
+            },
+            Fresh(g, to) => {
+                if !vm.groups[at(g)].fresh {
+                    pc = at(to)
+                }
+            },
+            Hit(g, to) => {
+                if !vm.groups[at(g)].hit {
+                    pc = at(to)
+                }
+            },
+            Anew(g) => {
+                vm.groups[at(g)].hit = vm.groups[at(g)].fresh
+            },
+            Recall(g) => {
+                let k = at(g)
+                let i = vm.groups[k].current
+                vm.groups[k].hit = i < list.len(vm.groups[k].hits) && vm.groups[k].hits[i]
+            },
+            Retain(g) => {
+                let k = at(g)
+                let i = vm.groups[k].current
+                if i >= list.len(vm.groups[k].hits) {
+                    list.fill(mut vm.groups[k].hits, i + 1 - list.len(vm.groups[k].hits), false)
+                }
+                vm.groups[k].hits[i] = vm.groups[k].hit
+            },
+            Keep(g, at: from, len) => {
+                let k = at(g)
+                let b = at(x.groups[k].bag)
+                vm.groups[k].fresh = false
+                gather(p.mem, mut vm, x.lists, from, len)
+                for i in 0 .. at(len) {
+                    bag.put(
+                        mut vm.bags[b],
+                        mut vm.heaps[vm.bag_base + b],
+                        vm.groups[k].current,
+                        at(x.groups[k].keys) + i,
+                        vm.row[i],
+                        vm.scratch,
+                    )
+                }
+            },
+            CountStar(g) => {
+                let place = tally_at(vm, g)
+                vm.groups[low(g)].tally.counts[place].rows += 1
+            },
+            CountValue(g, r) => {
+                if vm.regs[at(r)].tag != record.NULL {
+                    let place = tally_at(vm, g)
+                    vm.groups[low(g)].tally.counts[place].rows += 1
+                }
+            },
+            Sum(g, r) => sum(p.mem, mut vm, g, r),
+            Extreme(g, r, how) => extreme(p.mem, mut vm, g, r, how),
+            Gather(g, r, separator) => {
+                collect(p.mem, mut vm, g, r, separator)
+            },
+            Final(g, d, f) => final(mut vm, x, g, d, f)?,
+        }
+    }
+}

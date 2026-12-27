@@ -1,0 +1,13 @@
+pkg_v1.Package(
+    name: "local/sqlite_bench",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("main.hirsel", "main")],
+    dependencies: [
+        ("pure", Path(package: "hirsel.ai/sqlite_engine", major: 0, path: "../../engine", authority: [Dir])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    program: Some(Program(module: Some("main"), grants: Some([Dir("."), Args, Stdout]))),
+    build: Some(Build(root_limit: Some(4294967296))),
+)

@@ -1,0 +1,126 @@
+type Arg {
+    text: bool,
+    integer: i64,
+    at: u64,
+    end: u64
+}
+
+type Call {
+    query: u64,
+    at: u64,
+    end: u64
+}
+
+fn number(argv: Args, i: u64) -> u64 {
+    result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, i)), 10))
+}
+
+fn find(text: Bytes, x: u8, at: u64, end: u64) -> u64 noalloc {
+    let mut i = at
+    while i < end && text[i] != x {
+        i += 1
+    }
+    i
+}
+
+fn argument(text: Bytes, at: u64, end: u64) -> Arg {
+    if text[at] == b't' {
+        return Arg(text: true, integer: 0, at: at + 1, end: end)
+    }
+    let mut x: i64 = 0
+    for c in list.slice(text, at + 1, end) {
+        x = x * 10 + int.widen(c - 48)
+    }
+    Arg(text: false, integer: x, at: at, end: end)
+}
+
+const PRIME: u64 = 1099511628211
+
+pub fn main(d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] waits {
+    let file = result.unwrap(std.file.open(d, option.unwrap(args.get(argv, 0)), Read))
+    let mut db = result.unwrap(pure.engine.open(take file, number(argv, 1) * 1024))
+    let mut text: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut text, option.unwrap(args.get(argv, 2))))
+    let mut queries: List[pure.engine.Statement] = list.new()
+    let mut calls: List[Call] = list.new()
+    let mut binds: List[Arg] = list.new()
+    let mut at: u64 = 0
+    while at < list.len(text) {
+        let end = find(text, b'\n', at, list.len(text))
+        if text[at] == b'P' {
+            list.push(
+                mut queries,
+                result.unwrap(pure.engine.prepare(db, list.slice(text, at + 1, end))),
+            )
+        } else {
+            let from = list.len(binds)
+            at += 1
+            while at < end {
+                let stop = find(text, b'\t', at, end)
+                list.push(mut binds, argument(text, at, stop))
+                at = stop + 1
+            }
+            list.push(mut calls, Call(query: list.len(queries) - 1, at: from, end: list.len(binds)))
+        }
+        at = end + 1
+    }
+    let mut row: Bytes = list.new()
+    let (mut rows, mut h) = (0u64, 1469598103934665603u64)
+    for _ in 0 .. number(argv, 3) {
+        for c in calls {
+            for i in c.at .. c.end {
+                let a = binds[i]
+                let k: u32 = int.truncate(i - c.at + 1)
+                if a.text {
+                    let _ = pure.engine.bind_text(
+                        mut queries[c.query],
+                        k,
+                        list.slice(text, a.at, a.end),
+                    )
+                } else {
+                    let _ = pure.engine.bind_integer(mut queries[c.query], k, a.integer)
+                }
+            }
+            let width = pure.engine.columns(queries[c.query])
+            while result.unwrap(pure.engine.step(mut db, mut queries[c.query])) {
+                rows += 1
+                for i in 0u32 .. width {
+                    let (kind, x) = match pure.engine.kind(queries[c.query], i) {
+                        Integer => (1u64, word(pure.engine.integer(queries[c.query], i))),
+                        Real => (2, float.to_bits64(pure.engine.real(queries[c.query], i))),
+                        Text => (3, cell(db, queries[c.query], i, mut row)),
+                        Blob => (4, cell(db, queries[c.query], i, mut row)),
+                        Null => (5, 0),
+                    }
+                    h = int.wrapping_mul(int.wrapping_mul(h ^ kind, PRIME) ^ x, PRIME)
+                }
+            }
+            pure.engine.reset(mut db, mut queries[c.query])
+        }
+    }
+    result.unwrap(stdout.write_line(out, "\(rows) \(std.hex.encode(big(h)))"))
+    Ok(())
+}
+
+fn cell(db: pure.engine.Database, s: pure.engine.Statement, i: u32, mut row: Bytes) -> u64 {
+    list.clear(mut row)
+    pure.engine.append(db, s, i, mut row)
+    let n = list.len(row)
+    if n == 0 {
+        0
+    } else {
+        n * 256 + int.widen(row[n - 1])
+    }
+}
+
+fn word(x: i64) -> u64 noalloc {
+    int.truncate(x)
+}
+
+fn big(x: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    for i in 0 .. 8u64 {
+        list.push(mut out, int.truncate(x >> (56 - 8 * i)))
+    }
+    out
+}

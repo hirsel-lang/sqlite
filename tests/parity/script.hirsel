@@ -1,0 +1,319 @@
+pub type Tally {
+    queries: u64,
+    same: u64,
+    refused: u64,
+    different: u64,
+    expected: u64,
+    unexpected: u64,
+    statements: u64
+}
+
+type Lines {
+    text: Bytes,
+    at: u64,
+    number: u64
+}
+
+fn next(mut l: Lines) -> Option[(u64, u64)] noalloc {
+    let n = list.len(l.text)
+    if l.at >= n {
+        return None
+    }
+    let from = l.at
+    let mut to = from
+    while to < n && l.text[to] != b'\n' {
+        to += 1
+    }
+    l.at = to + 1
+    l.number += 1
+    if to > from && l.text[to - 1] == b'\r' {
+        return Some((from, to - 1))
+    }
+    Some((from, to))
+}
+
+fn words(b: Bytes) -> List[(u64, u64)] {
+    let mut out: List[(u64, u64)] = list.new()
+    let mut i = 0u64
+    while i < list.len(b) {
+        while i < list.len(b) && (b[i] == b' ' || b[i] == b'\t') {
+            i += 1
+        }
+        let from = i
+        while i < list.len(b) && b[i] != b' ' && b[i] != b'\t' {
+            i += 1
+        }
+        if i > from {
+            list.push(mut out, (from, i))
+        }
+    }
+    out
+}
+
+fn is(b: Bytes, w: List[(u64, u64)], i: u64, name: Bytes) -> bool {
+    i < list.len(w) && list.slice(b, w[i].0, w[i].1) == name
+}
+
+fn cell(r: peer.Rows, i: u64, kind: u8, mut out: Bytes) {
+    if r.kinds[i] == Null {
+        list.append(mut out, b"NULL")
+        return
+    }
+    if kind == b'I' {
+        pure.number.append_int(
+            mut out,
+            match r.kinds[i] {
+                Integer => peer.signed(r.words[i]),
+                Real => pure.number.real_to_int(float.from_bits64(r.words[i])),
+                Null
+                    | Text
+                    | Blob => pure
+                    .record
+                    .as_integer(pure
+                    .value
+                    .integral(pure
+                    .record
+                    .as_real(pure.record.real(as_real(pure.value.lenient(peer.body(r, i))))))),
+            },
+        )
+        return
+    }
+    if kind == b'R' {
+        let x = match r.kinds[i] {
+            Integer => float.from_int(peer.signed(r.words[i])),
+            Real => float.from_bits64(r.words[i]),
+            Null | Text | Blob => as_real(pure.value.lenient(peer.body(r, i))),
+        }
+        let layout = pure.number.Layout(
+            precision: 3,
+            width: 0,
+            left: false,
+            zero: false,
+            alternate: false,
+            exact: false,
+            sign: 0,
+            commas: false,
+            upper: false,
+        )
+        pure.number.append_float(mut out, x, Fixed, layout)
+        return
+    }
+    let mut z: Bytes = list.new()
+    match r.kinds[i] {
+        Integer => pure.number.append_int(mut z, peer.signed(r.words[i])),
+        Real => pure.number.append_real(mut z, float.from_bits64(r.words[i])),
+        Null | Text | Blob => list.append(mut z, peer.body(r, i)),
+    }
+    if list.is_empty(z) {
+        list.append(mut out, b"(empty)")
+    }
+    for b in z {
+        list.push(
+            mut out,
+            if b < 32 || b > 126 {
+                b'@'
+            } else {
+                b
+            },
+        )
+    }
+}
+
+fn as_real(r: pure.record.Reg) -> f64 noalloc {
+    if r.tag == pure.record.INTEGER {
+        float.from_int(pure.record.as_integer(r))
+    } else {
+        pure.record.as_real(r)
+    }
+}
+
+fn before(a: Bytes, b: Bytes) -> bool noalloc {
+    list.compare_bytes(a, b) == Less
+}
+
+fn result_text(r: peer.Rows, kinds: Bytes, sort: Bytes) -> (u64, Bytes) {
+    let width: u64 = int.widen(r.width)
+    let mut cells: List[Bytes] = list.new()
+    for i in 0 .. list.len(r.kinds) {
+        let mut b: Bytes = list.new()
+        cell(r, i, kinds[i % width], mut b)
+        list.push(mut cells, take b)
+    }
+    let mut text: Bytes = list.new()
+    if sort == b"rowsort" {
+        let mut order: List[u64] = list.new()
+        for i in 0 .. r.count {
+            list.push(mut order, i)
+        }
+        list.sort_stable(
+            mut order,
+            fn(a: u64, b: u64) -> Order {
+                for i in 0 .. width {
+                    let o = list.compare_bytes(cells[a * width + i], cells[b * width + i])
+                    if o != Equal {
+                        return o
+                    }
+                }
+                Equal
+            },
+        )
+        for row in order {
+            for i in 0 .. width {
+                list.append(mut text, cells[row * width + i])
+                list.push(mut text, b'\n')
+            }
+        }
+    } else {
+        let mut order: List[u64] = list.new()
+        for i in 0 .. list.len(cells) {
+            list.push(mut order, i)
+        }
+        if sort == b"valuesort" {
+            list.sort_stable(
+                mut order,
+                fn(a: u64, b: u64) -> Order {
+                    list.compare_bytes(cells[a], cells[b])
+                },
+            )
+        }
+        for i in order {
+            list.append(mut text, cells[i])
+            list.push(mut text, b'\n')
+        }
+    }
+    (list.len(cells), text)
+}
+
+fn string_of(b: Bytes) -> String {
+    string.lossy_utf8(b)
+}
+
+pub fn run(
+    mut p: peer.Pair,
+    file: String,
+    take text: Bytes,
+    most: u64,
+    mut tally: Tally,
+    mut log: String,
+) waits {
+    let mut l = Lines(text: take text, at: 0, number: 0)
+    let mut rows = peer.none()
+    let mut skip = false
+    let mut open = false
+    while let Some((from, to)) = next(mut l) {
+        if from == to || l.text[from] == b'#' {
+            continue
+        }
+        let mut head: Bytes = list.new()
+        list.append(mut head, list.slice(l.text, from, to))
+        let w = words(head)
+        if is(head, w, 0, b"halt") {
+            if skip {
+                skip = false
+                continue
+            }
+            break
+        }
+        if is(head, w, 0, b"skipif") {
+            skip = skip || is(head, w, 1, b"sqlite")
+            continue
+        }
+        if is(head, w, 0, b"onlyif") {
+            skip = skip || !is(head, w, 1, b"sqlite")
+            continue
+        }
+        if is(head, w, 0, b"hash-threshold") {
+            continue
+        }
+        let number = l.number
+        let query = is(head, w, 0, b"query")
+        let mut sql: Bytes = list.new()
+        let mut want: Bytes = list.new()
+        let mut results = false
+        while let Some((a, b)) = next(mut l) {
+            if a == b {
+                break
+            }
+            if results {
+                list.append(mut want, list.slice(l.text, a, b))
+                list.push(mut want, b'\n')
+            } else if query && list.slice(l.text, a, b) == b"----" {
+                results = true
+            } else {
+                list.append(mut sql, list.slice(l.text, a, b))
+                list.push(mut sql, b'\n')
+            }
+        }
+        if skip {
+            skip = false
+            continue
+        }
+        let _ = list.pop(mut sql)
+        let sql_text = string_of(sql)
+        if !query {
+            tally.statements += 1
+            if !open {
+                result.unwrap(sqlite.exec(mut p.c, "BEGIN"))
+                open = true
+            }
+            let r = sqlite.exec(mut p.c, sql_text)
+            p.stale = true
+            if is(head, w, 1, b"ok") {
+                if let Error(x) = r {
+                    string.push(mut log, "\(file):\(number) setup failed: \(x.message)\n")
+                }
+            }
+            continue
+        }
+        if open {
+            result.unwrap(sqlite.exec(mut p.c, "COMMIT"))
+            open = false
+        }
+        tally.queries += 1
+        match peer.compare(mut p, sql_text, mut rows) {
+            Same => {
+                tally.same += 1
+            },
+            Refused(why) => {
+                tally.refused += 1
+                if tally.refused + tally.different <= most {
+                    string.push(mut log, "\(file):\(number) refused: \(why)\n    \(sql_text)\n")
+                }
+                continue
+            },
+            Different(why) => {
+                tally.different += 1
+                if tally.refused + tally.different <= most {
+                    string.push(
+                        mut log, "\(file):\(number) different: \(why)\(peer.explain(mut p, sql_text))\n    \(sql_text)\n",
+                    )
+                }
+            },
+        }
+        if !results || rows.width == 0 {
+            continue
+        }
+        let mut kinds: Bytes = list.new()
+        list.append(mut kinds, list.slice(head, w[1].0, w[1].1))
+        let mut sort: Bytes = list.new()
+        if list.len(w) > 2 {
+            list.append(mut sort, list.slice(head, w[2].0, w[2].1))
+        }
+        if list.len(kinds) != int.widen(rows.width) {
+            continue
+        }
+        let (count, got) = result_text(rows, kinds, sort)
+        let hashed = "\(count) values hashing to \(md5.hex(got))\n"
+        if got == want || string.as_bytes(hashed) == want {
+            tally.expected += 1
+        } else {
+            tally.unexpected += 1
+            if tally.unexpected <= most {
+                string.push(mut log, "\(file):\(number) recorded result differs\n    \(sql_text)\n")
+            }
+        }
+    }
+    if open {
+        result.unwrap(sqlite.exec(mut p.c, "COMMIT"))
+    }
+}

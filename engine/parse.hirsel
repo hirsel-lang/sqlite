@@ -1,0 +1,1665 @@
+pub type Parser {
+    sql: Bytes,
+    tokens: List[lex.Token],
+    at: u64,
+    depth: u32,
+    tree: ast.Tree
+}
+
+pub type Column {
+    name: u32,
+    declared: ast.Span,
+    primary: bool,
+    unique: bool,
+    descending: bool,
+    collation: u32,
+    default: u32,
+    required: bool,
+    generated: bool
+}
+
+pub type Indexed {
+    name: u32,
+    collation: u32,
+    descending: bool,
+    expr: u32
+}
+
+pub type Constraint {
+    primary: bool,
+    at: u32,
+    len: u32,
+    autoincrement: bool
+}
+
+pub type Definition {
+    columns: List[Column],
+    constraints: List[Constraint],
+    parts: List[Indexed],
+    table: u32,
+    select: u32,
+    names: List[u32],
+    without_rowid: bool,
+    strict: bool,
+    partial: u32
+}
+
+const DEEPEST: u32 = 400
+
+pub fn parser(sql: Bytes, take tree: ast.Tree) -> Parser {
+    let mut text: Bytes = list.with_capacity(list.len(sql))
+    list.append(mut text, sql)
+    let tokens = lex.tokens(text)
+    Parser(sql: text, tokens: tokens, at: 0, depth: 0, tree: tree)
+}
+
+fn peek(p: Parser) -> lex.Token noalloc {
+    p.tokens[p.at]
+}
+
+fn ahead(p: Parser, n: u64) -> lex.Token noalloc {
+    p.tokens[std.order.min(p.at + n, list.len(p.tokens) - 1)]
+}
+
+fn advance(mut p: Parser) noalloc {
+    if p.at + 1 < list.len(p.tokens) {
+        p.at += 1
+    }
+}
+
+fn wrong(p: Parser) -> pager.Fault noalloc {
+    Syntax(at: peek(p).at)
+}
+
+fn is_word(p: Parser, w: lex.Word) -> bool noalloc {
+    let t = peek(p)
+    t.sort == Name && t.word == w
+}
+
+fn word(mut p: Parser, w: lex.Word) -> bool noalloc {
+    if is_word(p, w) {
+        advance(mut p)
+        return true
+    }
+    false
+}
+
+fn expect_word(mut p: Parser, w: lex.Word) -> Result[(), pager.Fault] noalloc {
+    if word(mut p, w) {
+        Ok(())
+    } else {
+        Error(wrong(p))
+    }
+}
+
+fn is_mark(p: Parser, m: lex.Punct) -> bool noalloc {
+    let t = peek(p)
+    t.sort == Mark && t.mark == m
+}
+
+fn mark(mut p: Parser, m: lex.Punct) -> bool noalloc {
+    if is_mark(p, m) {
+        advance(mut p)
+        return true
+    }
+    false
+}
+
+fn expect(mut p: Parser, m: lex.Punct) -> Result[(), pager.Fault] noalloc {
+    if mark(mut p, m) {
+        Ok(())
+    } else {
+        Error(wrong(p))
+    }
+}
+
+fn reserved(w: lex.Word) -> bool noalloc {
+    match w {
+        Select
+            | From
+            | Where
+            | Group
+            | Having
+            | Order
+            | Limit
+            | Distinct
+            | All
+            | As
+            | On
+            | Using
+            | Join
+            | UnionWord
+            | ExceptWord
+            | IntersectWord
+            | Values
+            | AndWord
+            | OrWord
+            | NotWord
+            | InWord
+            | IsWord
+            | NullWord
+            | Isnull
+            | Notnull
+            | BetweenWord
+            | Escape
+            | CaseWord
+            | When
+            | Then
+            | Else
+            | CollateWord
+            | ExistsWord
+            | Create
+            | Table
+            | IndexWord
+            | Unique
+            | Primary
+            | Foreign
+            | References
+            | Constraint
+            | Check
+            | DefaultWord
+            | Autoincrement
+            | Commit
+            | Insert
+            | Update
+            | Delete
+            | Drop
+            | SetWord
+            | IntoWord
+            | AddWord
+            | Alter
+            | To
+            | Transaction
+            | Deferrable => true,
+        NoWord
+            | By
+            | Offset
+            | InnerWord
+            | LeftWord
+            | Right
+            | Full
+            | Outer
+            | CrossWord
+            | Natural
+            | With
+            | Recursive
+            | LikeWord
+            | GlobWord
+            | Regexp
+            | MatchWord
+            | End
+            | CastWord
+            | Asc
+            | Desc
+            | Nulls
+            | FirstWord
+            | LastWord
+            | ViewWord
+            | KeyWord
+            | Conflict
+            | Rollback
+            | Abort
+            | Fail
+            | Ignore
+            | ReplaceWord
+            | Without
+            | Rowid
+            | Strict
+            | Generated
+            | Always
+            | Temp
+            | Temporary
+            | If
+            | Indexed
+            | Over
+            | Filter
+            | Raise
+            | Begin
+            | Virtual
+            | Explain
+            | Pragma
+            | Stored => false,
+    }
+}
+
+fn join_word(w: lex.Word) -> bool noalloc {
+    w == InnerWord
+        || w == LeftWord
+        || w == Right
+        || w == Full
+        || w == Outer
+        || w == CrossWord
+        || w == Natural
+}
+
+fn can_name(t: lex.Token) -> bool noalloc {
+    t.sort == Quoted || t.sort == Str || (t.sort == Name && !reserved(t.word))
+}
+
+fn unquoted(mut p: Parser, t: lex.Token) -> ast.Span {
+    let at = ast.size(p.tree.text)
+    let mut i: u64 = int.widen(t.at)
+    let end: u64 = int.widen(t.end)
+    if t.sort == Name {
+        list.append(mut p.tree.text, list.slice(p.sql, i, end))
+    } else {
+        let close = p.sql[end - 1]
+        i += 1
+        while i < end - 1 {
+            list.push(mut p.tree.text, p.sql[i])
+            if p.sql[i] == close {
+                i += 1
+            }
+            i += 1
+        }
+    }
+    ast.Span(at: at, len: ast.size(p.tree.text) - at)
+}
+
+fn new_name(mut p: Parser, t: lex.Token) -> u32 {
+    let s = unquoted(mut p, t)
+    list.push(mut p.tree.names, s)
+    ast.size(p.tree.names) - 1
+}
+
+fn name(mut p: Parser) -> Result[u32, pager.Fault] {
+    let t = peek(p)
+    if !can_name(t) {
+        return Error(wrong(p))
+    }
+    advance(mut p)
+    Ok(new_name(mut p, t))
+}
+
+pub fn collation_of(b: Bytes) -> Option[u32] noalloc {
+    if ast.same_name(b, b"binary") {
+        Some(record.BINARY)
+    } else if ast.same_name(b, b"nocase") {
+        Some(record.NOCASE)
+    } else if ast.same_name(b, b"rtrim") {
+        Some(record.RTRIM)
+    } else {
+        None
+    }
+}
+
+fn collation(mut p: Parser) -> Result[u32, pager.Fault] {
+    let at = peek(p).at
+    let id = name(mut p)?
+    match collation_of(ast.name(p.tree, id)) {
+        Some(c) => Ok(c),
+        None => Error(Unknown(at: at)),
+    }
+}
+
+fn number_node(mut p: Parser, t: lex.Token) -> u32 {
+    let from: u64 = int.widen(t.at)
+    let end: u64 = int.widen(t.end)
+    let digits = list.slice(p.sql, from, end)
+    if t.sort == Whole {
+        if end - from > 2 && digits[1] | 32 == b'x' {
+            let mut v: u64 = 0
+            for i in 2 .. list.len(digits) {
+                v = (v << 4) | int.widen(option.unwrap_or(int.ascii_digit(digits[i], 16), 0))
+            }
+            return ast.add(mut p.tree, Int(value: int.truncate(v)))
+        }
+        let whole = number.parse_int(digits)
+        if whole.code == 0 {
+            return ast.add(mut p.tree, Int(value: whole.value))
+        }
+    }
+    let real = number.parse_real(digits)
+    ast.add(mut p.tree, Real(value: real.value))
+}
+
+type Infix {
+    op: ast.Operator,
+    level: u32
+}
+
+fn infix(t: lex.Token) -> Option[Infix] noalloc {
+    if t.sort == Name {
+        if t.word == OrWord {
+            return Some(Infix(op: Or, level: 1))
+        }
+        return if t.word == AndWord {
+            Some(Infix(op: And, level: 2))
+        } else {
+            None
+        }
+    }
+    match t.mark {
+        EqualMark => Some(Infix(op: Equal, level: 4)),
+        DifferentMark => Some(Infix(op: Different, level: 4)),
+        UnderMark => Some(Infix(op: Under, level: 5)),
+        AtMostMark => Some(Infix(op: AtMost, level: 5)),
+        OverMark => Some(Infix(op: Over, level: 5)),
+        AtLeastMark => Some(Infix(op: AtLeast, level: 5)),
+        Ampersand => Some(Infix(op: BitAnd, level: 7)),
+        Pipe => Some(Infix(op: BitOr, level: 7)),
+        LeftShift => Some(Infix(op: ShiftLeft, level: 7)),
+        RightShift => Some(Infix(op: ShiftRight, level: 7)),
+        PlusMark => Some(Infix(op: Add, level: 8)),
+        Minus => Some(Infix(op: Subtract, level: 8)),
+        StarMark => Some(Infix(op: Multiply, level: 9)),
+        Slash => Some(Infix(op: Divide, level: 9)),
+        Percent => Some(Infix(op: Remainder, level: 9)),
+        Joined => Some(Infix(op: Concat, level: 10)),
+        NoMark
+            | OpenParen
+            | CloseParen
+            | CommaMark
+            | Semicolon
+            | Dot
+            | Tilde
+            | Arrow
+            | Strange => None,
+    }
+}
+
+pub fn expression(mut p: Parser) -> Result[u32, pager.Fault] {
+    climb(mut p, 1)
+}
+
+fn climb(mut p: Parser, floor: u32) -> Result[u32, pager.Fault] {
+    p.depth += 1
+    if p.depth > DEEPEST {
+        return Error(wrong(p))
+    }
+    let mut left = operand(mut p)?
+    loop {
+        let t = peek(p)
+        match infix(t) {
+            Some(i) => {
+                if i.level < floor {
+                    break
+                }
+                advance(mut p)
+                let right = climb(mut p, i.level + 1)?
+                left = if i.op == And && dead(p.tree, left, right) {
+                    ast.add(mut p.tree, Int(value: 0))
+                } else {
+                    ast.add(mut p.tree, Binary(op: i.op, a: left, b: right))
+                }
+            },
+            None => {
+                if t.sort != Name {
+                    break
+                }
+                if t.word == CollateWord {
+                    advance(mut p)
+                    let c = collation(mut p)?
+                    left = ast.add(mut p.tree, Collate(a: left, collation: c))
+                } else if floor <= 4 {
+                    match suffix(mut p, left)? {
+                        Some(n) => {
+                            left = n
+                        },
+                        None => break,
+                    }
+                } else {
+                    break
+                }
+            },
+        }
+    }
+    p.depth -= 1
+    Ok(left)
+}
+
+fn dead(t: ast.Tree, a: u32, b: u32) -> bool {
+    (zero(t, a) || zero(t, b)) && !resolve.calls(t, a) && !resolve.calls(t, b)
+}
+
+fn zero(t: ast.Tree, id: u32) -> bool noalloc {
+    if let Int(value: x) = ast.node(t, id) {
+        x == 0
+    } else {
+        false
+    }
+}
+
+fn unary(mut p: Parser, op: ast.Prefix, a: u32) -> u32 {
+    ast.add(mut p.tree, Unary(op: op, a: a))
+}
+
+fn nullness(mut p: Parser, op: ast.Prefix, a: u32) -> u32 {
+    let mut x = a
+    while let Unary(op: Plus, a: inner) | Unary(op: Negate, a: inner) = ast.node(p.tree, x) {
+        x = inner
+    }
+    if let Int(value: _)
+        | Real(value: _)
+        | Text(at: _, len: _)
+        | Blob(at: _, len: _) = ast.node(p.tree, x) {
+        return ast.add(
+            mut p.tree,
+            Int(
+                value: if op == NotNull {
+                    1
+                } else {
+                    0
+                },
+            ),
+        )
+    }
+    unary(mut p, op, a)
+}
+
+fn negated(mut p: Parser, negate: bool, a: u32) -> Option[u32] {
+    Some(
+        if negate {
+            unary(mut p, Not, a)
+        } else {
+            a
+        },
+    )
+}
+
+fn suffix(mut p: Parser, left: u32) -> Result[Option[u32], pager.Fault] {
+    if word(mut p, Isnull) {
+        return Ok(Some(nullness(mut p, IsNull, left)))
+    }
+    if word(mut p, Notnull) {
+        return Ok(Some(nullness(mut p, NotNull, left)))
+    }
+    if word(mut p, IsWord) {
+        let mut negate = word(mut p, NotWord)
+        if is_word(p, Distinct) && ahead(p, 1).word == From {
+            advance(mut p)
+            advance(mut p)
+            negate = !negate
+        }
+        let right = climb(mut p, 5)?
+        if let Null = ast.node(p.tree, right) {
+            return Ok(Some(nullness(
+                mut p,
+                if negate {
+                    NotNull
+                } else {
+                    IsNull
+                },
+                left,
+            )))
+        }
+        return Ok(Some(ast.add(
+            mut p.tree,
+            Binary(
+                op: if negate {
+                    IsNot
+                } else {
+                    Is
+                },
+                a: left,
+                b: right,
+            ),
+        )))
+    }
+    let negate = is_word(p, NotWord)
+    let next = if negate {
+        ahead(p, 1).word
+    } else {
+        peek(p).word
+    }
+    if negate && next == NullWord {
+        advance(mut p)
+        advance(mut p)
+        return Ok(Some(nullness(mut p, NotNull, left)))
+    }
+    if next != BetweenWord && next != InWord && next != LikeWord && next != GlobWord {
+        if next == Regexp || next == MatchWord {
+            return Error(Unsupported(Expression))
+        }
+        return Ok(None)
+    }
+    if negate {
+        advance(mut p)
+    }
+    advance(mut p)
+    if next == BetweenWord {
+        let low = climb(mut p, 3)?
+        expect_word(mut p, AndWord)?
+        let high = climb(mut p, 5)?
+        let n = ast.add(mut p.tree, Between(a: left, low: low, high: high))
+        return Ok(negated(mut p, negate, n))
+    }
+    if next == InWord {
+        let n = membership(mut p, left)?
+        return Ok(negated(mut p, negate, n))
+    }
+    let pattern = climb(mut p, 5)?
+    let mut args: List[u32] = [pattern, left]
+    if word(mut p, Escape) {
+        let escape = climb(mut p, 6)?
+        list.push(mut args, escape)
+    }
+    let label = ast.intern(
+        mut p.tree,
+        if next == LikeWord {
+            b"like"
+        } else {
+            b"glob"
+        },
+    )
+    let n = call(mut p, label, args, false, false, ast.NONE)
+    Ok(negated(mut p, negate, n))
+}
+
+fn call(mut p: Parser, name: u32, args: List[u32], distinct: bool, star: bool, filter: u32) -> u32 {
+    let at = ast.links(mut p.tree, args)
+    list.push(
+        mut p.tree.calls,
+        ast.Call(
+            name: name,
+            function: Unresolved,
+            at: at,
+            len: ast.size(args),
+            distinct: distinct,
+            star: star,
+            filter: filter,
+        ),
+    )
+    let id = ast.size(p.tree.calls) - 1
+    ast.add(mut p.tree, Call(call: id))
+}
+
+fn starts_select(p: Parser) -> bool noalloc {
+    is_word(p, Select) || is_word(p, Values) || is_word(p, With)
+}
+
+fn membership(mut p: Parser, left: u32) -> Result[u32, pager.Fault] {
+    if !mark(mut p, OpenParen) {
+        let table = name(mut p)?
+        let select = whole_table(mut p, table)
+        return Ok(ast.add(mut p.tree, InSelect(a: left, select: select)))
+    }
+    if starts_select(p) {
+        let s = select(mut p)?
+        expect(mut p, CloseParen)?
+        return Ok(ast.add(mut p.tree, InSelect(a: left, select: s)))
+    }
+    let mut ids: List[u32] = list.new()
+    if !mark(mut p, CloseParen) {
+        expressions(mut p, mut ids)?
+        expect(mut p, CloseParen)?
+    }
+    let at = ast.links(mut p.tree, ids)
+    Ok(ast.add(mut p.tree, InList(a: left, at: at, len: ast.size(ids))))
+}
+
+fn whole_table(mut p: Parser, table: u32) -> u32 {
+    let from = ast.size(p.tree.sources)
+    list.push(mut p.tree.sources, plain_source(table))
+    star_select(mut p, from, 1)
+}
+
+fn plain_source(name: u32) -> ast.Source noalloc {
+    ast.Source(
+        name: name,
+        alias: ast.NONE,
+        select: ast.NONE,
+        join: Comma,
+        natural: false,
+        on: ast.NONE,
+        using_at: 0,
+        using_len: 0,
+        table: ast.NONE,
+        outputs_at: 0,
+        outputs_len: 0,
+        index: ast.NONE,
+        cte: ast.NONE,
+        exists: false,
+        gathered: false,
+    )
+}
+
+fn star_select(mut p: Parser, from: u32, count: u32) -> u32 {
+    let star = ast.add(mut p.tree, Star(table: ast.NONE))
+    list.push(mut p.tree.items, ast.Item(expr: star, alias: ast.NONE, label: ast.NONE))
+    list.push(
+        mut p.tree.cores,
+        ast.Core(
+            op: Single,
+            distinct: false,
+            values: false,
+            items_at: ast.size(p.tree.items) - 1,
+            items_len: 1,
+            from_at: from,
+            from_len: count,
+            filter: ast.NONE,
+            group_at: 0,
+            group_len: 0,
+            having: ast.NONE,
+            late: ast.NONE,
+            aggregate: false,
+        ),
+    )
+    list.push(
+        mut p.tree.selects,
+        ast.Select(
+            cores_at: ast.size(p.tree.cores) - 1,
+            cores_len: 1,
+            order_at: 0,
+            order_len: 0,
+            limit: ast.NONE,
+            offset: ast.NONE,
+            ctes_at: 0,
+            ctes_len: 0,
+            collations_at: 0,
+        ),
+    )
+    ast.size(p.tree.selects) - 1
+}
+
+fn expressions(mut p: Parser, mut out: List[u32]) -> Result[(), pager.Fault] {
+    loop {
+        let e = expression(mut p)?
+        list.push(mut out, e)
+        if !mark(mut p, CommaMark) {
+            return Ok(())
+        }
+    }
+}
+
+fn hex_blob(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
+    let at = ast.size(p.tree.text)
+    let mut i: u64 = int.widen(t.at + 2)
+    let end: u64 = int.widen(t.end - 1)
+    if (end - i) % 2 != 0 {
+        return Error(wrong(p))
+    }
+    while i < end {
+        let (
+            Some(high),
+            Some(low),
+        ) = (int.ascii_digit(p.sql[i], 16), int.ascii_digit(p.sql[i + 1], 16)) else {
+            return Error(wrong(p))
+        }
+        list.push(mut p.tree.text, (high << 4) | low)
+        i += 2
+    }
+    let len = ast.size(p.tree.text) - at
+    Ok(ast.add(mut p.tree, Blob(at: at, len: len)))
+}
+
+fn variable(mut p: Parser, t: lex.Token) -> u32 {
+    let from: u64 = int.widen(t.at)
+    let end: u64 = int.widen(t.end)
+    if p.sql[from] == b'?' {
+        let index = if end == from + 1 {
+            p.tree.params + 1
+        } else {
+            int.truncate(number.parse_int(list.slice(p.sql, from + 1, end)).value)
+        }
+        while p.tree.params < index {
+            p.tree.params += 1
+            list.push(mut p.tree.param_names, ast.NONE)
+        }
+        return ast.add(mut p.tree, Param(index: index - 1))
+    }
+    for i in 0 .. list.len(p.tree.param_names) {
+        let id = p.tree.param_names[i]
+        if id != ast.NONE
+            && list.compare_bytes(ast.name(p.tree, id), list.slice(p.sql, from, end)) == Equal {
+            return ast.add(mut p.tree, Param(index: int.truncate(i)))
+        }
+    }
+    let id = ast.intern(mut p.tree, list.slice(p.sql, from, end))
+    list.push(mut p.tree.param_names, id)
+    p.tree.params += 1
+    let last = p.tree.params - 1
+    ast.add(mut p.tree, Param(index: last))
+}
+
+fn operand(mut p: Parser) -> Result[u32, pager.Fault] {
+    let t = peek(p)
+    match t.sort {
+        Whole | Decimal => {
+            advance(mut p)
+            Ok(number_node(mut p, t))
+        },
+        Str => {
+            advance(mut p)
+            let s = unquoted(mut p, t)
+            Ok(ast.add(mut p.tree, Text(at: s.at, len: s.len)))
+        },
+        HexBlob => {
+            advance(mut p)
+            hex_blob(mut p, t)
+        },
+        Variable => {
+            advance(mut p)
+            Ok(variable(mut p, t))
+        },
+        Mark => marked(mut p, t),
+        Name => worded(mut p, t),
+        Quoted => reference(mut p),
+        End | Bad => Error(wrong(p)),
+    }
+}
+
+fn marked(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
+    advance(mut p)
+    if t.mark == Minus {
+        let digit = peek(p)
+        if digit.sort == Whole {
+            let text = list.slice(p.sql, int.widen(digit.at), int.widen(digit.end))
+            if number.parse_int(text).code == 3 {
+                advance(mut p)
+                return Ok(ast.add(mut p.tree, Int(value: int.I64_MIN)))
+            }
+        }
+        let a = climb(mut p, 11)?
+        if let Int(value) = ast.node(p.tree, a) {
+            if value > 0 && digit.sort != Mark {
+                return Ok(ast.add(mut p.tree, Int(value: -value)))
+            }
+        }
+        return Ok(unary(mut p, Negate, a))
+    }
+    if t.mark == PlusMark {
+        let a = climb(mut p, 11)?
+        return Ok(unary(mut p, Plus, a))
+    }
+    if t.mark == Tilde {
+        let a = climb(mut p, 11)?
+        return Ok(unary(mut p, Invert, a))
+    }
+    if t.mark == OpenParen {
+        if starts_select(p) {
+            let s = select(mut p)?
+            expect(mut p, CloseParen)?
+            return Ok(ast.add(mut p.tree, Scalar(select: s)))
+        }
+        let e = expression(mut p)?
+        if is_mark(p, CommaMark) {
+            return Error(Unsupported(Expression))
+        }
+        expect(mut p, CloseParen)?
+        return Ok(e)
+    }
+    Error(Syntax(at: t.at))
+}
+
+fn worded(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
+    if t.word == NotWord {
+        advance(mut p)
+        let a = climb(mut p, 3)?
+        return Ok(unary(mut p, Not, a))
+    }
+    if t.word == NullWord {
+        advance(mut p)
+        return Ok(ast.add(mut p.tree, Null))
+    }
+    if t.word == ExistsWord {
+        advance(mut p)
+        expect(mut p, OpenParen)?
+        let s = select(mut p)?
+        expect(mut p, CloseParen)?
+        return Ok(ast.add(mut p.tree, Exists(select: s)))
+    }
+    if t.word == CastWord && ahead(p, 1).mark == OpenParen {
+        advance(mut p)
+        advance(mut p)
+        let a = expression(mut p)?
+        expect_word(mut p, As)?
+        let declared = type_name(mut p)
+        expect(mut p, CloseParen)?
+        let to = affinity(ast.span(p.tree, declared))
+        return Ok(ast.add(mut p.tree, Cast(a: a, affinity: to)))
+    }
+    if t.word == CaseWord {
+        advance(mut p)
+        return case_when(mut p)
+    }
+    if t.word == Raise {
+        return Error(Unsupported(Expression))
+    }
+    if ahead(p, 1).mark == OpenParen && (!reserved(t.word) || t.word == ReplaceWord) {
+        return function(mut p)
+    }
+    reference(mut p)
+}
+
+fn case_when(mut p: Parser) -> Result[u32, pager.Fault] {
+    let mut base = ast.NONE
+    if !is_word(p, When) {
+        base = expression(mut p)?
+    }
+    let mut arms: List[u32] = list.new()
+    while word(mut p, When) {
+        let test = expression(mut p)?
+        expect_word(mut p, Then)?
+        let value = expression(mut p)?
+        list.push(mut arms, test)
+        list.push(mut arms, value)
+    }
+    if list.is_empty(arms) {
+        return Error(wrong(p))
+    }
+    if word(mut p, Else) {
+        let otherwise = expression(mut p)?
+        list.push(mut arms, otherwise)
+    }
+    expect_word(mut p, End)?
+    let at = ast.links(mut p.tree, arms)
+    Ok(ast.add(mut p.tree, Case(base: base, at: at, len: ast.size(arms))))
+}
+
+fn function(mut p: Parser) -> Result[u32, pager.Fault] {
+    let t = peek(p)
+    advance(mut p)
+    let label = new_name(mut p, t)
+    expect(mut p, OpenParen)?
+    let mut args: List[u32] = list.new()
+    let star = mark(mut p, StarMark)
+    let mut distinct = false
+    if !star && !is_mark(p, CloseParen) {
+        distinct = word(mut p, Distinct)
+        if !distinct {
+            let _ = word(mut p, All)
+        }
+        expressions(mut p, mut args)?
+        if is_word(p, Order) {
+            return Error(Unsupported(Expression))
+        }
+    }
+    expect(mut p, CloseParen)?
+    let mut filter = ast.NONE
+    if is_word(p, Filter) && ahead(p, 1).mark == OpenParen {
+        advance(mut p)
+        advance(mut p)
+        expect_word(mut p, Where)?
+        filter = expression(mut p)?
+        expect(mut p, CloseParen)?
+    }
+    if is_word(p, Over) {
+        return Error(Unsupported(Expression))
+    }
+    Ok(call(mut p, label, args, distinct, star, filter))
+}
+
+fn reference(mut p: Parser) -> Result[u32, pager.Fault] {
+    let t = peek(p)
+    let first = name(mut p)?
+    if !is_mark(p, Dot) {
+        return Ok(ast.add(mut p.tree, Name(table: ast.NONE, name: first, quoted: t.sort == Quoted)))
+    }
+    advance(mut p)
+    let mut table = first
+    let mut column = name(mut p)?
+    if mark(mut p, Dot) {
+        table = column
+        column = name(mut p)?
+    }
+    Ok(ast.add(mut p.tree, Name(table: table, name: column, quoted: false)))
+}
+
+fn type_name(mut p: Parser) -> ast.Span {
+    let mut parts: Bytes = list.new()
+    while (peek(p).sort == Name && !reserved(peek(p).word) && peek(p).word != Generated)
+        || peek(p).sort == Quoted
+        || peek(p).sort == Str {
+        let t = peek(p)
+        advance(mut p)
+        if !list.is_empty(parts) {
+            list.push(mut parts, b' ')
+        }
+        list.append(mut parts, list.slice(p.sql, int.widen(t.at), int.widen(t.end)))
+    }
+    if !list.is_empty(parts) && mark(mut p, OpenParen) {
+        list.push(mut parts, b'(')
+        while !is_mark(p, CloseParen) && peek(p).sort != End {
+            let t = peek(p)
+            advance(mut p)
+            list.append(mut parts, list.slice(p.sql, int.widen(t.at), int.widen(t.end)))
+        }
+        let _ = mark(mut p, CloseParen)
+        list.push(mut parts, b')')
+    }
+    let at = ast.size(p.tree.text)
+    list.append(mut p.tree.text, parts)
+    ast.Span(at: at, len: ast.size(parts))
+}
+
+pub const NO_AFFINITY: u32 = 0
+
+pub const AS_BLOB: u32 = 1
+
+pub const AS_TEXT: u32 = 2
+
+pub const AS_NUMERIC: u32 = 3
+
+pub const AS_INTEGER: u32 = 4
+
+pub const AS_REAL: u32 = 5
+
+pub fn affinity(declared: Bytes) -> u32 noalloc {
+    let mut h: u32 = 0
+    let mut found = AS_NUMERIC
+    for b in declared {
+        h = (h << 8) + int.widen(record.fold(b))
+        if h == 0x63686172 || h == 0x636c6f62 || h == 0x74657874 {
+            found = AS_TEXT
+        } else if h == 0x626c6f62 && (found == AS_NUMERIC || found == AS_REAL) {
+            found = AS_BLOB
+        } else if (h == 0x7265616c || h == 0x666c6f61 || h == 0x646f7562) && found == AS_NUMERIC {
+            found = AS_REAL
+        } else if h & 0x00ffffff == 0x00696e74 {
+            return AS_INTEGER
+        }
+    }
+    found
+}
+
+pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
+    p.depth += 1
+    if p.depth > DEEPEST {
+        return Error(wrong(p))
+    }
+    let mut ctes: List[ast.Cte] = list.new()
+    if word(mut p, With) {
+        if word(mut p, Recursive) {
+            return Error(Unsupported(Statement))
+        }
+        loop {
+            let cte = common_table(mut p)?
+            list.push(mut ctes, cte)
+            if !mark(mut p, CommaMark) {
+                break
+            }
+        }
+    }
+    let mut cores: List[ast.Core] = list.new()
+    let mut op: ast.Compound = Single
+    loop {
+        if word(mut p, Values) {
+            values(mut p, op, mut cores)?
+        } else {
+            let c = core(mut p, op)?
+            list.push(mut cores, c)
+        }
+        if word(mut p, UnionWord) {
+            op = if word(mut p, All) {
+                UnionAll
+            } else {
+                Union
+            }
+        } else if word(mut p, ExceptWord) {
+            op = Except
+        } else if word(mut p, IntersectWord) {
+            op = Intersect
+        } else {
+            break
+        }
+    }
+    let mut order: List[ast.Term] = list.new()
+    if word(mut p, Order) {
+        expect_word(mut p, By)?
+        terms(mut p, mut order)?
+    }
+    let mut limit = ast.NONE
+    let mut offset = ast.NONE
+    if word(mut p, Limit) {
+        limit = expression(mut p)?
+        if word(mut p, Offset) {
+            offset = expression(mut p)?
+        } else if mark(mut p, CommaMark) {
+            offset = limit
+            limit = expression(mut p)?
+        }
+    }
+    let cores_at = ast.size(p.tree.cores)
+    list.append(mut p.tree.cores, cores)
+    let order_at = ast.size(p.tree.terms)
+    list.append(mut p.tree.terms, order)
+    let ctes_at = ast.size(p.tree.ctes)
+    list.append(mut p.tree.ctes, ctes)
+    list.push(
+        mut p.tree.selects,
+        ast.Select(
+            cores_at: cores_at,
+            cores_len: ast.size(cores),
+            order_at: order_at,
+            order_len: ast.size(order),
+            limit: limit,
+            offset: offset,
+            ctes_at: ctes_at,
+            ctes_len: ast.size(ctes),
+            collations_at: 0,
+        ),
+    )
+    p.depth -= 1
+    Ok(ast.size(p.tree.selects) - 1)
+}
+
+fn common_table(mut p: Parser) -> Result[ast.Cte, pager.Fault] {
+    let label = name(mut p)?
+    let mut columns: List[u32] = list.new()
+    if mark(mut p, OpenParen) {
+        names(mut p, mut columns)?
+        expect(mut p, CloseParen)?
+    }
+    expect_word(mut p, As)?
+    let _ = word(mut p, NotWord)
+    if peek(p).sort == Name {
+        advance(mut p)
+    }
+    let from = peek(p).end
+    expect(mut p, OpenParen)?
+    let mut open: u32 = 1
+    let mut end = from
+    loop {
+        let t = peek(p)
+        if t.sort == End || t.sort == Bad {
+            return Error(wrong(p))
+        }
+        advance(mut p)
+        if t.mark == OpenParen {
+            open += 1
+        } else if t.mark == CloseParen {
+            open -= 1
+            if open == 0 {
+                end = t.at
+                break
+            }
+        }
+    }
+    let at = ast.size(p.tree.text)
+    list.append(mut p.tree.text, list.slice(p.sql, int.widen(from), int.widen(end)))
+    let columns_at = ast.links(mut p.tree, columns)
+    Ok(ast.Cte(
+        name: label,
+        body: ast.Span(at: at, len: end - from),
+        columns_at: columns_at,
+        columns_len: ast.size(columns),
+        uses: 0,
+    ))
+}
+
+fn names(mut p: Parser, mut out: List[u32]) -> Result[(), pager.Fault] {
+    loop {
+        let n = name(mut p)?
+        list.push(mut out, n)
+        if !mark(mut p, CommaMark) {
+            return Ok(())
+        }
+    }
+}
+
+fn terms(mut p: Parser, mut out: List[ast.Term]) -> Result[(), pager.Fault] {
+    loop {
+        let e = expression(mut p)?
+        let descending = word(mut p, Desc)
+        if !descending {
+            let _ = word(mut p, Asc)
+        }
+        let mut nulls: u8 = 0
+        if word(mut p, Nulls) {
+            if word(mut p, FirstWord) {
+                nulls = 1
+            } else {
+                expect_word(mut p, LastWord)?
+                nulls = 2
+            }
+        }
+        list.push(mut out, ast.Term(expr: e, descending: descending, nulls: nulls, item: ast.NONE))
+        if !mark(mut p, CommaMark) {
+            return Ok(())
+        }
+    }
+}
+
+fn values(
+    mut p: Parser,
+    first: ast.Compound,
+    mut cores: List[ast.Core],
+) -> Result[(), pager.Fault] {
+    let mut op = first
+    loop {
+        expect(mut p, OpenParen)?
+        let mut row: List[u32] = list.new()
+        expressions(mut p, mut row)?
+        expect(mut p, CloseParen)?
+        let at = ast.size(p.tree.items)
+        for e in row {
+            list.push(mut p.tree.items, ast.Item(expr: e, alias: ast.NONE, label: ast.NONE))
+        }
+        list.push(
+            mut cores,
+            ast.Core(
+                op: op,
+                distinct: false,
+                values: true,
+                items_at: at,
+                items_len: ast.size(row),
+                from_at: 0,
+                from_len: 0,
+                filter: ast.NONE,
+                group_at: 0,
+                group_len: 0,
+                having: ast.NONE,
+                late: ast.NONE,
+                aggregate: false,
+            ),
+        )
+        op = UnionAll
+        if !mark(mut p, CommaMark) {
+            return Ok(())
+        }
+    }
+}
+
+fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
+    expect_word(mut p, Select)?
+    let distinct = word(mut p, Distinct)
+    if !distinct {
+        let _ = word(mut p, All)
+    }
+    let mut items: List[ast.Item] = list.new()
+    loop {
+        let one = item(mut p)?
+        list.push(mut items, one)
+        if !mark(mut p, CommaMark) {
+            break
+        }
+    }
+    let mut sources: List[ast.Source] = list.new()
+    if word(mut p, From) {
+        from_clause(mut p, mut sources)?
+    }
+    let mut filter = ast.NONE
+    if word(mut p, Where) {
+        filter = expression(mut p)?
+    }
+    let mut group: List[u32] = list.new()
+    if word(mut p, Group) {
+        expect_word(mut p, By)?
+        expressions(mut p, mut group)?
+    }
+    let mut having = ast.NONE
+    if word(mut p, Having) {
+        having = expression(mut p)?
+    }
+    let items_at = ast.size(p.tree.items)
+    list.append(mut p.tree.items, items)
+    let from_at = ast.size(p.tree.sources)
+    list.append(mut p.tree.sources, sources)
+    let group_at = ast.links(mut p.tree, group)
+    Ok(ast.Core(
+        op: op,
+        distinct: distinct,
+        values: false,
+        items_at: items_at,
+        items_len: ast.size(items),
+        from_at: from_at,
+        from_len: ast.size(sources),
+        filter: filter,
+        group_at: group_at,
+        group_len: ast.size(group),
+        having: having,
+        late: ast.NONE,
+        aggregate: false,
+    ))
+}
+
+fn item(mut p: Parser) -> Result[ast.Item, pager.Fault] {
+    if mark(mut p, StarMark) {
+        let star = ast.add(mut p.tree, Star(table: ast.NONE))
+        return Ok(ast.Item(expr: star, alias: ast.NONE, label: ast.NONE))
+    }
+    if can_name(peek(p)) && ahead(p, 1).mark == Dot && ahead(p, 2).mark == StarMark {
+        let table = name(mut p)?
+        advance(mut p)
+        advance(mut p)
+        let star = ast.add(mut p.tree, Star(table: table))
+        return Ok(ast.Item(expr: star, alias: ast.NONE, label: ast.NONE))
+    }
+    let from: u64 = int.widen(peek(p).at)
+    let e = expression(mut p)?
+    let to: u64 = int.widen(p.tokens[p.at - 1].end)
+    let alias = alias(mut p)?
+    let label = ast.intern(mut p.tree, list.slice(p.sql, from, to))
+    Ok(ast.Item(expr: e, alias: alias, label: label))
+}
+
+fn alias(mut p: Parser) -> Result[u32, pager.Fault] {
+    if word(mut p, As) {
+        return name(mut p)
+    }
+    let t = peek(p)
+    if can_name(t)
+        && !join_word(t.word)
+        && t.word != Indexed
+        && t.word != Offset
+        && t.word != With {
+        return name(mut p)
+    }
+    Ok(ast.NONE)
+}
+
+fn from_clause(mut p: Parser, mut out: List[ast.Source]) -> Result[(), pager.Fault] {
+    let mut join: ast.Join = Comma
+    let mut natural = false
+    loop {
+        let mut s = source(mut p)?
+        s.join = join
+        s.natural = natural
+        if word(mut p, On) {
+            s.on = expression(mut p)?
+        } else if word(mut p, Using) {
+            expect(mut p, OpenParen)?
+            let mut columns: List[u32] = list.new()
+            names(mut p, mut columns)?
+            expect(mut p, CloseParen)?
+            s.using_at = ast.links(mut p.tree, columns)
+            s.using_len = ast.size(columns)
+        }
+        list.push(mut out, s)
+        natural = false
+        if mark(mut p, CommaMark) {
+            join = Comma
+        } else if word(mut p, Join) {
+            join = Inner
+        } else if join_word(peek(p).word) && peek(p).sort == Name {
+            join = Inner
+            while !word(mut p, Join) {
+                let t = peek(p)
+                advance(mut p)
+                if t.word == Natural {
+                    natural = true
+                } else if t.word == LeftWord {
+                    join = Left
+                } else if t.word == CrossWord {
+                    join = Cross
+                } else if t.word == Right || t.word == Full {
+                    return Error(Unsupported(Statement))
+                } else if t.word != InnerWord && t.word != Outer {
+                    return Error(Syntax(at: t.at))
+                }
+            }
+        } else {
+            return Ok(())
+        }
+    }
+}
+
+fn source(mut p: Parser) -> Result[ast.Source, pager.Fault] {
+    if mark(mut p, OpenParen) {
+        let mut inner = plain_source(ast.NONE)
+        if starts_select(p) {
+            let s = select(mut p)?
+            inner.select = s
+        } else {
+            let mut sources: List[ast.Source] = list.new()
+            from_clause(mut p, mut sources)?
+            if list.len(sources) == 1 {
+                inner = sources[0]
+            } else {
+                let from = ast.size(p.tree.sources)
+                list.append(mut p.tree.sources, sources)
+                inner.select = star_select(mut p, from, ast.size(sources))
+            }
+        }
+        expect(mut p, CloseParen)?
+        let label = alias(mut p)?
+        if label != ast.NONE {
+            inner.alias = label
+        }
+        return Ok(inner)
+    }
+    let mut table = name(mut p)?
+    if mark(mut p, Dot) {
+        table = name(mut p)?
+    }
+    if is_mark(p, OpenParen) {
+        return Error(Unsupported(Statement))
+    }
+    let mut s = plain_source(table)
+    s.alias = alias(mut p)?
+    if is_word(p, NotWord) && ahead(p, 1).word == Indexed {
+        let _ = word(mut p, NotWord)
+        let _ = word(mut p, Indexed)
+        s.index = ast.UNINDEXED
+    } else if word(mut p, Indexed) {
+        expect_word(mut p, By)?
+        s.index = name(mut p)?
+    }
+    Ok(s)
+}
+
+pub fn statement(mut p: Parser) -> Result[u32, pager.Fault] {
+    if !starts_select(p) {
+        return Error(
+            if peek(p).sort == Name {
+                Unsupported(Statement)
+            } else {
+                wrong(p)
+            },
+        )
+    }
+    let s = select(mut p)?
+    while mark(mut p, Semicolon) {}
+    if peek(p).sort != End {
+        Error(wrong(p))
+    } else {
+        Ok(s)
+    }
+}
+
+fn no_column(name: u32) -> Column noalloc {
+    Column(
+        name: name,
+        declared: ast.NOWHERE,
+        primary: false,
+        unique: false,
+        descending: false,
+        collation: record.BINARY,
+        default: ast.NONE,
+        required: false,
+        generated: false,
+    )
+}
+
+fn definition() -> Definition {
+    Definition(
+        columns: list.new(),
+        constraints: list.new(),
+        parts: list.new(),
+        table: ast.NONE,
+        select: ast.NONE,
+        names: list.new(),
+        without_rowid: false,
+        strict: false,
+        partial: ast.NONE,
+    )
+}
+
+fn if_not_exists(mut p: Parser) -> Result[(), pager.Fault] noalloc {
+    if word(mut p, If) {
+        expect_word(mut p, NotWord)?
+        expect_word(mut p, ExistsWord)?
+    }
+    Ok(())
+}
+
+fn qualified(mut p: Parser) -> Result[u32, pager.Fault] {
+    let first = name(mut p)?
+    if mark(mut p, Dot) {
+        name(mut p)
+    } else {
+        Ok(first)
+    }
+}
+
+pub fn create(mut p: Parser) -> Result[Definition, pager.Fault] {
+    let mut d = definition()
+    expect_word(mut p, Create)?
+    let _ = word(mut p, Temp) || word(mut p, Temporary)
+    if word(mut p, Table) {
+        if_not_exists(mut p)?
+        d.table = qualified(mut p)?
+        create_table(mut p, mut d)?
+        return Ok(d)
+    }
+    if word(mut p, ViewWord) {
+        if_not_exists(mut p)?
+        d.table = qualified(mut p)?
+        if mark(mut p, OpenParen) {
+            names(mut p, mut d.names)?
+            expect(mut p, CloseParen)?
+        }
+        expect_word(mut p, As)?
+        d.select = statement(mut p)?
+        return Ok(d)
+    }
+    let _ = word(mut p, Unique)
+    if word(mut p, IndexWord) {
+        if_not_exists(mut p)?
+        let _ = qualified(mut p)?
+        expect_word(mut p, On)?
+        d.table = name(mut p)?
+        indexed(mut p, mut d.parts)?
+        if word(mut p, Where) {
+            d.partial = expression(mut p)?
+        }
+        return Ok(d)
+    }
+    Error(Unsupported(Statement))
+}
+
+fn indexed(mut p: Parser, mut out: List[Indexed]) -> Result[(), pager.Fault] {
+    expect(mut p, OpenParen)?
+    loop {
+        let e = expression(mut p)?
+        let mut part = Indexed(name: ast.NONE, collation: ast.NONE, descending: false, expr: e)
+        let mut inner = e
+        if let Collate(a, collation: c) = ast.node(p.tree, e) {
+            part.collation = c
+            inner = a
+        }
+        if let Name(table: _, name: n, quoted: _) = ast.node(p.tree, inner) {
+            part.name = n
+        }
+        if let Text(at, len) = ast.node(p.tree, inner) {
+            list.push(mut p.tree.names, ast.Span(at: at, len: len))
+            part.name = ast.size(p.tree.names) - 1
+        }
+        part.descending = word(mut p, Desc)
+        if !part.descending {
+            let _ = word(mut p, Asc)
+        }
+        list.push(mut out, part)
+        if !mark(mut p, CommaMark) {
+            break
+        }
+    }
+    expect(mut p, CloseParen)
+}
+
+fn create_table(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
+    if word(mut p, As) {
+        return Error(Unsupported(Statement))
+    }
+    expect(mut p, OpenParen)?
+    loop {
+        if table_constraint(p) {
+            constraint(mut p, mut d)?
+        } else {
+            column(mut p, mut d)?
+        }
+        if !mark(mut p, CommaMark) && !table_constraint(p) {
+            break
+        }
+    }
+    expect(mut p, CloseParen)?
+    loop {
+        if word(mut p, Without) {
+            expect_word(mut p, Rowid)?
+            d.without_rowid = true
+        } else if word(mut p, Strict) {
+            d.strict = true
+        } else if !mark(mut p, CommaMark) {
+            break
+        }
+    }
+    Ok(())
+}
+
+fn table_constraint(p: Parser) -> bool noalloc {
+    is_word(p, Constraint)
+        || is_word(p, Primary)
+        || is_word(p, Unique)
+        || is_word(p, Check)
+        || is_word(p, Foreign)
+}
+
+fn conflict_clause(mut p: Parser) noalloc {
+    if is_word(p, On) && ahead(p, 1).word == Conflict {
+        advance(mut p)
+        advance(mut p)
+        advance(mut p)
+    }
+}
+
+fn skip_group(mut p: Parser) -> Result[(), pager.Fault] noalloc {
+    expect(mut p, OpenParen)?
+    let mut open: u32 = 1
+    while open > 0 {
+        let t = peek(p)
+        if t.sort == End || t.sort == Bad {
+            return Error(wrong(p))
+        }
+        if t.mark == OpenParen {
+            open += 1
+        } else if t.mark == CloseParen {
+            open -= 1
+        }
+        advance(mut p)
+    }
+    Ok(())
+}
+
+fn constraint(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
+    if word(mut p, Constraint) {
+        let _ = name(mut p)?
+    }
+    let primary = is_word(p, Primary)
+    if primary || is_word(p, Unique) {
+        advance(mut p)
+        if primary {
+            expect_word(mut p, KeyWord)?
+        }
+        let at = ast.size(d.parts)
+        let auto = keyed(mut p, mut d.parts)?
+        list.push(
+            mut d.constraints,
+            Constraint(primary: primary, at: at, len: ast.size(d.parts) - at, autoincrement: auto),
+        )
+        conflict_clause(mut p)
+        return Ok(())
+    }
+    if word(mut p, Check) {
+        return skip_group(mut p)
+    }
+    expect_word(mut p, Foreign)?
+    expect_word(mut p, KeyWord)?
+    skip_group(mut p)?
+    references(mut p)
+}
+
+fn keyed(mut p: Parser, mut parts: List[Indexed]) -> Result[bool, pager.Fault] {
+    indexed(mut p, mut parts)?
+    Ok(false)
+}
+
+fn references(mut p: Parser) -> Result[(), pager.Fault] {
+    expect_word(mut p, References)?
+    let _ = name(mut p)?
+    if is_mark(p, OpenParen) {
+        skip_group(mut p)?
+    }
+    while word(mut p, On) || word(mut p, MatchWord) || word(mut p, Deferrable) || is_deferral(p) {
+        while peek(p).sort == Name && !column_word(peek(p).word) {
+            advance(mut p)
+        }
+    }
+    Ok(())
+}
+
+fn is_deferral(p: Parser) -> bool noalloc {
+    is_word(p, NotWord) && ahead(p, 1).word == Deferrable
+}
+
+fn column_word(w: lex.Word) -> bool noalloc {
+    w == On
+        || w == Constraint
+        || w == Primary
+        || w == Unique
+        || w == Check
+        || w == DefaultWord
+        || w == CollateWord
+        || w == References
+        || w == NotWord
+        || w == Generated
+}
+
+fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
+    let label = name(mut p)?
+    let mut c = no_column(label)
+    c.declared = type_name(mut p)
+    let index = ast.size(d.columns)
+    loop {
+        if word(mut p, Constraint) {
+            let _ = name(mut p)?
+        } else if word(mut p, Primary) {
+            expect_word(mut p, KeyWord)?
+            c.primary = true
+            c.descending = word(mut p, Desc)
+            if !c.descending {
+                let _ = word(mut p, Asc)
+            }
+            conflict_clause(mut p)
+            let auto = word(mut p, Autoincrement)
+            let at = ast.size(d.parts)
+            list.push(
+                mut d.parts,
+                Indexed(name: label, collation: ast.NONE, descending: c.descending, expr: index),
+            )
+            list.push(
+                mut d.constraints,
+                Constraint(primary: true, at: at, len: 1, autoincrement: auto),
+            )
+        } else if word(mut p, Unique) {
+            c.unique = true
+            conflict_clause(mut p)
+            let at = ast.size(d.parts)
+            list.push(
+                mut d.parts,
+                Indexed(name: label, collation: ast.NONE, descending: false, expr: index),
+            )
+            list.push(
+                mut d.constraints,
+                Constraint(primary: false, at: at, len: 1, autoincrement: false),
+            )
+        } else if is_word(p, NotWord) && ahead(p, 1).word == NullWord {
+            advance(mut p)
+            advance(mut p)
+            c.required = true
+            conflict_clause(mut p)
+        } else if word(mut p, NullWord) {
+            conflict_clause(mut p)
+        } else if word(mut p, Check) {
+            skip_group(mut p)?
+        } else if word(mut p, DefaultWord) {
+            c.default = if mark(mut p, OpenParen) {
+                let e = expression(mut p)?
+                expect(mut p, CloseParen)?
+                e
+            } else if peek(p).sort == Name && peek(p).word != NullWord {
+                let t = peek(p)
+                advance(mut p)
+                let s = unquoted(mut p, t)
+                ast.add(mut p.tree, Text(at: s.at, len: s.len))
+            } else {
+                operand(mut p)?
+            }
+        } else if word(mut p, CollateWord) {
+            c.collation = collation(mut p)?
+        } else if is_word(p, References) {
+            references(mut p)?
+        } else if word(mut p, Generated) {
+            expect_word(mut p, Always)?
+            c.generated = true
+        } else if word(mut p, As) {
+            c.generated = true
+            skip_group(mut p)?
+            let _ = word(mut p, Stored) || word(mut p, Virtual)
+        } else {
+            break
+        }
+    }
+    list.push(mut d.columns, c)
+    Ok(())
+}

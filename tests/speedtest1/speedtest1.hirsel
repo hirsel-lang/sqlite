@@ -29,7 +29,7 @@ fn random(mut b: Bench) -> u32 {
     b.x ^ b.y
 }
 
-fn swizzle(value: u32, bound: u32) -> u32 {
+pub fn swizzle(value: u32, bound: u32) -> u32 {
     let mut out = 0u32
     let mut rest = value
     let mut limit = bound
@@ -102,7 +102,7 @@ fn word(mut out: String, text: String) {
     string.push(mut out, text)
 }
 
-fn number_name(mut out: String, number: u32) {
+pub fn number_name(mut out: String, number: u32) {
     let mut n = number
     for (
         unit,

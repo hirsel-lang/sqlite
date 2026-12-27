@@ -1,0 +1,285 @@
+/// oracle: C SQLite 3.54.1 on the same files, with page sizes from 512 to 65536.
+@test
+fn fuzz_generated_queries_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    for seed in 1u64 .. 9 {
+        let base = "fuzz-\(seed).db"
+        let mut c = result.unwrap(sqlite.open(f, d, base))
+        for sql in generate.fixture(256u64 << seed, seed & 1 != 0) {
+            result.unwrap(sqlite.exec(mut c, sql))
+        }
+        let e = result
+            .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
+        let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+        let mut rows = peer.none()
+        let mut r = generate.random(seed)
+        for _ in 0u64 .. 250 {
+            expect_same(mut pair, generate.query(mut r), mut rows)
+        }
+    }
+}
+
+fn expect_same(mut pair: peer.Pair, sql: String, mut rows: peer.Rows) waits {
+    match peer.compare(mut pair, sql, mut rows) {
+        Same => {},
+        Refused(why) | Different(why) => fail("\(why): \(sql)"),
+    }
+}
+
+/// oracle: results recorded by the sqllogictest authors, and C SQLite 3.54.1 on the same files.
+@test
+fn sqllogictest_results_match(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    for (
+        name,
+        text,
+    ) in [
+        ("select1", corpus.SELECT1),
+        ("aggfunc", corpus.AGGFUNC),
+        ("membership", corpus.MEMBERSHIP),
+        ("between", corpus.BETWEEN),
+        ("ordered", corpus.ORDERED),
+        ("grouped", corpus.GROUPED),
+        ("expressions", corpus.EXPRESSIONS),
+        ("aggregates", corpus.AGGREGATES),
+        ("selects", corpus.SELECTS),
+        ("planned", corpus.PLANNED),
+    ] {
+        let base = "\(name).db"
+        let mut c = result.unwrap(sqlite.open(f, d, base))
+        result
+            .unwrap(sqlite.exec(
+            mut c,
+            "PRAGMA page_size=1024; CREATE TABLE seed(x); DROP TABLE seed",
+        ))
+        let e = result
+            .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
+        let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+        let mut t = script.Tally(
+            queries: 0,
+            same: 0,
+            refused: 0,
+            different: 0,
+            expected: 0,
+            unexpected: 0,
+            statements: 0,
+        )
+        let mut body: Bytes = list.new()
+        list.append(mut body, string.as_bytes(text))
+        let mut log = string.new()
+        script.run(mut pair, name, take body, 3, mut t, mut log)
+        if !string.is_empty(log) || t.queries == 0 || t.expected != t.queries {
+            fail("\(name): \(t.expected) of \(t.queries) recorded results\n\(log)")
+        }
+    }
+}
+
+/// oracle: C SQLite 3.54.1 on the database that its speedtest1 main set leaves behind.
+@test
+fn speedtest1_reads_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir, clock: Clock) waits {
+    let size = 5u32
+    let mut c = result.unwrap(sqlite.open(f, d, "speed.db"))
+    let _ = result.unwrap(speedtest1.speedtest1.main_set(mut c, clock, size, false))
+    let e = result
+        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, "speed.db", Read)), 1 << 20))
+    let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+    let mut rows = peer.none()
+    let limit = size * 500
+    for i in 1u32 .. 26 {
+        let x = speedtest1.speedtest1.swizzle(i * 97 % limit, limit)
+        let wide = "BETWEEN \(x) AND \(x + limit / 50)"
+        let near = "BETWEEN \(x) AND \(x + 10)"
+        let mut name = string.new()
+        speedtest1.speedtest1.number_name(mut name, x)
+        for sql in [
+            "SELECT count(*), avg(b), sum(length(c)), group_concat(c) FROM z1 WHERE b \(wide)", "SELECT count(*), avg(b), sum(length(c)), group_concat(c) FROM z1 WHERE c LIKE '%\(name)%'", "SELECT a, b, c FROM z1 WHERE c LIKE '%\(name)%' ORDER BY a", "SELECT a, b, c FROM z1 WHERE c LIKE '%\(name)%' ORDER BY a LIMIT 10", "SELECT count(*), avg(b), sum(length(c)), group_concat(a) FROM z1 WHERE b \(near)", "SELECT count(*), avg(b), sum(length(c)), group_concat(a) FROM z2 WHERE a \(near)", "SELECT count(*), avg(b), sum(length(c)), group_concat(a) FROM z1 WHERE c BETWEEN '\(name)' AND '\(name)~'", "SELECT z1.c FROM z1, z2, t3, t4 WHERE t4.a \(near) AND t3.a=t4.b AND z2.a=t3.b AND z1.c=z2.c", "SELECT b FROM t5 WHERE a=\(x)", "SELECT b FROM t6 WHERE a='\(name)'",
+        ] {
+            expect_same(mut pair, sql, mut rows)
+        }
+    }
+    for sql in [
+        "SELECT sum(d) FROM z2", "SELECT sum(a), max(c), avg((SELECT a FROM z2 WHERE 5+z2.b=z1.b) AND rowid<\(limit / 2)), max(c) FROM z1 WHERE rowid<\(limit / 2)",
+        "SELECT DISTINCT b FROM t5",
+        "SELECT DISTINCT b FROM t6",
+    ] {
+        expect_same(mut pair, sql, mut rows)
+    }
+}
+
+/// oracle: the file format, and C SQLite's count of free pages.
+@test
+fn freelist_walk_is_bounded(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let mut c = result.unwrap(sqlite.open(f, d, "free.db"))
+    result
+        .unwrap(sqlite.exec(
+        mut c,
+        "PRAGMA page_size=512; CREATE TABLE t(x); WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<900) INSERT INTO t SELECT randomblob(400) FROM s; DELETE FROM t WHERE rowid > 100",
+    ))
+    let mut rows = sqlite.rows()
+    result.unwrap(peer.run_peer(mut c, "PRAGMA freelist_count", mut rows))
+    let free = option.unwrap(sqlite.row_i64(rows, 0, 0))
+    result.unwrap(sqlite.close(take c))
+    let mut image: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut image, "free.db"))
+    let mut e = result.unwrap(damage.open(d, image))
+    assert(free > 500 && int.widen(result.unwrap(pure.engine.free_pages(mut e))) == free)
+    let trunk: u32 = list.word_be(image, 32)
+    let number: u64 = int.widen(trunk)
+    let at = (number - 1) * 512
+    for (
+        offset,
+        x,
+    ) in [
+        (0u64, trunk),
+        (0u64, 0x7fff_ffffu32),
+        (4u64, 0xffff_ffffu32),
+        (8u64, 0u32),
+        (8u64, 0x7fff_ffffu32),
+    ] {
+        let mut hurt = damage.copy_of(image)
+        damage.set_word(mut hurt, at + offset, x)
+        let mut e = result.unwrap(damage.open(d, hurt))
+        let got = ended(pure.engine.free_pages(mut e))
+        if !string.starts_with(got, "corrupt page ") {
+            fail("trunk word \(offset) = \(x): \(got)")
+        }
+    }
+}
+
+const SCAN: String = "SELECT sum(id), sum(length(y)) FROM t"
+
+const SEEK: String = "SELECT y FROM t WHERE x = 25"
+
+const SPILL: String = "SELECT hex(z) FROM long"
+
+/// oracle: the file format. Each case breaks one rule that a reader depends on.
+@test
+fn broken_files_are_reported(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let mut c = result.unwrap(sqlite.open(f, d, "good.db"))
+    result
+        .unwrap(sqlite.exec(
+        mut c,
+        "PRAGMA page_size=1024; CREATE TABLE t(id INTEGER PRIMARY KEY, x, y); CREATE TABLE long(z); INSERT INTO long VALUES(zeroblob(5000)); WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<2000) INSERT INTO t SELECT i, i%50, 'row '||i FROM s; CREATE INDEX tx ON t(x)",
+    ))
+    let mut rows = sqlite.rows()
+    result
+        .unwrap(peer.run_peer(
+        mut c,
+        "SELECT rootpage FROM sqlite_schema WHERE name IN ('t', 'tx', 'long') ORDER BY name",
+        mut rows,
+    ))
+    let mut roots: List[u64] = list.new()
+    for i in 0u64 .. 3 {
+        let page: u64 = int.truncate(option.unwrap(sqlite.row_i64(rows, i, 0)))
+        list.push(mut roots, (page - 1) * 1024)
+    }
+    result.unwrap(sqlite.close(take c))
+    let mut good: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut good, "good.db"))
+    let (long, t, tx) = (roots[0], roots[1], roots[2])
+    for sql in [SCAN, SEEK, SPILL] {
+        assert(result.is_ok(damage.read(d, good, sql)))
+    }
+
+    for (
+        at,
+        x,
+    ) in [
+        (0u64, 0u8),
+        (15u64, 1u8),
+        (16u64, 0u8),
+        (16u64, 3u8),
+        (21u64, 63u8),
+        (22u64, 33u8),
+        (23u64, 31u8),
+    ] {
+        let mut hurt = damage.copy_of(good)
+        hurt[at] = x
+        let got = ended(damage.read(d, hurt, SCAN))
+        if got != "not a database" {
+            fail("header byte \(at) = \(x): \(got)")
+        }
+    }
+    for size in [0u64, 1u64, 99u64] {
+        let mut hurt = damage.copy_of(good)
+        list.truncate(mut hurt, size)
+        let got = ended(damage.read(d, hurt, SCAN))
+        if got != "not a database" {
+            fail("\(size) bytes: \(got)")
+        }
+    }
+    for size in [1024u64, list.len(good) / 2, list.len(good) - 1024, list.len(good) - 1] {
+        let mut hurt = damage.copy_of(good)
+        list.truncate(mut hurt, size)
+        expect_corrupt(d, hurt, SCAN, "\(size) bytes")
+    }
+
+    let first: u16 = list.word_be(good, long + 8)
+    let cell = long + int.widen(first)
+    let local: u64 = 103 + (5003 - 103) % 1020
+    let chain = cell + 3 + local
+    let overflow: u32 = list.word_be(good, chain)
+    let own: u32 = int.truncate(t / 1024 + 1)
+    let spilled: u64 = int.widen(overflow)
+    assert(spilled > 1 && spilled * 1024 <= list.len(good))
+    for (
+        name,
+        at,
+        x,
+        sql,
+    ) in [
+        ("overflow chain ends early", chain, 0u32, SPILL),
+        ("overflow page past the end", chain, 0x7fff_ffffu32, SPILL),
+        ("overflow chain cut", (spilled - 1) * 1024, 0u32, SPILL),
+        ("payload of 2^62 bytes", cell, 0xffff_ffffu32, SPILL),
+        ("root of an unknown kind", t, 0u32, SCAN),
+        ("table child is its parent", t + 8, own, SCAN),
+        ("table cells past the page", t + 12, 0xffff_ffffu32, SCAN),
+        ("table cells in the header", t + 12, 0u32, SCAN),
+        ("index cells past the page", tx + 12, 0xffff_ffffu32, SEEK),
+        ("cell count past the page", t + 3, 0xffff_ffffu32, SCAN),
+    ] {
+        let mut hurt = damage.copy_of(good)
+        damage.set_word(mut hurt, at, x)
+        expect_corrupt(d, hurt, sql, name)
+    }
+}
+
+/// oracle: SQLite's rule that a journal whose first byte is not zero is hot.
+@test
+fn hot_journal_is_refused(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let mut c = result.unwrap(sqlite.open(f, d, "hot.db"))
+    result.unwrap(sqlite.exec(mut c, "CREATE TABLE t(x)"))
+    result.unwrap(sqlite.close(take c))
+    for (first, hot) in [(0u8, false), (0xd9u8, true)] {
+        result.unwrap(std.file.write(d, "hot.db-journal", [first, 0xd5, 5, 0xf9]))
+        let want = if hot {
+            "unsupported hot journal"
+        } else {
+            "read"
+        }
+        assert(ended(pure.engine.open_at(d, "hot.db", 1 << 16)) == want)
+    }
+}
+
+fn ended[T](r: Result[T, pure.pager.Fault]) -> String {
+    match r {
+        Ok(_) => "read",
+        Error(x) => peer.name(x),
+    }
+}
+
+fn expect_corrupt(d: Dir, image: Bytes, sql: String, name: String) waits {
+    let got = ended(damage.read(d, image, sql))
+    if !string.starts_with(got, "corrupt page ") {
+        fail("\(name): \(got)")
+    }
+}
+
+/// oracle: every read of a damaged file ends in rows or a fault.
+@test
+fn fuzz_damaged_files_end_cleanly(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let mut log = string.new()
+    for seed in 1u64 .. 5 {
+        let t = damage.sweep(f, d, seed, 100, mut log)
+        assert(t.caught > 0 && t.whole > 0)
+    }
+}

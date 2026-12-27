@@ -1,0 +1,1066 @@
+const POWERS: Inline[
+    u64,
+    27,
+] = [
+    0x8000000000000000,
+    0xa000000000000000,
+    0xc800000000000000,
+    0xfa00000000000000,
+    0x9c40000000000000,
+    0xc350000000000000,
+    0xf424000000000000,
+    0x9896800000000000,
+    0xbebc200000000000,
+    0xee6b280000000000,
+    0x9502f90000000000,
+    0xba43b74000000000,
+    0xe8d4a51000000000,
+    0x9184e72a00000000,
+    0xb5e620f480000000,
+    0xe35fa931a0000000,
+    0x8e1bc9bf04000000,
+    0xb1a2bc2ec5000000,
+    0xde0b6b3a76400000,
+    0x8ac7230489e80000,
+    0xad78ebc5ac620000,
+    0xd8d726b7177a8000,
+    0x878678326eac9000,
+    0xa968163f0a57b400,
+    0xd3c21bcecceda100,
+    0x84595161401484a0,
+    0xa56fa5b99019a5c8,
+]
+
+const SCALES: Inline[
+    u64,
+    26,
+] = [
+    0x8049a4ac0c5811ae,
+    0xcf42894a5dce35ea,
+    0xa76c582338ed2621,
+    0x873e4f75e2224e68,
+    0xda7f5bf590966848,
+    0xb080392cc4349dec,
+    0x8e938662882af53e,
+    0xe65829b3046b0afa,
+    0xba121a4650e4ddeb,
+    0x964e858c91ba2655,
+    0xf2d56790ab41c2a2,
+    0xc428d05aa4751e4c,
+    0x9e74d1b791e07e48,
+    0xcccccccccccccccc,
+    0xcecb8f27f4200f3a,
+    0xa70c3c40a64e6c51,
+    0x86f0ac99b4e8dafd,
+    0xda01ee641a708de9,
+    0xb01ae745b101e9e4,
+    0x8e41ade9fbebc27d,
+    0xe5d3ef282a242e81,
+    0xb9a74a0637ce2ee1,
+    0x95f83d0a1fb69cd9,
+    0xf24a01a73cf2dccf,
+    0xc3b8358109e84f07,
+    0x9e19db92b4e31ba9,
+]
+
+const SCALE_TAILS: Inline[
+    u32,
+    26,
+] = [
+    0x205b896d,
+    0x52064cad,
+    0xaf2af2b8,
+    0x5a7744a7,
+    0xaf39a475,
+    0xbd8d794e,
+    0x547eb47b,
+    0x0cb4a5a3,
+    0x92f34d62,
+    0x3a6a07f9,
+    0xfae27299,
+    0xaa97e14c,
+    0x775ea265,
+    0xcccccccc,
+    0x00000000,
+    0x999090b6,
+    0x69a028bb,
+    0xe80e6f48,
+    0x5ec05dd0,
+    0x14588f14,
+    0x8f1668c9,
+    0x6d953e2c,
+    0x4abdaf10,
+    0xbc633b39,
+    0x0a862f81,
+    0x6c07a2c2,
+]
+
+const PAIRS: Inline[
+    u8,
+    200,
+] = [
+    48,
+    48,
+    48,
+    49,
+    48,
+    50,
+    48,
+    51,
+    48,
+    52,
+    48,
+    53,
+    48,
+    54,
+    48,
+    55,
+    48,
+    56,
+    48,
+    57,
+    49,
+    48,
+    49,
+    49,
+    49,
+    50,
+    49,
+    51,
+    49,
+    52,
+    49,
+    53,
+    49,
+    54,
+    49,
+    55,
+    49,
+    56,
+    49,
+    57,
+    50,
+    48,
+    50,
+    49,
+    50,
+    50,
+    50,
+    51,
+    50,
+    52,
+    50,
+    53,
+    50,
+    54,
+    50,
+    55,
+    50,
+    56,
+    50,
+    57,
+    51,
+    48,
+    51,
+    49,
+    51,
+    50,
+    51,
+    51,
+    51,
+    52,
+    51,
+    53,
+    51,
+    54,
+    51,
+    55,
+    51,
+    56,
+    51,
+    57,
+    52,
+    48,
+    52,
+    49,
+    52,
+    50,
+    52,
+    51,
+    52,
+    52,
+    52,
+    53,
+    52,
+    54,
+    52,
+    55,
+    52,
+    56,
+    52,
+    57,
+    53,
+    48,
+    53,
+    49,
+    53,
+    50,
+    53,
+    51,
+    53,
+    52,
+    53,
+    53,
+    53,
+    54,
+    53,
+    55,
+    53,
+    56,
+    53,
+    57,
+    54,
+    48,
+    54,
+    49,
+    54,
+    50,
+    54,
+    51,
+    54,
+    52,
+    54,
+    53,
+    54,
+    54,
+    54,
+    55,
+    54,
+    56,
+    54,
+    57,
+    55,
+    48,
+    55,
+    49,
+    55,
+    50,
+    55,
+    51,
+    55,
+    52,
+    55,
+    53,
+    55,
+    54,
+    55,
+    55,
+    55,
+    56,
+    55,
+    57,
+    56,
+    48,
+    56,
+    49,
+    56,
+    50,
+    56,
+    51,
+    56,
+    52,
+    56,
+    53,
+    56,
+    54,
+    56,
+    55,
+    56,
+    56,
+    56,
+    57,
+    57,
+    48,
+    57,
+    49,
+    57,
+    50,
+    57,
+    51,
+    57,
+    52,
+    57,
+    53,
+    57,
+    54,
+    57,
+    55,
+    57,
+    56,
+    57,
+    57,
+]
+
+const TOP: u64 = 0x8000000000000000
+
+const FULL: u64 = 1844674407370955160
+
+pub const INFINITE: u64 = 0x7ff0000000000000
+
+pub type Style = Fixed | Exponent | General
+
+pub type Layout {
+    precision: i64,
+    width: u64,
+    left: bool,
+    zero: bool,
+    alternate: bool,
+    exact: bool,
+    sign: u8,
+    commas: bool,
+    upper: bool
+}
+
+pub type Digits {
+    negative: bool,
+    infinite: bool,
+    count: i64,
+    point: i64,
+    from: i64,
+    bytes: Inline[u8, 24]
+}
+
+const BLANK: Inline[
+    u8,
+    24,
+] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+pub const PLAIN: Layout = Layout(
+    precision: 17,
+    width: 0,
+    left: false,
+    zero: false,
+    alternate: false,
+    exact: true,
+    sign: 0,
+    commas: false,
+    upper: false,
+)
+
+fn multiply_long(a: u64, tail: u32, b: u64) -> (u64, u32) noalloc {
+    let (high, low) = int.mul_wide(a, b)
+    let (over, under) = int.mul_wide(int.widen(tail), b)
+    let (sum, carry) = int.add_carry(low, (over << 32) | (under >> 32), false)
+    (
+        if carry {
+            high + 1
+        } else {
+            high
+        },
+        int.truncate(sum >> 32)
+    )
+}
+
+fn power_of_ten(p: i64) -> (u64, u32) noalloc {
+    if p == -1 {
+        return (SCALES[13], SCALE_TAILS[13])
+    }
+    if p >= 0 && p < 27 {
+        return (POWERS[int.truncate(p)], 0)
+    }
+    let group: u64 = int.truncate(int.div_floor(p, 27) + 13)
+    let rest: u64 = int.truncate(int.rem_euclid(p, 27))
+    let scale = SCALES[group]
+    let tail = SCALE_TAILS[group]
+    if rest == 0 {
+        return (scale, tail)
+    }
+    let (x, low) = multiply_long(scale, tail, POWERS[rest])
+    if x & TOP == 0 {
+        let bit: u64 = int.widen(low >> 31)
+        return ((x << 1) | bit, (low << 1) | 1)
+    }
+    (x, low)
+}
+
+fn binary_exponent(p: i64) -> i64 noalloc {
+    (p * 108853) >> 15
+}
+
+fn decimal_exponent(p: i64) -> i64 noalloc {
+    (p * 78913) >> 18
+}
+
+pub fn scaled(d: u64, p: i64) -> f64 noalloc {
+    if p < -348 || d == 0 {
+        return 0.0
+    }
+    if p > 347 {
+        return float.from_bits64(INFINITE)
+    }
+    let zeros: i64 = int.widen(int.leading_zeros(d))
+    let bits = 64 - zeros
+    let lp = binary_exponent(p)
+    let mut e = 53 - bits - lp
+    if e > 1074 {
+        if e >= 1130 {
+            return 0.0
+        }
+        e = 1074
+    }
+    let s: u64 = int.truncate(-(e - (64 - bits) + lp + 3))
+    let (raw, raw_tail) = power_of_ten(p)
+    let power = if raw_tail != 0 {
+        raw + 1
+    } else {
+        raw
+    }
+    let tail: u64 = if raw_tail != 0 {
+        int.widen(~raw_tail)
+    } else {
+        0
+    }
+    let x = d << int.truncate(zeros)
+    let (full, low) = int.mul_wide(x, power)
+    let mut high = full
+    let middle = low >> 32
+    let mut sticky: u64 = 1
+    if high & ((1 << s) - 1) == 0 {
+        let (under, _) = int.mul_wide(x, tail << 32)
+        let other = under >> 32
+        let gap: u64 = int.wrapping_sub(middle, other) & 0xffffffff
+        sticky = if gap > 1 {
+            1
+        } else {
+            0
+        }
+        if middle < other {
+            high -= 1
+        }
+    }
+    let mut u = (high >> s) | sticky
+    if u >= (1 << 55) - 2 {
+        u = (u >> 1) | (u & 1)
+        e -= 1
+    }
+    let mut m = (u + 1 + ((u >> 2) & 1)) >> 2
+    if e <= -972 {
+        return float.from_bits64(INFINITE)
+    }
+    if m & (1 << 52) != 0 {
+        let exponent: u64 = int.truncate(1075 - e)
+        m = (m & ((1 << 52) - 1)) | (exponent << 52)
+    }
+    float.from_bits64(m)
+}
+
+fn byte(z: Bytes, i: u64) -> u8 noalloc {
+    if i < list.len(z) {
+        z[i]
+    } else {
+        0
+    }
+}
+
+pub fn is_space(b: u8) -> bool noalloc {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+pub fn is_digit(b: u8) -> bool noalloc {
+    b >= 48 && b <= 57
+}
+
+fn skip_space(z: Bytes, from: u64) -> u64 noalloc {
+    let mut i = from
+    while is_space(byte(z, i)) {
+        i += 1
+    }
+    i
+}
+
+pub const DIGIT: u32 = 1
+
+pub const POINT: u32 = 2
+
+pub const ZERO: u32 = 4
+
+pub type Number {
+    value: f64,
+    state: u32,
+    clean: bool
+}
+
+pub fn parse_real(z: Bytes) -> Number noalloc {
+    let mut i = skip_space(z, 0)
+    let mut negative = false
+    let mut s: u64 = 0
+    let mut d: i64 = 0
+    let mut state: u32 = 0
+    if byte(z, i) == b'-' {
+        negative = true
+        i += 1
+    } else if byte(z, i) == b'+' {
+        i += 1
+    }
+    while i < list.len(z) {
+        let c = int.wrapping_sub(z[i], 48)
+        if c > 9 {
+            break
+        }
+        state = state | DIGIT
+        if s < FULL {
+            s = s * 10 + int.widen(c)
+        } else {
+            state = state | 8
+            d += 1
+        }
+        i += 1
+    }
+    if byte(z, i) == b'.' {
+        i += 1
+        while i < list.len(z) {
+            let c = int.wrapping_sub(z[i], 48)
+            if c > 9 {
+                break
+            }
+            state = state | DIGIT
+            if s < FULL {
+                s = s * 10 + int.widen(c)
+                d -= 1
+            } else {
+                state = state | 8
+            }
+            i += 1
+        }
+        if state == 0 {
+            return Number(value: 0.0, state: 0, clean: false)
+        }
+        state = state | POINT
+    } else if state == 0 {
+        return Number(value: 0.0, state: 0, clean: false)
+    }
+    if byte(z, i) | 32 == b'e' {
+        let mut j = i + 1
+        let down = byte(z, j) == b'-'
+        if down || byte(z, j) == b'+' {
+            j += 1
+        }
+        if is_digit(byte(z, j)) {
+            let mut e: i64 = 0
+            while is_digit(byte(z, j)) {
+                e = if e < 10000 {
+                    e * 10 + int.widen(z[j] - 48)
+                } else {
+                    10000
+                }
+                j += 1
+            }
+            state = state | POINT
+            d += if down {
+                -e
+            } else {
+                e
+            }
+            i = j
+        }
+    }
+    let size = if s == 0 {
+        0.0
+    } else {
+        scaled(s, d)
+    }
+    if s == 0 {
+        state = state | ZERO
+    }
+    i = skip_space(z, i)
+    Number(
+        value: if negative {
+            -size
+        } else {
+            size
+        },
+        state: state,
+        clean: byte(z, i) == 0,
+    )
+}
+
+pub type Whole {
+    value: i64,
+    code: i64
+}
+
+pub fn parse_int(z: Bytes) -> Whole noalloc {
+    let mut i: u64 = 0
+    while i < list.len(z) && is_space(z[i]) {
+        i += 1
+    }
+    let negative = byte(z, i) == b'-'
+    if negative || byte(z, i) == b'+' {
+        i += 1
+    }
+    let start = i
+    while byte(z, i) == b'0' {
+        i += 1
+    }
+    let first = i
+    let mut u: u64 = 0
+    while is_digit(byte(z, i)) {
+        if i - first < 19 {
+            u = u * 10 + int.widen(z[i] - 48)
+        }
+        i += 1
+    }
+    let count = i - first
+    let extreme = if negative {
+        int.I64_MIN
+    } else {
+        int.I64_MAX
+    }
+    let mut code: i64 = if count == 0 && start == first {
+        -1
+    } else {
+        0
+    }
+    let mut j = i
+    while j < list.len(z) && is_space(z[j]) {
+        j += 1
+    }
+    if code == 0 && j < list.len(z) {
+        code = 1
+    }
+    if count > 19 {
+        return Whole(value: extreme, code: 2)
+    }
+    if u > 9223372036854775808 {
+        return Whole(value: extreme, code: 2)
+    }
+    if u == 9223372036854775808 {
+        return Whole(
+            value: extreme,
+            code: if negative {
+                code
+            } else {
+                3
+            },
+        )
+    }
+    let value: i64 = int.truncate(u)
+    Whole(
+        value: if negative {
+            -value
+        } else {
+            value
+        },
+        code: code,
+    )
+}
+
+pub fn real_to_int(x: f64) -> i64 noalloc {
+    if x < -9223372036854774784.0 {
+        return int.I64_MIN
+    }
+    if x > 9223372036854774784.0 {
+        return int.I64_MAX
+    }
+    let whole: Result[i64, FloatError] = float.to_int(x)
+    match whole {
+        Ok(v) => v,
+        Error(NaN) | Error(OutOfRange) => 0,
+    }
+}
+
+pub fn same_as_int(x: f64, i: i64) -> bool noalloc {
+    if float.eq(x, 0.0) {
+        return true
+    }
+    let back: f64 = float.from_int(i)
+    float.to_bits64(back) == float.to_bits64(x) && i >= -2251799813685248 && i < 2251799813685248
+}
+
+pub fn decode(value: f64, round: i64, most: i64) -> Digits noalloc {
+    let mut out = Digits(
+        negative: value < 0.0,
+        infinite: false,
+        count: 1,
+        point: 1,
+        from: 23,
+        bytes: BLANK,
+    )
+    let r = float.abs(value)
+    if float.eq(r, 0.0) {
+        out.bytes[23] = b'0'
+        return out
+    }
+    let raw = float.to_bits64(r)
+    let mut e: i64 = int.truncate((raw >> 52) & 0x7ff)
+    if e == 0x7ff {
+        out.infinite = true
+        return out
+    }
+    let mut v = raw & 0x000fffffffffffff
+    if e == 0 {
+        let zeros: u64 = int.widen(int.leading_zeros(v))
+        v = v << zeros
+        e = -1074 - int.truncate(zeros)
+    } else {
+        v = (v << 11) | TOP
+        e -= 1086
+    }
+    let wanted: i64 = if round <= 0 || round >= 18 {
+        18
+    } else {
+        round + 1
+    }
+    let p = wanted - 1 - decimal_exponent(e + 63)
+    let (power, _) = power_of_ten(p)
+    let (h, _) = int.mul_wide(v, power)
+    let lost = -(e + binary_exponent(p))
+    let exponent = -p
+    if wanted == 18 {
+        let k = h >> int.truncate(lost - 2)
+        v = (k + ((k << 1) & 2)) >> 1
+    } else {
+        v = h >> int.truncate(lost - 1)
+    }
+    let first = write_digits(mut out.bytes, v)
+    let mut i: i64 = int.truncate(first)
+    let mut n = 24 - i
+    out.point = n + exponent
+    let mut keep = round
+    if round <= 0 {
+        keep = out.point - round
+        if keep == 0 && out.bytes[int.truncate(i)] >= b'5' {
+            keep = 1
+            i -= 1
+            out.bytes[int.truncate(i)] = b'0'
+            n += 1
+            out.point += 1
+        }
+    }
+    if keep > 0 && (keep < n || n > most) {
+        if keep > most {
+            keep = most
+        }
+        if keep == 17 {
+            keep = shortest(out, i, n, exponent, r)
+        }
+        n = keep
+        if digit(out, i + keep) >= b'5' {
+            let mut j = keep - 1
+            loop {
+                let up = digit(out, i + j) + 1
+                if up <= b'9' {
+                    out.bytes[int.truncate(i + j)] = up
+                    break
+                }
+                out.bytes[int.truncate(i + j)] = b'0'
+                if j == 0 {
+                    i -= 1
+                    out.bytes[int.truncate(i)] = b'1'
+                    n += 1
+                    out.point += 1
+                    break
+                }
+                j -= 1
+            }
+        }
+    }
+    while n > 1 && digit(out, i + n - 1) == b'0' {
+        n -= 1
+    }
+    out.count = std.order.max(n, 0)
+    out.from = i
+    out
+}
+
+fn write_digits(mut out: Inline[u8, 24], x: u64) -> u64 noalloc {
+    let mut v = x
+    let mut i: u64 = 24
+    while v >= 10 {
+        let q = v / 100
+        let pair = (v - q * 100) << 1
+        i -= 2
+        out[i] = PAIRS[pair]
+        out[i + 1] = PAIRS[pair + 1]
+        v = q
+    }
+    if v > 0 {
+        i -= 1
+        out[i] = 48 + int.truncate(v)
+    }
+    i
+}
+
+fn digit(d: Digits, i: i64) -> u8 noalloc {
+    d.bytes[int.truncate(i)]
+}
+
+fn shortest(d: Digits, i: i64, n: i64, exponent: i64, r: f64) -> i64 noalloc {
+    let mut j: i64 = 0
+    let mut v: u64 = 0
+    if digit(d, i + 15) == b'9' && digit(d, i + 14) == b'9' {
+        j = 14
+        while j > 0 && digit(d, i + j - 1) == b'9' {
+            j -= 1
+        }
+        v = leading(d, i, j) + 1
+    } else if d.point >= n
+        || (digit(d, i + 15) == b'0' && digit(d, i + 14) == b'0' && digit(d, i + 13) == b'0') {
+        j = 13
+        while digit(d, i + j - 1) == b'0' {
+            j -= 1
+        }
+        v = leading(d, i, j)
+    } else {
+        return 17
+    }
+    if float.eq(r, scaled(v, exponent + n - j)) {
+        j + 1
+    } else {
+        17
+    }
+}
+
+fn leading(d: Digits, i: i64, count: i64) -> u64 noalloc {
+    let mut v: u64 = 0
+    for k in 0 .. count {
+        v = v * 10 + int.widen(digit(d, i + k) - 48)
+    }
+    v
+}
+
+pub fn append_real(mut out: Bytes, r: f64) {
+    append_float(mut out, r, General, PLAIN)
+}
+
+pub fn append_float(mut out: Bytes, r: f64, style: Style, layout: Layout) {
+    let mut precision = if layout.precision < 0 {
+        6
+    } else {
+        std.order.min(layout.precision, 100_000_000)
+    }
+    let round = match style {
+        Fixed => -precision,
+        Exponent => precision + 1,
+        General => {
+            if precision == 0 {
+                precision = 1
+            }
+            precision
+        },
+    }
+    let mut d = decode(
+        r,
+        round,
+        if layout.exact {
+            20
+        } else {
+            16
+        },
+    )
+    let start = list.len(out)
+    if d.infinite {
+        if !layout.zero {
+            if d.negative {
+                list.append(mut out, b"-Inf")
+            } else {
+                if layout.sign != 0 {
+                    list.push(mut out, layout.sign)
+                }
+                list.append(mut out, b"Inf")
+            }
+            pad(mut out, start, layout, false)
+            return
+        }
+        d.from = 23
+        d.bytes[23] = b'9'
+        d.point = 1000
+        d.count = 1
+    }
+    let quiet = layout.alternate && layout.sign == 0 && is_fixed(style) && d.point <= round
+    let sign = if d.negative {
+        if quiet {
+            0
+        } else {
+            b'-'
+        }
+    } else {
+        layout.sign
+    }
+    let exp = d.point - 1
+    let mut scientific = false
+    let mut strip = layout.exact
+    match style {
+        General => {
+            precision -= 1
+            strip = !layout.alternate
+            if exp < -4 || exp > precision {
+                scientific = true
+            } else {
+                precision -= exp
+            }
+        },
+        Exponent => {
+            scientific = true
+        },
+        Fixed => {},
+    }
+    let mut e2 = if scientific {
+        0
+    } else {
+        exp
+    }
+    let dot = precision > 0 || layout.alternate || layout.exact
+    if sign != 0 {
+        list.push(mut out, sign)
+    }
+    let mut j: i64 = 0
+    if e2 < 0 {
+        list.push(mut out, b'0')
+    } else {
+        if !layout.commas {
+            let n = std.order.min(e2 + 1, d.count)
+            append_digits(mut out, d, 0, n)
+            list.fill(mut out, int.truncate(e2 + 1 - n), b'0')
+            j = n
+            e2 = -1
+        }
+        while e2 >= 0 {
+            list.push(
+                mut out,
+                if j < d.count {
+                    digit(d, d.from + j)
+                } else {
+                    b'0'
+                },
+            )
+            if j < d.count {
+                j += 1
+            }
+            if layout.commas && e2 % 3 == 0 && e2 > 1 {
+                list.push(mut out, b',')
+            }
+            e2 -= 1
+        }
+    }
+    if dot {
+        list.push(mut out, b'.')
+    }
+    if e2 < -1 && precision > 0 {
+        let n = std.order.min(-1 - e2, precision)
+        list.fill(mut out, int.truncate(n), b'0')
+        precision -= n
+    }
+    if precision > 0 && j < d.count {
+        let n = std.order.min(precision, d.count - j)
+        append_digits(mut out, d, j, n)
+        precision -= n
+    }
+    if precision > 0 && !strip {
+        list.fill(mut out, int.truncate(precision), b'0')
+    }
+    if strip && dot {
+        while out[list.len(out) - 1] == b'0' {
+            list.truncate(mut out, list.len(out) - 1)
+        }
+        if out[list.len(out) - 1] == b'.' {
+            if layout.exact {
+                list.push(mut out, b'0')
+            } else {
+                list.truncate(mut out, list.len(out) - 1)
+            }
+        }
+    }
+    if scientific {
+        list.push(
+            mut out,
+            if layout.upper {
+                b'E'
+            } else {
+                b'e'
+            },
+        )
+        list.push(
+            mut out,
+            if exp < 0 {
+                b'-'
+            } else {
+                b'+'
+            },
+        )
+        let size: u64 = int.unsigned_abs(exp)
+        if size >= 100 {
+            list.push(mut out, int.truncate(48 + size / 100))
+        }
+        list.push(mut out, int.truncate(48 + size % 100 / 10))
+        list.push(mut out, int.truncate(48 + size % 10))
+    }
+    pad(mut out, start, layout, sign != 0)
+}
+
+fn append_digits(mut out: Bytes, d: Digits, skip: i64, count: i64) {
+    let from: u64 = int.truncate(d.from + skip)
+    append_part(mut out, d.bytes, from, from + int.truncate(count))
+}
+
+fn append_part(mut out: Bytes, digits: Inline[u8, 24], from: u64, to: u64) {
+    if !bytebuf.append_inline(mut out, digits, from, to) {
+        for i in from .. to {
+            list.push(mut out, digits[i])
+        }
+    }
+}
+
+fn is_fixed(style: Style) -> bool noalloc {
+    match style {
+        Fixed => true,
+        Exponent | General => false,
+    }
+}
+
+pub fn pad(mut out: Bytes, start: u64, layout: Layout, signed: bool) {
+    let len = list.len(out) - start
+    if len >= layout.width {
+        return
+    }
+    let gap = layout.width - len
+    if layout.left {
+        list.fill(mut out, gap, b' ')
+        return
+    }
+    let zero = layout.zero
+    list.fill(mut out, gap, b' ')
+    let from = if zero && signed {
+        start + 1
+    } else {
+        start
+    }
+    list.copy_within(mut out, from, from + gap, start + len - from)
+    list.fill_slice(
+        mut out,
+        from,
+        gap,
+        if zero {
+            b'0'
+        } else {
+            b' '
+        },
+    )
+}
+
+pub fn append_int(mut out: Bytes, x: i64) {
+    if x < 0 {
+        list.push(mut out, b'-')
+    }
+    append_unsigned(mut out, int.unsigned_abs(x))
+}
+
+pub fn append_unsigned(mut out: Bytes, x: u64) {
+    if x < 10 {
+        list.push(mut out, 48 + int.truncate(x))
+        return
+    }
+    let mut digits = BLANK
+    let i = write_digits(mut digits, x)
+    append_part(mut out, digits, i, 24)
+}

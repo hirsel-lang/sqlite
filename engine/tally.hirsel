@@ -1,0 +1,180 @@
+pub const APPROXIMATE: u32 = 1
+
+pub const OVERFLOW: u32 = 2
+
+pub type Count {
+    rows: u64,
+    whole: i64,
+    real: f64,
+    error: f64,
+    best: record.Reg,
+    flags: u32,
+    buffer: u32
+}
+
+pub type Tally {
+    width: u64,
+    counts: List[Count],
+    buffers: List[Bytes]
+}
+
+pub const FRESH: Count = Count(
+    rows: 0,
+    whole: 0,
+    real: 0.0,
+    error: 0.0,
+    best: record.EMPTY,
+    flags: 0,
+    buffer: 0xffff_ffff,
+)
+
+pub fn tally(width: u64) -> Tally {
+    Tally(width: width, counts: list.new(), buffers: list.new())
+}
+
+pub fn clear(mut t: Tally) {
+    list.clear(mut t.counts)
+    list.clear(mut t.buffers)
+}
+
+pub fn grow(mut t: Tally) {
+    list.fill(mut t.counts, t.width, FRESH)
+}
+
+fn step(mut c: Count, r: f64) noalloc {
+    let s = c.real
+    let t = s + r
+    if float.abs(s) > float.abs(r) {
+        c.error += (s - t) + r
+    } else {
+        c.error += (r - t) + s
+    }
+    c.real = t
+}
+
+fn step_whole(mut c: Count, x: i64) noalloc {
+    if x <= -4503599627370496 || x >= 4503599627370496 {
+        let small = x % 16384
+        step(mut c, float.from_int(x - small))
+        step(mut c, float.from_int(small))
+    } else {
+        step(mut c, float.from_int(x))
+    }
+}
+
+fn begin(mut c: Count) noalloc {
+    let x = c.whole
+    c.flags = c.flags | APPROXIMATE
+    if x <= -4503599627370496 || x >= 4503599627370496 {
+        let small = x % 16384
+        c.real = float.from_int(x - small)
+        c.error = float.from_int(small)
+    } else {
+        c.real = float.from_int(x)
+        c.error = 0.0
+    }
+}
+
+pub fn add_whole(mut c: Count, x: i64) noalloc {
+    c.rows += 1
+    if c.flags & APPROXIMATE != 0 {
+        step_whole(mut c, x)
+        return
+    }
+    let sum = int.wrapping_add(c.whole, x)
+    if (c.whole ^ sum) & (x ^ sum) < 0 {
+        c.flags = c.flags | OVERFLOW
+        begin(mut c)
+        step_whole(mut c, x)
+        return
+    }
+    c.whole = sum
+}
+
+pub fn add_real(mut c: Count, x: f64) noalloc {
+    c.rows += 1
+    if c.flags & APPROXIMATE == 0 {
+        begin(mut c)
+    } else {
+        c.flags = c.flags & APPROXIMATE
+    }
+    step(mut c, x)
+}
+
+fn total(c: Count) -> f64 noalloc {
+    if c.flags & APPROXIMATE == 0 {
+        return float.from_int(c.whole)
+    }
+    if float.is_finite(c.error) {
+        c.real + c.error
+    } else {
+        c.real
+    }
+}
+
+pub fn result(c: Count, f: ast.Function) -> Result[record.Reg, pager.Fault] noalloc {
+    if f == Count {
+        return Ok(record.integer(int.truncate(c.rows)))
+    }
+    if f == Total {
+        return Ok(record.real(total(c)))
+    }
+    if c.rows == 0 {
+        return Ok(record.EMPTY)
+    }
+    if f == Avg {
+        let n: f64 = float.from_int(c.rows)
+        return Ok(record.real(total(c) / n))
+    }
+    if c.flags & APPROXIMATE == 0 {
+        return Ok(record.integer(c.whole))
+    }
+    if c.flags & OVERFLOW != 0 {
+        return Error(IntegerOverflow)
+    }
+    Ok(record.real(total(c)))
+}
+
+pub fn buffer(mut t: Tally, at: u64) -> u64 {
+    if t.counts[at].buffer == 0xffff_ffff {
+        t.counts[at].buffer = ast.size(t.buffers)
+        list.push(mut t.buffers, list.new())
+    }
+    int.widen(t.counts[at].buffer)
+}
+
+pub fn better(
+    t: Tally,
+    at: u64,
+    r: record.Reg,
+    source: Bytes,
+    collation: u32,
+    is_max: bool,
+) -> bool noalloc {
+    let c = t.counts[at]
+    if c.rows == 0 {
+        return true
+    }
+    let found = if c.best.tag >= record.TEXT {
+        record.order(c.best, t.buffers[int.widen(c.buffer)], r, source, collation)
+    } else {
+        record.order(c.best, source, r, source, collation)
+    }
+    match found {
+        Less => is_max,
+        Greater => !is_max,
+        Equal => false,
+    }
+}
+
+pub fn keep(mut t: Tally, at: u64, r: record.Reg, source: Bytes) {
+    t.counts[at].rows += 1
+    let mut x = r
+    if r.tag >= record.TEXT {
+        let k = buffer(mut t, at)
+        list.clear(mut t.buffers[k])
+        list.append(mut t.buffers[k], list.slice(source, r.bits, r.bits + int.widen(r.len)))
+        x.bits = 0
+    }
+    t.counts[at].best = x
+}
