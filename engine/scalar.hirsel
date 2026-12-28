@@ -351,6 +351,15 @@ pub fn write(mem: Bytes, r: record.Reg, mut out: Bytes) {
     }
 }
 
+// The text of a number, or nothing for a value whose own bytes serve.
+fn number_text(r: record.Reg) -> Bytes {
+    let mut out: Bytes = list.new()
+    if r.tag < record.TEXT {
+        value.append_text(mut out, r)
+    }
+    take out
+}
+
 fn finish(out: Bytes, tag: u32) -> record.Reg noalloc {
     record.Reg(tag: tag, len: ast.size(out), bits: 0)
 }
@@ -364,11 +373,7 @@ fn give(mem: Bytes, r: record.Reg, mut out: Bytes) -> record.Reg {
 }
 
 fn until_nul(z: Bytes) -> u64 noalloc {
-    let mut n: u64 = 0
-    while n < list.len(z) && z[n] != 0 {
-        n += 1
-    }
-    n
+    option.unwrap_or(list.find_byte(z, 0, list.len(z), 0), list.len(z))
 }
 
 fn ascii_prefix(z: Bytes) -> u64 noalloc {
@@ -436,8 +441,12 @@ fn substring(args: List[record.Reg], mem: Bytes, mut out: Bytes) -> record.Reg {
         }
         count = whole(mem, args[2])
     }
-    let mut z: Bytes = list.new()
-    write(mem, subject, mut z)
+    let z_text = number_text(subject)
+    let z = if subject.tag < record.TEXT {
+        view z_text
+    } else {
+        body(mem, subject)
+    }
     let size: i64 = int.truncate(
         if is_blob {
             list.len(z)
@@ -480,18 +489,29 @@ fn substring(args: List[record.Reg], mem: Bytes, mut out: Bytes) -> record.Reg {
         list.append(mut out, list.slice(z, int.truncate(from), int.truncate(from + count)))
         return finish(out, record.BLOB)
     }
-    let mut i: u64 = 0
-    while from > 0 && at(z, i) != 0 {
-        i = next_rune(z, i)
-        from -= 1
-    }
-    let mut j = i
-    while count > 0 && at(z, j) != 0 {
-        j = next_rune(z, j)
-        count -= 1
-    }
+    let i = after_runes(z, 0, from)
+    let j = after_runes(z, i, count)
     list.append(mut out, list.slice(z, i, j))
     finish(out, record.TEXT)
+}
+
+// The offset after `count` runes from `from`, or of the NUL or end before that.
+fn after_runes(z: Bytes, from: u64, count: i64) -> u64 noalloc {
+    let mut i = from
+    let mut left = count
+    while left >= 8 && i + 8 <= list.len(z) {
+        let word: u64 = list.word_be(z, i)
+        if (word & ~LOW_BITS) | zeros(word) != 0 {
+            break
+        }
+        i += 8
+        left -= 8
+    }
+    while left > 0 && at(z, i) != 0 {
+        i = next_rune(z, i)
+        left -= 1
+    }
+    i
 }
 
 fn next_rune(z: Bytes, from: u64) -> u64 noalloc {
@@ -509,27 +529,49 @@ fn position(args: List[record.Reg], mem: Bytes) -> record.Reg {
         return record.EMPTY
     }
     let raw = args[0].tag == record.BLOB && args[1].tag == record.BLOB
-    let mut hay: Bytes = list.new()
-    let mut needle: Bytes = list.new()
-    write(mem, args[0], mut hay)
-    write(mem, args[1], mut needle)
-    let n = list.len(needle)
-    let mut i: u64 = 0
-    let mut count: i64 = 1
-    if n == 0 {
+    let hay_text = number_text(args[0])
+    let hay = if args[0].tag < record.TEXT {
+        view hay_text
+    } else {
+        body(mem, args[0])
+    }
+    let needle_text = number_text(args[1])
+    let needle = if args[1].tag < record.TEXT {
+        view needle_text
+    } else {
+        body(mem, args[1])
+    }
+    if list.is_empty(needle) {
         return record.integer(1)
     }
-    while i + n <= list.len(hay) {
-        if bytes_same(list.slice(hay, i, i + n), needle) {
-            return record.integer(count)
+    let mut from: u64 = 0
+    while let Some(hit) = list.find_bytes(hay, from, needle) {
+        if raw || hit == 0 {
+            return record.integer(int.truncate(hit + 1))
         }
-        count += 1
-        i += 1
-        while !raw && at(hay, i) & 0xc0 == 0x80 {
-            i += 1
+        if hay[hit] & 0xc0 != 0x80 {
+            return record.integer(int.truncate(leads(list.slice(hay, 1, hit + 1)) + 1))
         }
+        from = hit + 1
     }
     record.integer(0)
+}
+
+// The bytes that do not continue a rune.
+fn leads(z: Bytes) -> u64 noalloc {
+    let mut n = list.len(z)
+    let mut i: u64 = 0
+    while i + 8 <= list.len(z) {
+        let word: u64 = list.word_be(z, i)
+        n -= int.widen(int.count_ones(word & ~(word << 1) & ~LOW_BITS))
+        i += 8
+    }
+    for x in list.slice(z, i, list.len(z)) {
+        if x & 0xc0 == 0x80 {
+            n -= 1
+        }
+    }
+    n
 }
 
 fn bytes_same(a: Bytes, b: Bytes) -> bool noalloc {
@@ -549,8 +591,12 @@ fn trimmed(
     if args[0].tag == record.NULL {
         return record.EMPTY
     }
-    let mut z: Bytes = list.new()
-    write(mem, args[0], mut z)
+    let z_text = number_text(args[0])
+    let z = if args[0].tag < record.TEXT {
+        view z_text
+    } else {
+        body(mem, args[0])
+    }
     let mut set: Bytes = [32]
     if list.len(args) == 2 {
         if args[1].tag == record.NULL {
@@ -603,11 +649,18 @@ fn replaced(args: List[record.Reg], mem: Bytes, mut out: Bytes) -> record.Reg {
     if args[0].tag == record.NULL || args[1].tag == record.NULL {
         return record.EMPTY
     }
-    let mut z: Bytes = list.new()
-    let mut old: Bytes = list.new()
-    let mut new: Bytes = list.new()
-    write(mem, args[0], mut z)
-    write(mem, args[1], mut old)
+    let z_text = number_text(args[0])
+    let z = if args[0].tag < record.TEXT {
+        view z_text
+    } else {
+        body(mem, args[0])
+    }
+    let old_text = number_text(args[1])
+    let old = if args[1].tag < record.TEXT {
+        view old_text
+    } else {
+        body(mem, args[1])
+    }
     if at(old, 0) == 0 {
         list.append(mut out, z)
         return finish(out, record.TEXT)
@@ -615,18 +668,19 @@ fn replaced(args: List[record.Reg], mem: Bytes, mut out: Bytes) -> record.Reg {
     if args[2].tag == record.NULL {
         return record.EMPTY
     }
-    write(mem, args[2], mut new)
-    let n = list.len(old)
-    let mut i: u64 = 0
-    while i < list.len(z) {
-        if i + n <= list.len(z) && bytes_same(list.slice(z, i, i + n), old) {
-            list.append(mut out, new)
-            i += n
-        } else {
-            list.push(mut out, z[i])
-            i += 1
-        }
+    let new_text = number_text(args[2])
+    let new = if args[2].tag < record.TEXT {
+        view new_text
+    } else {
+        body(mem, args[2])
     }
+    let mut from: u64 = 0
+    while let Some(hit) = list.find_bytes(z, from, old) {
+        list.append(mut out, list.slice(z, from, hit))
+        list.append(mut out, new)
+        from = hit + list.len(old)
+    }
+    list.append(mut out, list.slice(z, from, list.len(z)))
     finish(out, record.TEXT)
 }
 
@@ -1005,8 +1059,9 @@ fn format(args: List[record.Reg], mem: Bytes, mut out: Bytes) {
     let mut z: Bytes = list.new()
     while at(f, i) != 0 {
         if f[i] != b'%' {
-            list.push(mut out, f[i])
-            i += 1
+            let end = option.unwrap_or(list.find_byte(f, i, list.len(f), b'%'), list.len(f))
+            list.append(mut out, list.slice(f, i, end))
+            i = end
             continue
         }
         i += 1
@@ -1275,6 +1330,31 @@ fn escape(d: Directive, c: u8, given: bool, mut z: Bytes, mut out: Bytes) {
     append_padded(made, d.width, d.left, d.exact, mut out)
 }
 
+// `x` in decimal, with at least `precision` digits.
+fn plain(d: Directive, sign: u8, x: u64, precision: i64, mut out: Bytes) {
+    let digits: i64 = int.widen(option.unwrap_or(int.ilog10(x), 0)) + 1
+    let zeros = std.order.max(precision - digits, 0)
+    let used = zeros
+        + digits
+        + if sign != 0 {
+            1
+        } else {
+            0
+        }
+    let gap: u64 = int.truncate(std.order.max(d.width - used, 0))
+    if !d.left {
+        list.fill(mut out, gap, b' ')
+    }
+    if sign != 0 {
+        list.push(mut out, sign)
+    }
+    list.fill(mut out, int.truncate(zeros), b'0')
+    number.append_unsigned(mut out, x)
+    if d.left {
+        list.fill(mut out, gap, b' ')
+    }
+}
+
 fn integer(d: Directive, c: u8, x: i64, mut out: Bytes) {
     let signed = c == b'd' || c == b'i' || c == b'r'
     let mut left: u64 = int.truncate(x)
@@ -1303,6 +1383,11 @@ fn integer(d: Directive, c: u8, x: i64, mut out: Bytes) {
         }
     if d.zero && precision < room {
         precision = room
+    }
+    let grouped = d.commas && (c == b'd' || c == b'i' || c == b'u')
+    if base == 10 && c != b'r' && !grouped {
+        plain(d, sign, left, precision, mut out)
+        return
     }
     let mut back: Bytes = list.new()
     if c == b'r' {
@@ -1349,7 +1434,6 @@ fn integer(d: Directive, c: u8, x: i64, mut out: Bytes) {
             list.append(mut z, b"0")
         }
     }
-    let grouped = d.commas && (c == b'd' || c == b'i' || c == b'u')
     let mut k = list.len(back)
     while k > 0 {
         k -= 1
