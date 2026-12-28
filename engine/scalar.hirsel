@@ -1366,12 +1366,10 @@ fn integer(d: Directive, c: u8, x: i64, mut out: Bytes) {
             sign = b'-'
         }
     }
-    let base: u64 = if c == b'x' || c == b'X' || c == b'p' {
-        16
-    } else if c == b'o' {
-        8
-    } else {
-        10
+    let base: u64 = match c {
+        b'x' | b'X' | b'p' => 16,
+        b'o' => 8,
+        _ => 10,
     }
     let nonzero = left != 0
     let mut precision = d.precision
@@ -1426,12 +1424,11 @@ fn integer(d: Directive, c: u8, x: i64, mut out: Bytes) {
         list.push(mut z, sign)
     }
     if d.alternate && nonzero {
-        if c == b'x' || c == b'p' {
-            list.append(mut z, b"0x")
-        } else if c == b'X' {
-            list.append(mut z, b"0X")
-        } else if c == b'o' {
-            list.append(mut z, b"0")
+        match c {
+            b'x' | b'p' => list.append(mut z, b"0x"),
+            b'X' => list.append(mut z, b"0X"),
+            b'o' => list.append(mut z, b"0"),
+            _ => {},
         }
     }
     let mut k = list.len(back)
