@@ -734,33 +734,45 @@ fn hex_blob(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
     Ok(ast.add(mut p.tree, Blob(at: at, len: len)))
 }
 
-fn variable(mut p: Parser, t: lex.Token) -> u32 {
+const MOST_PARAMS: u32 = 32766
+
+fn variable(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
     let from: u64 = int.widen(t.at)
     let end: u64 = int.widen(t.end)
     if p.sql[from] == b'?' {
         let index = if end == from + 1 {
             p.tree.params + 1
         } else {
-            int.truncate(number.parse_int(list.slice(p.sql, from + 1, end)).value)
+            let stated = number.parse_int(list.slice(p.sql, from + 1, end)).value
+            if stated < 1 || stated > int.widen(MOST_PARAMS) {
+                return Error(Syntax(at: t.at))
+            }
+            int.truncate(stated)
+        }
+        if index > MOST_PARAMS {
+            return Error(Syntax(at: t.at))
         }
         while p.tree.params < index {
             p.tree.params += 1
             list.push(mut p.tree.param_names, ast.NONE)
         }
-        return ast.add(mut p.tree, Param(index: index - 1))
+        return Ok(ast.add(mut p.tree, Param(index: index - 1)))
     }
     for i in 0 .. list.len(p.tree.param_names) {
         let id = p.tree.param_names[i]
         if id != ast.NONE
             && list.compare_bytes(ast.name(p.tree, id), list.slice(p.sql, from, end)) == Equal {
-            return ast.add(mut p.tree, Param(index: int.truncate(i)))
+            return Ok(ast.add(mut p.tree, Param(index: int.truncate(i))))
         }
+    }
+    if p.tree.params == MOST_PARAMS {
+        return Error(Syntax(at: t.at))
     }
     let id = ast.intern(mut p.tree, list.slice(p.sql, from, end))
     list.push(mut p.tree.param_names, id)
     p.tree.params += 1
     let last = p.tree.params - 1
-    ast.add(mut p.tree, Param(index: last))
+    Ok(ast.add(mut p.tree, Param(index: last)))
 }
 
 fn operand(mut p: Parser) -> Result[u32, pager.Fault] {
@@ -781,7 +793,7 @@ fn operand(mut p: Parser) -> Result[u32, pager.Fault] {
         },
         Variable => {
             advance(mut p)
-            Ok(variable(mut p, t))
+            variable(mut p, t)
         },
         Mark => marked(mut p, t),
         Name => worded(mut p, t),

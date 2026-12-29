@@ -4432,3 +4432,71 @@ pub const PLANNED: String =
     #|0
     #|-1
     #|
+    #|statement error
+    #|SELECT ?0
+    #|
+    #|statement error
+    #|SELECT ?32767
+    #|
+    #|statement error
+    #|SELECT ?4294967296
+    #|
+    #|statement error
+    #|SELECT ?4294967297
+    #|
+    #|statement error
+    #|SELECT ?32766 + ?
+    #|
+    #|query I nosort
+    #|SELECT ?32766 IS NULL
+    #|----
+    #|1
+    #|
+    #|statement ok
+    #|CREATE TABLE ia(a, b, c)
+    #|
+    #|statement ok
+    #|CREATE INDEX iac ON ia(c)
+    #|
+    #|statement ok
+    #|INSERT INTO ia VALUES (1, 2, 30), (4, 5, 20)
+    #|
+    #|query I nosort
+    #|SELECT a FROM ia INDEXED BY iac
+    #|----
+    #|4
+    #|1
+    #|
+    #|statement ok
+    #|CREATE TABLE iw(a INTEGER PRIMARY KEY DESC, b) WITHOUT ROWID
+    #|
+    #|statement ok
+    #|INSERT INTO iw VALUES (1, 10), (2, 20)
+    #|
+    #|query II nosort
+    #|SELECT a, b FROM iw NOT INDEXED
+    #|----
+    #|2
+    #|20
+    #|1
+    #|10
+    #|
+    #|query I nosort
+    #|SELECT b FROM iw NOT INDEXED WHERE a = 1
+    #|----
+    #|10
+    #|
+    #|statement error
+    #|SELECT (SELECT count(iw.b + sum(ia.a)) FROM iw) FROM ia
+    #|
+    #|statement error
+    #|SELECT (SELECT sum(iw.b) FILTER (WHERE sum(ia.a) > 0) FROM iw) FROM ia
+    #|
+    #|statement error
+    #|SELECT group_concat(DISTINCT a, b) FROM ia
+    #|
+    #|query I nosort
+    #|SELECT (SELECT (SELECT sum(iw.b) FROM ia y) FROM iw WHERE count(x.a) > 0) FROM ia x
+    #|----
+    #|30
+    #|

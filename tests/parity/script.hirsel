@@ -250,7 +250,8 @@ pub fn run(
         }
         let _ = list.pop(mut sql)
         let sql_text = string_of(sql)
-        if !query {
+        let refused = !query && is(head, w, 1, b"error") && list.starts_with(sql, b"SELECT")
+        if !query && !refused {
             tally.statements += 1
             if !open {
                 result.unwrap(sqlite.exec(mut p.c, "BEGIN"))
@@ -270,6 +271,25 @@ pub fn run(
             open = false
         }
         tally.queries += 1
+        if refused {
+            let ours = match peer.renew(mut p) {
+                Ok(_) => peer.collect(mut p.e, sql, mut rows),
+                Error(e) => Error(e),
+            }
+            match ours {
+                Ok(_) => {
+                    tally.unexpected += 1
+                    if tally.unexpected <= most {
+                        string.push(mut log, "\(file):\(number) not refused\n    \(sql_text)\n")
+                    }
+                },
+                Error(_) => {
+                    tally.same += 1
+                    tally.expected += 1
+                },
+            }
+            continue
+        }
         match peer.compare(mut p, sql_text, mut rows) {
             Same => {
                 tally.same += 1

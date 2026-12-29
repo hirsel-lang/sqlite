@@ -5,7 +5,7 @@ type Scope {
     items_len: u32,
     aliases: bool,
     filtering: bool,
-    // In the WHERE or ON clause of a query that has no aggregate of its own.
+    // In an aggregate, or in the WHERE or ON clause of a query that has none of its own.
     plain: bool,
     // Aggregates of this query that stand inside its subqueries.
     hoisted: u32
@@ -439,10 +439,15 @@ fn expression(
             }
             t.calls[int.widen(call)].function = f
             if is_aggregate(t.calls[int.widen(call)]) {
+                if c.distinct && c.len != 1 {
+                    return Error(Misuse)
+                }
                 let mut nested: u32 = 0
                 let before = hoisted(r)
+                let was = closed(mut r, true)
                 many(mut t, s, mut r, c.at, c.len, mut nested)?
                 expression(mut t, s, mut r, c.filter, mut nested)?
+                let _ = closed(mut r, was)
                 if nested > 0 || hoisted(r) != before {
                     return Error(Misuse)
                 }
@@ -492,6 +497,15 @@ fn many(
         expression(mut t, s, mut r, id, mut aggregates)?
     }
     Ok(())
+}
+
+// Sets whether an aggregate may not stand here, and returns what was set before.
+fn closed(mut r: Resolver, now: bool) -> bool noalloc {
+    let n = list.len(r.scopes)
+    if n == 0 {
+        return false
+    }
+    core.replace(mut r.scopes[n - 1].plain, now)
 }
 
 fn hoisted(r: Resolver) -> u32 noalloc {
@@ -1287,7 +1301,7 @@ fn core(
     }
     r.scopes[top].aliases = true
     r.scopes[top].filtering = true
-    r.scopes[top].plain = aggregates == 0 && c.group_len == 0
+    r.scopes[top].plain = !c.aggregate
     let mut none: u32 = 0
     let before = r.scopes[top].hoisted
     for i in 0u32 .. c.from_len {
