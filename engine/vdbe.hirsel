@@ -938,8 +938,18 @@ fn like(mem: Bytes, mut vm: Machine, how: u32, pair: u32, d: u32) -> Result[(), 
             return Ok(())
         }
         let mut z: Bytes = list.new()
-        append_bytes(mem, vm.heaps, e, mut z)
-        let Some(c) = scalar.escape_of(z) else {
+        let space = e.bits >> 48
+        let from = e.bits & LOW
+        let to = from + int.widen(e.len)
+        let escape = if e.tag < record.TEXT {
+            value.append_text(mut z, e)
+            scalar.escape_of(z)
+        } else if space == 0 {
+            scalar.escape_of(list.slice(mem, from, to))
+        } else {
+            scalar.escape_of(list.slice(vm.heaps[space], from, to))
+        }
+        let Some(c) = escape else {
             return Error(BadFunctionArgument)
         }
         pattern = scalar.escaping(pattern, c)
