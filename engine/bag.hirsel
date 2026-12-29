@@ -366,55 +366,122 @@ pub fn sort(mut b: Bag, text: Bytes) {
         }
         return
     }
-    let mut whole = true
     for i in 0 .. b.rows {
-        if b.cells[i * b.width].tag != record.INTEGER {
-            whole = false
-            break
-        }
+        list.push(mut b.order, int.truncate(i))
     }
-    let down = b.fields[0].descending
     let mut keys: List[Ranked] = list.with_capacity(b.rows)
-    for i in 0 .. b.rows {
-        let r = b.cells[i * b.width]
-        let x = if whole {
-            r.bits ^ (1u64 << 63)
-        } else {
-            prefix(r, text, b.fields[0].collation)
+    let mut run: List[u32] = list.new()
+    let mut groups: List[Group] = [Group(from: 0, to: b.rows, field: 0, skip: 0)]
+    while let Some(g) = list.pop(mut groups) {
+        let f = b.fields[g.field]
+        let kind = b.cells[int.widen(b.order[g.from]) * b.width + g.field].tag
+        let mut same = true
+        for row in list.slice(b.order, g.from, g.to) {
+            if b.cells[int.widen(row) * b.width + g.field].tag != kind {
+                same = false
+                break
+            }
         }
-        list.push(
-            mut keys,
-            Ranked(
-                key: if down {
-                    ~x
+        let whole = same && kind == record.INTEGER
+        let plain = same
+            && (kind == record.BLOB || (kind == record.TEXT && f.collation == record.BINARY))
+        list.clear(mut keys)
+        for row in list.slice(b.order, g.from, g.to) {
+            let r = b.cells[int.widen(row) * b.width + g.field]
+            let x = if whole {
+                r.bits ^ (1u64 << 63)
+            } else if plain {
+                eight(list.slice(text, r.bits + g.skip, r.bits + int.widen(r.len)))
+            } else {
+                prefix(r, text, f.collation)
+            }
+            list.push(
+                mut keys,
+                Ranked(
+                    key: if f.descending {
+                        ~x
+                    } else {
+                        x
+                    },
+                    row: int.widen(row),
+                ),
+            )
+        }
+        rank(mut keys)
+        for k in 0 .. list.len(keys) {
+            b.order[g.from + k] = int.truncate(keys[k].row)
+        }
+        if whole && g.field + 1 == list.len(b.fields) {
+            continue
+        }
+        let mut from: u64 = 0
+        while from < list.len(keys) {
+            let mut to = from + 1
+            while to < list.len(keys) && keys[to].key == keys[from].key {
+                to += 1
+            }
+            if to - from > 1 {
+                let next = after_tie(b, g, g.from + from, g.from + to, whole, plain)
+                if next.field == list.len(b.fields) {
+                    from = to
+                    continue
+                }
+                if to - from >= 64 && (next.field > g.field || next.skip > g.skip) {
+                    list.push(mut groups, next)
                 } else {
-                    x
-                },
-                row: i,
-            ),
-        )
-    }
-    rank(mut keys)
-    for k in keys {
-        list.push(mut b.order, int.truncate(k.row))
-    }
-    if whole && list.len(b.fields) == 1 {
-        return
-    }
-    let mut from: u64 = 0
-    while from < b.rows {
-        let mut to = from + 1
-        while to < b.rows && keys[to].key == keys[from].key {
-            to += 1
+                    list.clear(mut run)
+                    list.append(mut run, list.slice(b.order, next.from, next.to))
+                    sort_run(b, text, mut run, next.field)
+                    list.copy_from_slice(mut b.order, next.from, run)
+                }
+            }
+            from = to
         }
-        if to - from > 1 {
-            let mut run: List[u32] = list.new()
-            list.append(mut run, list.slice(b.order, from, to))
-            sort_run(b, text, mut run, 0)
-            list.copy_from_slice(mut b.order, from, run)
-        }
-        from = to
     }
+}
+
+// Rows of `order` that are equal before `field` and in its first `skip` bytes.
+type Group {
+    from: u64,
+    to: u64,
+    field: u64,
+    skip: u64
+}
+
+// What is left to compare in rows whose keys in `g` are equal.
+fn after_tie(b: Bag, g: Group, from: u64, to: u64, whole: bool, plain: bool) -> Group noalloc {
+    let mut least = 0xffffffffu32
+    let mut most = 0u32
+    if plain {
+        for row in list.slice(b.order, from, to) {
+            let n = b.cells[int.widen(row) * b.width + g.field].len
+            least = order.min(least, n)
+            most = order.max(most, n)
+        }
+    }
+    let seen = g.skip + 8
+    if whole || (plain && least == most && int.widen(most) <= seen) {
+        Group(from: from, to: to, field: g.field + 1, skip: 0)
+    } else if plain && int.widen(least) >= seen && seen <= 256 {
+        Group(from: from, to: to, field: g.field, skip: seen)
+    } else {
+        Group(from: from, to: to, field: g.field, skip: g.skip)
+    }
+}
+
+// The first eight bytes, with zeros after the end.
+fn eight(z: Bytes) -> u64 noalloc {
+    if list.len(z) >= 8 {
+        return list.word_be(z, 0)
+    }
+    let mut x: u64 = 0
+    for i in 0u64 .. 8 {
+        x = x << 8
+        if i < list.len(z) {
+            x = x | int.widen(z[i])
+        }
+    }
+    x
 }
 
 type Ranked {
