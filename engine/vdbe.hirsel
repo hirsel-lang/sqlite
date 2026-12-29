@@ -628,6 +628,18 @@ fn same_text_with(
 
 type Math: key = Plus | Minus | Times | Over | Modulo
 
+// The real value of `x`, whose number is `p`. The text -0 is a negative zero, which `p` isn't.
+fn real_of(mem: Bytes, heaps: List[Bytes], x: record.Reg, p: record.Reg) -> f64 noalloc {
+    if x.tag >= record.TEXT && p.bits == 0 {
+        return as_real(mem, heaps, x)
+    }
+    if p.tag == record.REAL {
+        record.as_real(p)
+    } else {
+        float.from_int(record.as_integer(p))
+    }
+}
+
 fn compute(
     mem: Bytes,
     heaps: List[Bytes],
@@ -681,8 +693,8 @@ fn compute(
             },
         }
     }
-    let a = as_real(mem, heaps, x)
-    let b = as_real(mem, heaps, y)
+    let a = real_of(mem, heaps, x, p)
+    let b = real_of(mem, heaps, y, q)
     match op {
         Plus => record.real(a + b),
         Minus => record.real(a - b),
