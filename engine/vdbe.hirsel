@@ -943,16 +943,21 @@ fn call(
 fn resembles(
     mem: Bytes,
     heaps: List[Bytes],
+    mut scratch: Bytes,
     a: record.Reg,
     b: record.Reg,
     how: scalar.Pattern,
 ) -> bool {
     if a.tag < record.TEXT || b.tag < record.TEXT {
-        let mut x: Bytes = list.new()
-        let mut y: Bytes = list.new()
-        append_bytes(mem, heaps, a, mut x)
-        append_bytes(mem, heaps, b, mut y)
-        return scalar.matches(x, y, how)
+        list.clear(mut scratch)
+        append_bytes(mem, heaps, a, mut scratch)
+        let n = list.len(scratch)
+        append_bytes(mem, heaps, b, mut scratch)
+        return scalar.matches(
+            list.slice(scratch, 0, n),
+            list.slice(scratch, n, list.len(scratch)),
+            how,
+        )
     }
     let from = a.bits & LOW
     let to = from + int.widen(a.len)
@@ -1017,7 +1022,7 @@ fn like(mem: Bytes, mut vm: Machine, how: u32, pair: u32, d: u32) -> Result[(), 
         return Ok(())
     }
     vm.regs[at(d)] = record.integer(
-        if resembles(mem, vm.heaps, a, b, pattern) {
+        if resembles(mem, vm.heaps, mut vm.scratch, a, b, pattern) {
             1
         } else {
             0
