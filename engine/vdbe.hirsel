@@ -836,7 +836,22 @@ fn cast(mem: Bytes, mut vm: Machine, from: u32, kind: u32, d: u32) {
     }
 }
 
-fn gather(mem: Bytes, mut vm: Machine, lists: List[u32], from: u32, len: u32) {
+/// Puts registers into vm.row. True if every text and blob among them stands in a page, so that the
+/// row points into mem; otherwise they are copied and it points into vm.scratch.
+fn gather(mem: Bytes, mut vm: Machine, lists: List[u32], from: u32, len: u32) -> bool {
+    list.clear(mut vm.row)
+    for i in at(from) .. at(from + len) {
+        let r = vm.regs[at(lists[i])]
+        if r.tag >= record.TEXT && r.bits >> 48 != 0 {
+            copy_row(mem, mut vm, lists, from, len)
+            return false
+        }
+        list.push(mut vm.row, r)
+    }
+    true
+}
+
+fn copy_row(mem: Bytes, mut vm: Machine, lists: List[u32], from: u32, len: u32) {
     list.clear(mut vm.row)
     list.clear(mut vm.scratch)
     for i in at(from) .. at(from + len) {
@@ -850,15 +865,17 @@ fn gather(mem: Bytes, mut vm: Machine, lists: List[u32], from: u32, len: u32) {
     }
 }
 
-fn one(mem: Bytes, mut vm: Machine, r: record.Reg) {
+/// gather for one register.
+fn one(mem: Bytes, mut vm: Machine, r: record.Reg) -> bool {
     list.clear(mut vm.row)
-    list.clear(mut vm.scratch)
-    if r.tag < record.TEXT {
+    if r.tag < record.TEXT || r.bits >> 48 == 0 {
         list.push(mut vm.row, r)
-    } else {
-        list.push(mut vm.row, record.Reg(tag: r.tag, len: r.len, bits: 0))
-        append_bytes(mem, vm.heaps, r, mut vm.scratch)
+        return true
     }
+    list.clear(mut vm.scratch)
+    list.push(mut vm.row, record.Reg(tag: r.tag, len: r.len, bits: 0))
+    append_bytes(mem, vm.heaps, r, mut vm.scratch)
+    false
 }
 
 fn extent_of(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> u64 noalloc {
@@ -898,9 +915,14 @@ fn call(
             return Ok(())
         }
     }
-    gather(mem, mut vm, x.lists, from, what >> 16)
+    let paged = gather(mem, mut vm, x.lists, from, what >> 16)
+    let z = if paged {
+        mem
+    } else {
+        vm.scratch
+    }
     let mut out: Bytes = core.replace(mut vm.heaps[FIXED + at(d)], list.new())
-    let made = scalar.apply(f, vm.row, vm.scratch, (what >> 8) & 3, mut out)?
+    let made = scalar.apply(f, vm.row, z, (what >> 8) & 3, mut out)?
     vm.heaps[FIXED + at(d)] = out
     vm.regs[at(d)] = placed(made, FIXED + at(d))
     Ok(())
@@ -1371,22 +1393,27 @@ fn combine(mut vm: Machine, b: u64, other: u64, how: u32) {
     vm.heaps[left] = text
 }
 
-fn enter_group(mut vm: Machine, x: Program, g: u64) {
+fn enter_group(mem: Bytes, mut vm: Machine, x: Program, g: u64, paged: bool) {
     let b = at(x.groups[g].bag)
     let space = vm.bag_base + b
+    let z = if paged {
+        mem
+    } else {
+        vm.scratch
+    }
     vm.groups[g].fresh = false
-    if bag.holds(vm.bags[b], vm.heaps[space], vm.groups[g].current, vm.row, vm.scratch) {
+    if bag.holds(vm.bags[b], vm.heaps[space], vm.groups[g].current, vm.row, z) {
         return
     }
-    let h = bag.hash(vm.row, vm.scratch, vm.bags[b].fields, 0)
-    let found = bag.find(vm.bags[b], vm.heaps[space], vm.row, vm.scratch, h)
+    let h = bag.hash(vm.row, z, vm.bags[b].fields, 0)
+    let found = bag.find(vm.bags[b], vm.heaps[space], vm.row, z, h)
     if found != bag.NONE {
         vm.groups[g].current = at(found)
         return
     }
     list.fill(mut vm.row, vm.bags[b].width - list.len(vm.row), record.EMPTY)
     vm.groups[g].current = vm.bags[b].rows
-    bag.insert(mut vm.bags[b], mut vm.heaps[space], vm.row, vm.scratch, h)
+    bag.insert(mut vm.bags[b], mut vm.heaps[space], vm.row, z, h)
     tally.grow(mut vm.groups[g].tally)
     vm.groups[g].fresh = true
 }
@@ -1422,10 +1449,15 @@ fn extreme(mem: Bytes, mut vm: Machine, g: u32, from: u32, how: u32) {
         vm.groups[k].hit = vm.groups[k].tally.counts[place].rows == 0
         return
     }
-    one(mem, mut vm, r)
+    let paged = one(mem, mut vm, r)
+    let z = if paged {
+        mem
+    } else {
+        vm.scratch
+    }
     let x = vm.row[0]
-    if tally.better(vm.groups[k].tally, place, x, vm.scratch, how & 3, how & 256 != 0) {
-        tally.keep(mut vm.groups[k].tally, place, x, vm.scratch)
+    if tally.better(vm.groups[k].tally, place, x, z, how & 3, how & 256 != 0) {
+        tally.keep(mut vm.groups[k].tally, place, x, z)
         vm.groups[k].hit = true
     } else {
         vm.groups[k].hit = false
@@ -1879,40 +1911,63 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
             },
             BagAdd(b, at: from, len) => {
                 let k = at(b)
-                gather(p.mem, mut vm, x.lists, from, len)
-                bag.push(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch)
+                let paged = gather(p.mem, mut vm, x.lists, from, len)
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
+                bag.push(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, z)
             },
             BagInsert(b, at: from, len) => {
                 let k = at(b)
-                gather(p.mem, mut vm, x.lists, from, len)
-                let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
-                if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
-                    == bag.NONE {
-                    bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                let paged = gather(p.mem, mut vm, x.lists, from, len)
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
+                let h = bag.hash(vm.row, z, vm.bags[k].fields, 0)
+                if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, z, h) == bag.NONE {
+                    bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, z, h)
                 }
             },
             BagDistinct(b, at: from, to) => {
                 let k = low(b)
-                gather(p.mem, mut vm, x.lists, from, b >> 16)
-                let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
-                if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
-                    == bag.NONE {
-                    bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                let paged = gather(p.mem, mut vm, x.lists, from, b >> 16)
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
+                let h = bag.hash(vm.row, z, vm.bags[k].fields, 0)
+                if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, z, h) == bag.NONE {
+                    bag.insert(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, z, h)
                 } else {
                     pc = at(to)
                 }
             },
             BagWorth(b, at: from, to) => {
                 let k = at(b)
-                gather(p.mem, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
-                if !bag.worth(mut vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch) {
+                let paged = gather(p.mem, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
+                if !bag.worth(mut vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, z) {
                     pc = at(to)
                 }
             },
             BagOffer(b, at: from, len) => {
                 let k = at(b)
-                gather(p.mem, mut vm, x.lists, from, len)
-                bag.offer(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch)
+                let paged = gather(p.mem, mut vm, x.lists, from, len)
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
+                bag.offer(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, z)
             },
             Ahead(b, at: from, to) => {
                 let fields = list.len(vm.bags[at(b)].fields)
@@ -1977,9 +2032,14 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
             },
             BagProbe(b, at: from, to) => {
                 let k = at(b)
-                gather(p.mem, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
-                let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
-                let head = bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
+                let paged = gather(p.mem, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
+                let h = bag.hash(vm.row, z, vm.bags[k].fields, 0)
+                let head = bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, z, h)
                 if head == bag.NONE {
                     vm.bags[k].at = int.U64_MAX
                     pc = at(to)
@@ -2009,10 +2069,14 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 } else if v.tag == record.NULL {
                     found = WHEN_NULL
                 } else {
-                    one(p.mem, mut vm, v)
-                    let h = bag.hash(vm.row, vm.scratch, vm.bags[k].fields, 0)
-                    if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, vm.scratch, h)
-                        != bag.NONE {
+                    let paged = one(p.mem, mut vm, v)
+                    let z = if paged {
+                        p.mem
+                    } else {
+                        vm.scratch
+                    }
+                    let h = bag.hash(vm.row, z, vm.bags[k].fields, 0)
+                    if bag.find(vm.bags[k], vm.heaps[vm.bag_base + k], vm.row, z, h) != bag.NONE {
                         found = EQUAL
                     } else if vm.bags[k].nulls {
                         found = WHEN_NULL
@@ -2040,8 +2104,8 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 vm.groups[k].fresh = true
             },
             Group(g, at: from, len) => {
-                gather(p.mem, mut vm, x.lists, from, len)
-                enter_group(mut vm, x, at(g))
+                let paged = gather(p.mem, mut vm, x.lists, from, len)
+                enter_group(p.mem, mut vm, x, at(g), paged)
             },
             GroupId(g, d) => {
                 vm.regs[at(d)] = record.integer(int.truncate(vm.groups[at(g)].current))
@@ -2076,7 +2140,12 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 let k = at(g)
                 let b = at(x.groups[k].bag)
                 vm.groups[k].fresh = false
-                gather(p.mem, mut vm, x.lists, from, len)
+                let paged = gather(p.mem, mut vm, x.lists, from, len)
+                let z = if paged {
+                    p.mem
+                } else {
+                    vm.scratch
+                }
                 for i in 0 .. at(len) {
                     bag.put(
                         mut vm.bags[b],
@@ -2084,7 +2153,7 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         vm.groups[k].current,
                         at(x.groups[k].keys) + i,
                         vm.row[i],
-                        vm.scratch,
+                        z,
                     )
                 }
             },
