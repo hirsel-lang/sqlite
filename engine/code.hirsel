@@ -2952,15 +2952,10 @@ fn survey(
         }
         let n = ast.node(t, id)
         if let Call(call) = n {
-            if resolve.is_aggregate(t.calls[at(call)]) {
-                let mut known = false
-                for other in calls {
-                    if resolve.same(t, other, id) {
-                        known = true
-                    }
-                }
-                if !known {
-                    list.push(mut calls, id)
+            let f = t.calls[at(call)]
+            if resolve.is_aggregate(f) {
+                if f.owner == ast.NONE || owns(t, c, f) {
+                    admit(t, id, mut calls)
                 }
                 continue
             }
@@ -2979,6 +2974,12 @@ fn survey(
                 if e == ast.NONE || is_key(t, keys, e) {
                     continue
                 }
+                if let Call(call) = ast.node(t, e) {
+                    if owns(t, c, t.calls[at(call)]) {
+                        admit(t, e, mut calls)
+                        continue
+                    }
+                }
                 if let Column(source, column) = ast.node(t, e) {
                     note(c, source, column, mut bare)
                 } else {
@@ -2991,6 +2992,26 @@ fn survey(
         resolve.children(t, id, mut parts)
         push_reversed(mut stack, parts)
     }
+}
+
+// Whether `f` is an aggregate of `c` that stands in one of its subqueries.
+fn owns(t: ast.Tree, c: ast.Core, f: ast.Call) -> bool noalloc {
+    if f.owner == ast.NONE {
+        return false
+    }
+    let Column(source, column: _) = ast.node(t, f.owner) else {
+        return false
+    }
+    source >= c.from_at && source < c.from_at + c.from_len
+}
+
+fn admit(t: ast.Tree, id: u32, mut calls: List[u32]) {
+    for other in calls {
+        if resolve.same(t, other, id) {
+            return
+        }
+    }
+    list.push(mut calls, id)
 }
 
 fn push_reversed(mut stack: List[u32], ids: List[u32]) {

@@ -571,6 +571,7 @@ fn call(mut p: Parser, name: u32, args: List[u32], distinct: bool, star: bool, f
             distinct: distinct,
             star: star,
             filter: filter,
+            owner: ast.NONE,
         ),
     )
     let id = ast.size(p.tree.calls) - 1

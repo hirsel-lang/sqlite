@@ -103,7 +103,9 @@ pub type Call {
     len: u32,
     distinct: bool,
     star: bool,
-    filter: u32
+    filter: u32,
+    // A Column of the outer query that an aggregate inside a subquery belongs to.
+    owner: u32
 }
 
 pub type Term {

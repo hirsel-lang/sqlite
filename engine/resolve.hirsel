@@ -4,7 +4,11 @@ type Scope {
     items_at: u32,
     items_len: u32,
     aliases: bool,
-    filtering: bool
+    filtering: bool,
+    // In the WHERE or ON clause of a query that has no aggregate of its own.
+    plain: bool,
+    // Aggregates of this query that stand inside its subqueries.
+    hoisted: u32
 }
 
 type Resolver {
@@ -374,12 +378,25 @@ fn expression(
             t.calls[int.widen(call)].function = f
             if is_aggregate(t.calls[int.widen(call)]) {
                 let mut nested: u32 = 0
+                let before = hoisted(r)
                 many(mut t, s, mut r, c.at, c.len, mut nested)?
                 expression(mut t, s, mut r, c.filter, mut nested)?
-                if nested > 0 {
+                if nested > 0 || hoisted(r) != before {
                     return Error(Misuse)
                 }
-                aggregates += 1
+                match owner(t, r, id) {
+                    Some((level, source)) if level + 1 < list.len(r.scopes) => {
+                        if r.scopes[list.len(r.scopes) - 1].plain {
+                            return Error(Misuse)
+                        }
+                        r.scopes[level].hoisted += 1
+                        let mark = ast.add(mut t, Column(source: source, column: 0))
+                        t.calls[int.widen(call)].owner = mark
+                    },
+                    Some(..) | None => {
+                        aggregates += 1
+                    },
+                }
             } else {
                 if c.distinct || c.filter != ast.NONE {
                     return Error(Misuse)
@@ -415,6 +432,41 @@ fn many(
     Ok(())
 }
 
+fn hoisted(r: Resolver) -> u32 noalloc {
+    if list.is_empty(r.scopes) {
+        0
+    } else {
+        r.scopes[list.len(r.scopes) - 1].hoisted
+    }
+}
+
+// The innermost of the queries being resolved whose columns `id` reads, and
+// one of its sources that it reads.
+fn owner(t: ast.Tree, r: Resolver, id: u32) -> Option[(u64, u32)] {
+    let mut found: Option[(u64, u32)] = None
+    let mut stack: List[u32] = [id]
+    while let Some(e) = list.pop(mut stack) {
+        if e == ast.NONE {
+            continue
+        }
+        if let Column(source, column: _) = ast.node(t, e) {
+            for level in 0 .. list.len(r.scopes) {
+                let x = r.scopes[level]
+                if source >= x.from_at && source < x.from_at + x.from_len {
+                    match found {
+                        Some((deepest, _)) if deepest >= level => {},
+                        Some(..) | None => {
+                            found = Some((level, source))
+                        },
+                    }
+                }
+            }
+        }
+        children(t, e, mut stack)
+    }
+    found
+}
+
 pub fn count_aggregates(t: ast.Tree, id: u32) -> u32 noalloc {
     if id == ast.NONE {
         return 0
@@ -435,7 +487,11 @@ pub fn count_aggregates(t: ast.Tree, id: u32) -> u32 noalloc {
         Call(call) => {
             let c = t.calls[int.widen(call)]
             if is_aggregate(c) {
-                1
+                if c.owner == ast.NONE {
+                    1
+                } else {
+                    0
+                }
             } else {
                 count_many(t, c.at, c.len)
             }
@@ -1111,6 +1167,8 @@ fn scope(c: ast.Core, aliases: bool) -> Scope noalloc {
         items_len: c.items_len,
         aliases: aliases,
         filtering: false,
+        plain: false,
+        hoisted: 0,
     )
 }
 
@@ -1138,15 +1196,23 @@ fn core(
         expression(mut t, s, mut r, e, mut aggregates)?
     }
     let top = list.len(r.scopes) - 1
+    // Only the result list and GROUP BY make a query an aggregate one.
+    c.aggregate = aggregates > 0 || r.scopes[top].hoisted > 0 || c.group_len > 0
+    if c.having != ast.NONE && !c.aggregate {
+        return Error(Misuse)
+    }
     r.scopes[top].aliases = true
     r.scopes[top].filtering = true
+    r.scopes[top].plain = aggregates == 0 && c.group_len == 0
     let mut none: u32 = 0
+    let before = r.scopes[top].hoisted
     for i in 0u32 .. c.from_len {
         let on = t.sources[int.widen(c.from_at + i)].on
         expression(mut t, s, mut r, on, mut none)?
     }
     expression(mut t, s, mut r, c.filter, mut none)?
     r.scopes[top].filtering = false
+    r.scopes[top].plain = false
     if none > 0 {
         return Error(Misuse)
     }
@@ -1165,7 +1231,7 @@ fn core(
         }
         none += count_aggregates(t, ast.link(t, c.group_at, i))
     }
-    if none > 0 {
+    if none > 0 || r.scopes[top].hoisted != before {
         return Error(Misuse)
     }
     expression(mut t, s, mut r, c.having, mut aggregates)?
@@ -1179,8 +1245,7 @@ fn core(
             t.terms[slot].item = item
         }
     }
-    c.aggregate = aggregates > 0 || c.group_len > 0
-    if c.having != ast.NONE && !c.aggregate {
+    if !c.aggregate && (aggregates > 0 || r.scopes[top].hoisted > 0) {
         return Error(Misuse)
     }
     let _ = list.pop(mut r.scopes)
