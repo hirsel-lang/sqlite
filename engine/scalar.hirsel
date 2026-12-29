@@ -281,13 +281,7 @@ fn compare(pattern: Bytes, pattern_from: u64, z: Bytes, from: u64, how: Pattern)
     }
 }
 
-const LOW_BITS: u64 = 0x7f7f_7f7f_7f7f_7f7f
-
 const ONES: u64 = 0x0101_0101_0101_0101
-
-fn zeros(x: u64) -> u64 noalloc {
-    ~(int.wrapping_add(x & LOW_BITS, LOW_BITS) | x | LOW_BITS)
-}
 
 fn fold_of(wanted: u8, folded: bool) -> u64 noalloc {
     if folded && wanted >= b'a' && wanted <= b'z' {
@@ -303,7 +297,7 @@ fn seek_byte(z: Bytes, from: u64, wanted: u8, folded: bool) -> u64 noalloc {
     let mut i = from
     while i + 8 <= list.len(z) {
         let word: u64 = list.word_be(z, i)
-        let hits = zeros((word | fold) ^ spread) | zeros(word)
+        let hits = record.zeros((word | fold) ^ spread) | record.zeros(word)
         if hits != 0 {
             return i + int.widen(int.leading_zeros(hits) >> 3)
         }
@@ -327,8 +321,10 @@ fn seek_pair(z: Bytes, from: u64, a: u8, b: u8, folded: bool) -> u64 noalloc {
         loop {
             let word: u64 = list.word_be(z, i)
             let next: u64 = list.word_be(z, i + 1)
-            let hits = (zeros((word | fold_a) ^ spread_a) & zeros((next | fold_b) ^ spread_b))
-                | zeros(word)
+            let hits = (
+                record.zeros((word | fold_a) ^ spread_a) & record.zeros((next | fold_b) ^ spread_b)
+            )
+                | record.zeros(word)
             if hits != 0 {
                 return i + int.widen(int.leading_zeros(hits) >> 3)
             }
@@ -488,7 +484,7 @@ fn ascii_prefix(z: Bytes) -> u64 noalloc {
     let mut i: u64 = 0
     while i + 8 <= list.len(z) {
         let word: u64 = list.word_be(z, i)
-        if (word & ~LOW_BITS) | zeros(word) != 0 {
+        if (word & ~record.LOW_BITS) | record.zeros(word) != 0 {
             break
         }
         i += 8
@@ -496,9 +492,34 @@ fn ascii_prefix(z: Bytes) -> u64 noalloc {
     i
 }
 
+// The bytes of `word` that go on with the rune of the byte before them in it.
+fn inside(word: u64) -> u64 noalloc {
+    let high = word & ~record.LOW_BITS
+    high & ~(word << 1) & (high >> 8)
+}
+
+// The first offset from `i` that starts a rune, where `word` ends at `i`.
+fn rune_start(z: Bytes, from: u64, word: u64) -> u64 noalloc {
+    let mut i = from
+    if word & 0x80 != 0 {
+        while at(z, i) & 0xc0 == 0x80 {
+            i += 1
+        }
+    }
+    i
+}
+
 pub fn runes(z: Bytes) -> u64 noalloc {
     let mut i = ascii_prefix(z)
     let mut n = i
+    while i + 8 <= list.len(z) {
+        let word: u64 = list.word_be(z, i)
+        if record.zeros(word) != 0 {
+            break
+        }
+        n += 8 - int.widen(int.count_ones(inside(word)))
+        i = rune_start(z, i + 8, word)
+    }
     while at(z, i) != 0 {
         i = next_rune(z, i)
         n += 1
@@ -506,9 +527,19 @@ pub fn runes(z: Bytes) -> u64 noalloc {
     n
 }
 
+// Runes too, but a byte that continues none counts alone.
 fn strides(z: Bytes) -> u64 noalloc {
     let mut i = ascii_prefix(z)
     let mut n = i
+    while i + 8 <= list.len(z) {
+        let word: u64 = list.word_be(z, i)
+        let within = inside(word)
+        if record.zeros(word) != 0 || word & ~record.LOW_BITS & ~(word << 1) != within {
+            break
+        }
+        n += 8 - int.widen(int.count_ones(within))
+        i = rune_start(z, i + 8, word)
+    }
     while at(z, i) != 0 {
         i = skip(z, i)
         n += 1
@@ -609,11 +640,11 @@ fn after_runes(z: Bytes, from: u64, count: i64) -> u64 noalloc {
     let mut left = count
     while left >= 8 && i + 8 <= list.len(z) {
         let word: u64 = list.word_be(z, i)
-        if (word & ~LOW_BITS) | zeros(word) != 0 {
+        if record.zeros(word) != 0 {
             break
         }
-        i += 8
-        left -= 8
+        i = rune_start(z, i + 8, word)
+        left -= 8 - int.widen(int.count_ones(inside(word)))
     }
     while left > 0 && at(z, i) != 0 {
         i = next_rune(z, i)
@@ -671,7 +702,7 @@ fn leads(z: Bytes) -> u64 noalloc {
     let mut i: u64 = 0
     while i + 8 <= list.len(z) {
         let word: u64 = list.word_be(z, i)
-        n -= int.widen(int.count_ones(word & ~(word << 1) & ~LOW_BITS))
+        n -= int.widen(int.count_ones(word & ~(word << 1) & ~record.LOW_BITS))
         i += 8
     }
     for x in list.slice(z, i, list.len(z)) {
@@ -1133,19 +1164,9 @@ pub fn apply(
     )
 }
 
-fn count_runes(z: Bytes) -> i64 noalloc {
-    let mut n: i64 = 0
-    for x in z {
-        if x & 0xc0 != 0x80 {
-            n += 1
-        }
-    }
-    n
-}
-
 fn append_padded(z: Bytes, width: i64, left: bool, by_rune: bool, mut out: Bytes) {
     let used: i64 = if by_rune {
-        count_runes(z)
+        int.truncate(leads(z))
     } else {
         int.truncate(list.len(z))
     }

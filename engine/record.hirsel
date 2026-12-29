@@ -280,6 +280,21 @@ pub fn fold(b: u8) -> u8 noalloc {
     }
 }
 
+pub const LOW_BITS: u64 = 0x7f7f_7f7f_7f7f_7f7f
+
+/// The top bit of every byte of `x` that is zero.
+pub fn zeros(x: u64) -> u64 noalloc {
+    ~(int.wrapping_add(x & LOW_BITS, LOW_BITS) | x | LOW_BITS)
+}
+
+/// fold for eight bytes.
+pub fn fold_word(x: u64) -> u64 noalloc {
+    let low = x & LOW_BITS
+    let from_a = int.wrapping_add(low, 0x3f3f_3f3f_3f3f_3f3f)
+    let past_z = int.wrapping_add(low, 0x2525_2525_2525_2525)
+    x | ((from_a & ~past_z & ~x & ~LOW_BITS) >> 2)
+}
+
 pub fn order_text(a: Bytes, b: Bytes, collation: u32) -> Order noalloc {
     if collation == BINARY {
         return list.compare_bytes(a, b)
@@ -288,7 +303,16 @@ pub fn order_text(a: Bytes, b: Bytes, collation: u32) -> Order noalloc {
         return list.compare_bytes(list.slice(a, 0, trimmed(a)), list.slice(b, 0, trimmed(b)))
     }
     let n = std.order.min(list.len(a), list.len(b))
-    for i in 0 .. n {
+    let mut from: u64 = 0
+    while from + 8 <= n {
+        let x: u64 = list.word_be(a, from)
+        let y: u64 = list.word_be(b, from)
+        if fold_word(x) != fold_word(y) || zeros(x) != 0 {
+            break
+        }
+        from += 8
+    }
+    for i in from .. n {
         let x = fold(a[i])
         let y = fold(b[i])
         if x != y {

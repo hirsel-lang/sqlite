@@ -83,6 +83,15 @@ fn hash_text(z: Bytes, collation: u32, seed: u64) -> u64 noalloc {
             h = mix(h, list.word_le(z, i))
             i += 8
         }
+    } else {
+        while i + 8 <= n {
+            let word: u64 = list.word_le(z, i)
+            if record.zeros(word) != 0 {
+                break
+            }
+            h = mix(h, record.fold_word(word))
+            i += 8
+        }
     }
     let mut tail: u64 = 0
     while i < n {
