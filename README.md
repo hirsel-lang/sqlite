@@ -39,7 +39,8 @@ while engine.step(mut db, mut s)? {
 ```
 
 It reads UTF-8 databases in rollback mode. WAL and UTF-16 databases, hot journals, writes, recursive common table
-expressions, `RIGHT` and `FULL` joins, window functions and JSON end in an error. Readers take no
+expressions, `RIGHT` and `FULL` joins, window functions and JSON end in an error. So does `INDEXED BY`
+with a partial index or an index on an expression, which no query uses. Readers take no
 file locks, so nothing may write to the file while a statement runs; `refresh` picks up changes made
 between statements.
 
