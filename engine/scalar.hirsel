@@ -55,7 +55,7 @@ fn wide_rune(z: Bytes, from: u64) -> (u32, u64) noalloc {
         c = (c << 6) | int.widen(at(z, i) & 0x3f)
         i += 1
     }
-    if c < 0x80 || c & 0xffff_f800 == 0xd800 || c & 0xffff_fffe == 0xfffe {
+    if c < 0x80 || c & 0xffff_f800 == 0xd800 {
         c = 0xfffd
     }
     (c, i)

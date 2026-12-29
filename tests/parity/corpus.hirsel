@@ -4360,3 +4360,9 @@ pub const PLANNED: String =
     #|----
     #|0
     #|
+    #|query II nosort
+    #|SELECT unicode(CAST(x'efbfbe' AS TEXT)), CAST(x'efbfbf' AS TEXT) LIKE CAST(x'efbfbd' AS TEXT)
+    #|----
+    #|65534
+    #|0
+    #|
