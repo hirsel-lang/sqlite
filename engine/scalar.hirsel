@@ -1344,7 +1344,10 @@ fn format(args: List[record.Reg], mem: Bytes, mut out: Bytes) {
             b'c' => {
                 let _ = text_argument(args, mem, next, mut z)
                 next += 1
-                let n = std.order.min(next_or_one(z), 4)
+                if list.is_empty(z) {
+                    list.push(mut z, 0)
+                }
+                let n = std.order.min(skip(z, 0), 4)
                 list.truncate(mut z, n)
                 let mut width = d.width
                 if d.precision > 1 {
@@ -1376,14 +1379,6 @@ fn format(args: List[record.Reg], mem: Bytes, mut out: Bytes) {
             b'n' => {},
             _ => return,
         }
-    }
-}
-
-fn next_or_one(z: Bytes) -> u64 noalloc {
-    if list.is_empty(z) {
-        0
-    } else {
-        skip(z, 0)
     }
 }
 

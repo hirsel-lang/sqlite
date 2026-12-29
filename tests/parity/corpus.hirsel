@@ -4099,3 +4099,10 @@ pub const PLANNED: String =
     #|real
     #|2.5
     #|
+    #|query TTT nosort
+    #|SELECT hex(printf('%c|', '')), hex(printf('%3c|', NULL)), hex(printf('%.2c|', ''))
+    #|----
+    #|007C
+    #|2020007C
+    #|00007C
+    #|
