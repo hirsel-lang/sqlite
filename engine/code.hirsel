@@ -890,14 +890,7 @@ fn membership(
         x = made
     }
     let d = reg(mut g)
-    let done = label(mut g)
-    let one = small(mut g, 1)
-    push(mut g, Move(a: one, d: d))
-    push(mut g, Member(b: b | (vdbe.EQUAL << 16), r: x, to: done))
-    push(mut g, Move(a: 0, d: d))
-    push(mut g, Member(b: b | (vdbe.WHEN_NULL << 16), r: x, to: done))
-    push(mut g, Small(d: d, x: 0))
-    place(mut g, done)
+    push(mut g, Member(b: b, r: x, d: d))
     Ok(d)
 }
 
@@ -4040,7 +4033,6 @@ fn aimed(op: vdbe.Op, to: List[u32]) -> vdbe.Op noalloc {
         BagPrev(b, to: x) => BagPrev(b: b, to: to[at(x)]),
         BagProbe(b, at: y, to: x) => BagProbe(b: b, at: y, to: to[at(x)]),
         BagFollow(b, to: x) => BagFollow(b: b, to: to[at(x)]),
-        Member(b, r, to: x) => Member(b: b, r: r, to: to[at(x)]),
         Fresh(g, to: x) => Fresh(g: g, to: to[at(x)]),
         Hit(g, to: x) => Hit(g: g, to: to[at(x)]),
         Halt
@@ -4083,6 +4075,7 @@ fn aimed(op: vdbe.Op, to: List[u32]) -> vdbe.Op noalloc {
             | BagSort(b: _)
             | BagIndex(b: _, at: _)
             | BagLoad(b: _, at: _)
+            | Member(b: _, r: _, d: _)
             | Combine(b: _, other: _, how: _)
             | GroupClear(g: _)
             | GroupStart(g: _)

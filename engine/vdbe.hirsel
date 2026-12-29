@@ -95,7 +95,7 @@ pub type Op =
     | BagProbe(b: u32, at: u32, to: u32)
     | BagFollow(b: u32, to: u32)
     | BagLoad(b: u32, at: u32)
-    | Member(b: u32, r: u32, to: u32)
+    | Member(b: u32, r: u32, d: u32)
     | Combine(b: u32, other: u32, how: u32)
     | GroupClear(g: u32)
     | GroupStart(g: u32)
@@ -2060,8 +2060,8 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 }
             },
             BagLoad(b, at: from) => load_row(mut vm, low(b), x.wants, at(from), high(b)),
-            Member(b, r, to) => {
-                let k = low(b)
+            Member(b, r, d) => {
+                let k = at(b)
                 let v = vm.regs[at(r)]
                 let mut found = LESS
                 if vm.bags[k].rows == 0 {
@@ -2082,8 +2082,12 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         found = WHEN_NULL
                     }
                 }
-                if found & (b >> 16) != 0 {
-                    pc = at(to)
+                vm.regs[at(d)] = if found == WHEN_NULL {
+                    record.EMPTY
+                } else if found == EQUAL {
+                    record.integer(1)
+                } else {
+                    record.integer(0)
                 }
             },
             Combine(b, other, how) => combine(mut vm, at(b), at(other), how),
