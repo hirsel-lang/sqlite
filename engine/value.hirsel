@@ -9,6 +9,10 @@ pub fn integral(x: f64) -> record.Reg noalloc {
 }
 
 pub fn numeric(z: Bytes, whole: bool) -> Option[record.Reg] noalloc {
+    let w = number.parse_int(z)
+    if w.code == 0 {
+        return Some(record.integer(w.value))
+    }
     let n = number.parse_real(z)
     if n.state == 0 || !n.clean {
         return None
@@ -17,10 +21,6 @@ pub fn numeric(z: Bytes, whole: bool) -> Option[record.Reg] noalloc {
         let i = number.real_to_int(n.value)
         if number.same_as_int(n.value, i) {
             return Some(record.integer(i))
-        }
-        let w = number.parse_int(z)
-        if w.code == 0 {
-            return Some(record.integer(w.value))
         }
     }
     Some(
@@ -33,19 +33,23 @@ pub fn numeric(z: Bytes, whole: bool) -> Option[record.Reg] noalloc {
 }
 
 pub fn operand(z: Bytes) -> record.Reg noalloc {
+    let w = number.parse_int(z)
+    if w.code == 0 {
+        return record.integer(w.value)
+    }
     let n = number.parse_real(z)
-    if n.state & number.POINT == 0 {
-        let w = number.parse_int(z)
-        if w.code == 0 || (w.code < 2 && !n.clean) {
-            return record.integer(w.value)
-        }
+    if n.state & number.POINT == 0 && w.code < 2 && !n.clean {
+        return record.integer(w.value)
     }
     record.real(n.value)
 }
 
 pub fn lenient(z: Bytes) -> record.Reg noalloc {
-    let n = number.parse_real(z)
     let w = number.parse_int(z)
+    if w.code == 0 {
+        return record.integer(w.value)
+    }
+    let n = number.parse_real(z)
     if n.state & number.POINT == 0 && w.code < 2 {
         return record.integer(w.value)
     }
