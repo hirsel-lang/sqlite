@@ -903,15 +903,33 @@ fn duplicate(mut t: ast.Tree, id: u32) -> u32 {
             let y = duplicate(mut t, b)
             Binary(op: op, a: x, b: y)
         },
+        Between(a, low, high) => {
+            let x = duplicate(mut t, a)
+            let y = duplicate(mut t, low)
+            let z = duplicate(mut t, high)
+            Between(a: x, low: y, high: z)
+        },
+        InList(a, at, len) => {
+            let x = duplicate(mut t, a)
+            InList(a: x, at: duplicates(mut t, at, len), len: len)
+        },
+        Case(base, at, len) => {
+            let x = duplicate(mut t, base)
+            Case(base: x, at: duplicates(mut t, at, len), len: len)
+        },
+        Cast(a, affinity: k) => {
+            let x = duplicate(mut t, a)
+            Cast(a: x, affinity: k)
+        },
+        Collate(a, collation: k) => {
+            let x = duplicate(mut t, a)
+            Collate(a: x, collation: k)
+        },
         Call(call) => {
             let c = t.calls[int.widen(call)]
-            let mut ids: List[u32] = list.new()
-            for i in 0u32 .. c.len {
-                let x = duplicate(mut t, ast.link(t, c.at, i))
-                list.push(mut ids, x)
-            }
             let mut d = c
-            d.at = ast.links(mut t, ids)
+            d.at = duplicates(mut t, c.at, c.len)
+            d.filter = duplicate(mut t, c.filter)
             list.push(mut t.calls, d)
             Call(call: ast.size(t.calls) - 1)
         },
@@ -924,14 +942,9 @@ fn duplicate(mut t: ast.Tree, id: u32) -> u32 {
             | Name(table: _, name: _, quoted: _)
             | Star(table: _)
             | Column(source: _, column: _)
-            | Between(a: _, low: _, high: _)
-            | InList(a: _, at: _, len: _)
             | InSelect(a: _, select: _)
             | Exists(select: _)
             | Scalar(select: _)
-            | Case(base: _, at: _, len: _)
-            | Cast(a: _, affinity: _)
-            | Collate(a: _, collation: _)
             | Register(at: _, like: _)
             | Present(mark: _, a: _)
             | Fixed(a: _, b: _) => {
@@ -939,6 +952,15 @@ fn duplicate(mut t: ast.Tree, id: u32) -> u32 {
         },
     }
     ast.add(mut t, n)
+}
+
+fn duplicates(mut t: ast.Tree, at: u32, len: u32) -> u32 {
+    let mut ids: List[u32] = list.new()
+    for i in 0u32 .. len {
+        let x = duplicate(mut t, ast.link(t, at, i))
+        list.push(mut ids, x)
+    }
+    ast.links(mut t, ids)
 }
 
 fn position_of(t: ast.Tree, id: u32) -> i64 noalloc {
@@ -993,7 +1015,7 @@ fn alias_position(t: ast.Tree, c: ast.Core, id: u32) -> i64 noalloc {
 
 fn matching_item(t: ast.Tree, c: ast.Core, id: u32) -> i64 noalloc {
     for i in 0u32 .. c.items_len {
-        if same(t, t.items[int.widen(c.items_at + i)].expr, id) {
+        if same(t, bare(t, t.items[int.widen(c.items_at + i)].expr), bare(t, id)) {
             return int.widen(i + 1)
         }
     }
@@ -1124,7 +1146,7 @@ pub fn same(t: ast.Tree, x: u32, y: u32) -> bool noalloc {
                 && m.len == n.len
                 && m.distinct == n.distinct
                 && m.star == n.star
-                && m.filter == n.filter
+                && same(t, m.filter, n.filter)
                 && ast.same_name(ast.name(t, m.name), ast.name(t, n.name))
                 && same_many(t, m.at, n.at, m.len)
         },

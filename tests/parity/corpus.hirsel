@@ -4208,3 +4208,38 @@ pub const PLANNED: String =
     #|statement error
     #|SELECT 1 FROM ao HAVING count(*) > 0
     #|
+    #|query I nosort
+    #|SELECT count(*) FILTER (WHERE b > 10) FROM ai UNION ALL SELECT count(*) FILTER (WHERE a > 1) FROM ao ORDER BY count(*) FILTER (WHERE a > 1)
+    #|----
+    #|2
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT a FROM ao WHERE a < 3 UNION SELECT CASE WHEN b > 10 THEN 7 ELSE 8 END FROM ai ORDER BY CASE WHEN b > 10 THEN 7 ELSE 8 END
+    #|----
+    #|1
+    #|2
+    #|7
+    #|8
+    #|
+    #|query I nosort
+    #|SELECT a FROM ao WHERE a < 3 UNION SELECT CAST(b / 7 AS INTEGER) COLLATE NOCASE FROM ai ORDER BY CAST(b / 7 AS INTEGER) COLLATE NOCASE
+    #|----
+    #|1
+    #|2
+    #|4
+    #|
+    #|query I nosort
+    #|SELECT a FROM ao WHERE a < 3 UNION SELECT b BETWEEN 5 AND 15 FROM ai ORDER BY b BETWEEN 5 AND 15
+    #|----
+    #|0
+    #|1
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT a FROM ao WHERE a < 3 UNION SELECT b IN (10, 11) FROM ai ORDER BY b IN (10, 11)
+    #|----
+    #|0
+    #|1
+    #|2
+    #|
