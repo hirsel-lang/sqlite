@@ -177,6 +177,21 @@ pub fn run_peer(
     r
 }
 
+// C refuses a compound whose sides differ in their number of columns.
+fn is_as_wide(mut c: sqlite.Db, sql: String, width: u32) -> bool waits {
+    let mut both = "SELECT * FROM (\(sql)\n) UNION ALL SELECT 0"
+    for _ in 1u32 .. width {
+        string.push(mut both, ", 0")
+    }
+    match sqlite.prepare(mut c, both) {
+        Ok(s) => {
+            let _ = sqlite.finalize(take s)
+            true
+        },
+        Error(e) => !string.contains(e.message, "same number of result columns"),
+    }
+}
+
 pub fn compare(mut p: Pair, sql: String, mut rows: Rows) -> Verdict waits {
     if let Error(f) = renew(mut p) {
         return Different(why: "refresh: \(name(f))")
@@ -195,9 +210,13 @@ pub fn compare(mut p: Pair, sql: String, mut rows: Rows) -> Verdict waits {
         },
         Ok(_) => match c {
             Error(x) => Different(why: "C failed: \(x.message)"),
-            Ok(_) => match same(theirs, rows) {
-                None => Same,
-                Some(why) => Different(why: why),
+            Ok(_) => if !is_as_wide(mut p.c, sql, rows.width) {
+                Different(why: "C has not the \(rows.width) columns of Hirsel")
+            } else {
+                match same(theirs, rows) {
+                    None => Same,
+                    Some(why) => Different(why: why),
+                }
             },
         },
     }
