@@ -12,9 +12,12 @@ fn fuzz_generated_queries_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits 
         let mut pair = peer.Pair(c: take c, e: take e, stale: true)
         let mut rows = peer.none()
         let mut r = generate.random(seed)
-        for _ in 0u64 .. 250 {
+        for round in 0u64 .. 250 {
             expect_same(mut pair, generate.query(mut r), mut rows)
             expect_same(mut pair, generate.named_query(mut r), mut rows)
+            if round % 4 == 0 {
+                expect_same(mut pair, generate.text_query(mut r), mut rows)
+            }
         }
     }
 }

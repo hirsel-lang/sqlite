@@ -29,6 +29,24 @@ fn one(mut r: Random, words: List[String]) -> String {
     clone(words[below(mut r, list.len(words))])
 }
 
+fn letters(mut r: Random, most: u64) -> String {
+    let mut out = ""
+    for _ in 0u64 .. below(mut r, most) {
+        out = "\(out)\(one(mut r, ["a", "A", "b", "B", "z", "Z", "@", "[", "`", "{", "é"]))"
+    }
+    out
+}
+
+/// Matches and recases a text of up to 47 runes, so every word and lane edge is met.
+pub fn text_query(mut r: Random) -> String {
+    let z = letters(mut r, 48)
+    let first = letters(mut r, 4)
+    let second = letters(mut r, 3)
+    let wild = one(mut r, ["", "%", "_"])
+    let glob = one(mut r, ["", "*", "?"])
+    "SELECT upper(z), lower(z), z LIKE '%\(first)\(wild)\(second)%', z LIKE '%\(first)', z GLOB '*\(first)\(glob)\(second)*' FROM (SELECT '\(z)' AS z)"
+}
+
 pub fn fixture(page: u64, analyzed: bool) -> List[String] {
     let mut out: List[
         String,

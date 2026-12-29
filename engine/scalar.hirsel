@@ -150,8 +150,23 @@ fn compare(pattern: Bytes, pattern_from: u64, z: Bytes, from: u64, how: Pattern)
             } else {
                 c
             }
+            let after = at(pattern, p)
+            let y: u32 = int.widen(after)
+            let paired = wanted < 128
+                && after != 0
+                && after < 128
+                && y != how.any
+                && y != how.one
+                && y != how.escape
+            let follow = if how.folded {
+                int.truncate(fold_rune(y))
+            } else {
+                after
+            }
             loop {
-                if wanted < 128 {
+                if paired {
+                    s = seek_pair(z, s, int.truncate(wanted), follow, how.folded)
+                } else if wanted < 128 {
                     s = seek_byte(z, s, int.truncate(wanted), how.folded)
                 }
                 let (d, next) = rune(z, s)
@@ -226,12 +241,16 @@ fn zeros(x: u64) -> u64 noalloc {
     ~(int.wrapping_add(x & LOW_BITS, LOW_BITS) | x | LOW_BITS)
 }
 
-fn seek_byte(z: Bytes, from: u64, wanted: u8, folded: bool) -> u64 noalloc {
-    let fold: u64 = if folded && wanted >= b'a' && wanted <= b'z' {
+fn fold_of(wanted: u8, folded: bool) -> u64 noalloc {
+    if folded && wanted >= b'a' && wanted <= b'z' {
         ONES << 5
     } else {
         0
     }
+}
+
+fn seek_byte(z: Bytes, from: u64, wanted: u8, folded: bool) -> u64 noalloc {
+    let fold = fold_of(wanted, folded)
     let spread = int.wrapping_mul(ONES, int.widen(wanted))
     let mut i = from
     while i + 8 <= list.len(z) {
@@ -246,6 +265,47 @@ fn seek_byte(z: Bytes, from: u64, wanted: u8, folded: bool) -> u64 noalloc {
         i += 1
     }
     i
+}
+
+/// The first place at or after `from` that holds `a` then `b`, or a NUL, or the end.
+fn seek_pair(z: Bytes, from: u64, a: u8, b: u8, folded: bool) -> u64 noalloc {
+    let n = list.len(z)
+    let fold_a = fold_of(a, folded)
+    let fold_b = fold_of(b, folded)
+    let mut i = from
+    if i + 9 <= n {
+        let spread_a = int.wrapping_mul(ONES, int.widen(a))
+        let spread_b = int.wrapping_mul(ONES, int.widen(b))
+        loop {
+            let word: u64 = list.word_be(z, i)
+            let next: u64 = list.word_be(z, i + 1)
+            let hits = (zeros((word | fold_a) ^ spread_a) & zeros((next | fold_b) ^ spread_b))
+                | zeros(word)
+            if hits != 0 {
+                return i + int.widen(int.leading_zeros(hits) >> 3)
+            }
+            if i + 9 == n {
+                return n
+            }
+            i = if i + 17 <= n {
+                i + 8
+            } else {
+                n - 9
+            }
+        }
+    }
+    while i + 1 < n && z[i] != 0 {
+        if int.widen(z[i]) | (fold_a & 0xff) == int.widen(a)
+            && int.widen(z[i + 1]) | (fold_b & 0xff) == int.widen(b) {
+            return i
+        }
+        i += 1
+    }
+    if i < n && z[i] == 0 {
+        i
+    } else {
+        n
+    }
 }
 
 fn in_set(pattern: Bytes, from: u64, c: u32) -> (bool, u64) noalloc {
@@ -808,6 +868,38 @@ fn best(args: List[record.Reg], mem: Bytes, collation: u32, is_max: bool) -> u64
     found
 }
 
+/// Changes the case of the 26 letters that start at `letter`.
+fn recase(mut z: Bytes, letter: u8) {
+    let n = list.len(z)
+    if n < 16 {
+        for i in 0 .. n {
+            if int.wrapping_sub(z[i], letter) < 26 {
+                z[i] = z[i] ^ 32
+            }
+        }
+        return
+    }
+    let first: Simd[u8, 16] = simd.splat(letter)
+    let count: Simd[u8, 16] = simd.splat(26u8)
+    let below: Simd[u8, 16] = simd.splat(31u8)
+    let flip: Simd[u8, 16] = simd.splat(32u8)
+    let mut i: u64 = 0
+    loop {
+        let v: Simd[u8, 16] = list.lanes(z, i)
+        // Bit 32 of `inside + 31` is set exactly when `inside` is 1 to 26.
+        let inside = simd.saturating_sub(count, simd.wrapping_sub(v, first))
+        list.set_lanes(mut z, i, v ^ (simd.wrapping_add(inside, below) & flip))
+        if i + 16 == n {
+            return
+        }
+        i = if i + 32 <= n {
+            i + 16
+        } else {
+            n - 16
+        }
+    }
+}
+
 pub fn apply(
     f: ast.Function,
     args: List[record.Reg],
@@ -864,14 +956,14 @@ pub fn apply(
                     first
                 } else {
                     write(mem, first, mut out)
-                    for i in 0 .. list.len(out) {
-                        let x = out[i]
+                    recase(
+                        mut out,
                         if f == Lower {
-                            out[i] = record.fold(x)
-                        } else if x >= b'a' && x <= b'z' {
-                            out[i] = x - 32
-                        }
-                    }
+                            b'A'
+                        } else {
+                            b'a'
+                        },
+                    )
                     finish(out, record.TEXT)
                 }
             },
