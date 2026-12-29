@@ -288,22 +288,46 @@ fn quoted_end(sql: Bytes, from: u64, close: u8) -> Option[u64] noalloc {
     None
 }
 
+/// The end of the digits at from, among which a _ may stand between two of them.
+fn digits_end(sql: Bytes, from: u64, radix: u32) -> u64 noalloc {
+    let mut i = from
+    while is_digit(at(sql, i), radix)
+        || (
+            at(sql, i) == b'_' && i > from && sql[i - 1] != b'_' && is_digit(at(sql, i + 1), radix)
+        ) {
+        i += 1
+    }
+    i
+}
+
+fn is_digit(b: u8, radix: u32) -> bool noalloc {
+    option.is_some(int.ascii_digit(b, radix))
+}
+
 fn number_end(sql: Bytes, from: u64) -> (u64, Sort) noalloc {
     let mut i = from
     if sql[i] == b'0' && at(sql, i + 1) | 32 == b'x' {
-        let end = name_end(sql, i + 2)
+        let end = digits_end(sql, i + 2, 16)
+        let mut first = i + 2
+        while first < end && (sql[first] == b'0' || sql[first] == b'_') {
+            first += 1
+        }
+        let mut wide: u64 = 0
+        for j in first .. end {
+            if sql[j] != b'_' {
+                wide += 1
+            }
+        }
+        if end == i + 2 || wide > 16 || is_name_part(at(sql, end)) {
+            return (name_end(sql, end), Bad)
+        }
         return (end, Whole)
     }
     let mut sort: Sort = Whole
-    while number.is_digit(at(sql, i)) {
-        i += 1
-    }
+    i = digits_end(sql, i, 10)
     if at(sql, i) == b'.' {
         sort = Decimal
-        i += 1
-        while number.is_digit(at(sql, i)) {
-            i += 1
-        }
+        i = digits_end(sql, i + 1, 10)
     }
     if at(sql, i) | 32 == b'e' {
         let sign = at(sql, i + 1) == b'-' || at(sql, i + 1) == b'+'
@@ -314,10 +338,7 @@ fn number_end(sql: Bytes, from: u64) -> (u64, Sort) noalloc {
         }
         if number.is_digit(at(sql, digits)) {
             sort = Decimal
-            i = digits
-            while number.is_digit(at(sql, i)) {
-                i += 1
-            }
+            i = digits_end(sql, digits, 10)
         }
     }
     if is_name_part(at(sql, i)) {

@@ -4366,3 +4366,16 @@ pub const PLANNED: String =
     #|65534
     #|0
     #|
+    #|query III nosort
+    #|SELECT 0x1_0, 1_000, 2_0e1_0 = 200000000000.0
+    #|----
+    #|16
+    #|1000
+    #|1
+    #|
+    #|statement error
+    #|SELECT 0x1g
+    #|
+    #|statement error
+    #|SELECT 1__0
+    #|

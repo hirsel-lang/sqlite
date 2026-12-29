@@ -55,7 +55,13 @@ pub fn parser(sql: Bytes, take tree: ast.Tree) -> Parser {
     list.reserve(mut tree.nodes, list.len(tokens))
     list.reserve(mut tree.names, list.len(tokens))
     list.reserve(mut tree.text, 2 * list.len(sql))
-    Parser(sql: text, tokens: tokens, at: 0, depth: 0, tree: tree)
+    Parser(
+        sql: text,
+        tokens: tokens,
+        at: 0,
+        depth: 0,
+        tree: tree,
+    )
 }
 
 fn peek(p: Parser) -> lex.Token noalloc {
@@ -297,25 +303,42 @@ fn collation(mut p: Parser) -> Result[u32, pager.Fault] {
     }
 }
 
+/// The text of a number without the _ between its digits.
+fn numeral(p: Parser, t: lex.Token) -> Bytes {
+    let mut out: Bytes = list.new()
+    for b in list.slice(p.sql, int.widen(t.at), int.widen(t.end)) {
+        if b != b'_' {
+            list.push(mut out, b)
+        }
+    }
+    out
+}
+
 fn number_node(mut p: Parser, t: lex.Token) -> u32 {
-    let from: u64 = int.widen(t.at)
-    let end: u64 = int.widen(t.end)
-    let digits = list.slice(p.sql, from, end)
-    if t.sort == Whole {
-        if end - from > 2 && digits[1] | 32 == b'x' {
+    let digits = list.slice(p.sql, int.widen(t.at), int.widen(t.end))
+    let made = if std.list.contains(digits, b'_') {
+        number_of(numeral(p, t), t.sort)
+    } else {
+        number_of(digits, t.sort)
+    }
+    ast.add(mut p.tree, made)
+}
+
+fn number_of(digits: Bytes, sort: lex.Sort) -> ast.Node noalloc {
+    if sort == Whole {
+        if list.len(digits) > 2 && digits[1] | 32 == b'x' {
             let mut v: u64 = 0
             for i in 2 .. list.len(digits) {
                 v = (v << 4) | int.widen(option.unwrap_or(int.ascii_digit(digits[i], 16), 0))
             }
-            return ast.add(mut p.tree, Int(value: int.truncate(v)))
+            return Int(value: int.truncate(v))
         }
         let whole = number.parse_int(digits)
         if whole.code == 0 {
-            return ast.add(mut p.tree, Int(value: whole.value))
+            return Int(value: whole.value)
         }
     }
-    let real = number.parse_real(digits)
-    ast.add(mut p.tree, Real(value: real.value))
+    Real(value: number.parse_real(digits).value)
 }
 
 type Infix {
@@ -768,8 +791,7 @@ fn marked(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
     if t.mark == Minus {
         let digit = peek(p)
         if digit.sort == Whole {
-            let text = list.slice(p.sql, int.widen(digit.at), int.widen(digit.end))
-            if number.parse_int(text).code == 3 {
+            if number.parse_int(numeral(p, digit)).code == 3 {
                 advance(mut p)
                 return Ok(ast.add(mut p.tree, Int(value: int.I64_MIN)))
             }
