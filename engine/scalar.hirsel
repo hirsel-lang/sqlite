@@ -1062,7 +1062,8 @@ pub fn apply(
                 if c == 0 {
                     record.EMPTY
                 } else {
-                    record.integer(int.widen(c))
+                    let signed: i32 = int.truncate(c)
+                    record.integer(int.widen(signed))
                 }
             },
             Char => {
