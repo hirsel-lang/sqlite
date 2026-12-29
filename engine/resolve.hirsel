@@ -45,7 +45,8 @@ fn named(t: ast.Tree, s: schema.Schema, source: u32, column: u32) -> Bytes {
 fn is_named(t: ast.Tree, s: schema.Schema, source: u32, column: u32, name: Bytes) -> bool noalloc {
     let x = t.sources[int.widen(source)]
     if x.table == ast.NONE {
-        return ast.same_name(ast.name(t, t.outputs[int.widen(x.outputs_at + column)].name), name)
+        let o = t.outputs[int.widen(x.outputs_at + column)]
+        return o.seen != Key && ast.same_name(ast.name(t, o.name), name)
     }
     ast.same_name(schema.text(s, schema.column(s, schema.table(s, x.table), column).name), name)
 }
@@ -94,6 +95,68 @@ fn is_rowid(name: Bytes) -> bool noalloc {
     ast.same_name(name, b"rowid") || ast.same_name(name, b"_rowid_") || ast.same_name(name, b"oid")
 }
 
+fn is_nested(t: ast.Tree, source: u32) -> bool noalloc {
+    let x = t.sources[int.widen(source)]
+    x.select != ast.NONE && t.cores[int.widen(t.selects[int.widen(x.select)].cores_at)].nested
+}
+
+fn belongs(t: ast.Tree, o: ast.Output, table: u32) -> bool noalloc {
+    table == ast.NONE
+        || o.owner != ast.NONE && ast.same_name(ast.name(t, o.owner), ast.name(t, table))
+}
+
+// The column a source has for a name, and in how many places; is_key when only a rowid answers.
+fn seek(
+    t: ast.Tree,
+    s: schema.Schema,
+    source: u32,
+    table: u32,
+    name: Bytes,
+) -> (u32, u32, bool) noalloc {
+    if is_nested(t, source) {
+        let x = t.sources[int.widen(source)]
+        let mut column = ast.NONE
+        let mut count: u32 = 0
+        let mut key = ast.NONE
+        let mut keys: u32 = 0
+        for i in 0u32 .. x.outputs_len {
+            let o = t.outputs[int.widen(x.outputs_at + i)]
+            if o.seen == Key {
+                if belongs(t, o, table) {
+                    key = i
+                    keys += 1
+                }
+            } else if ast.same_name(ast.name(t, o.name), name) && belongs(t, o, table) {
+                if count == 0 {
+                    column = i
+                }
+                count += 1
+                if o.seen == Shared {
+                    break
+                }
+            }
+        }
+        if count > 0 {
+            return (column, count, false)
+        }
+        if keys > 0 && is_rowid(name) {
+            return (key, keys, true)
+        }
+    }
+    if !answers(t, s, source, table) {
+        return (ast.NONE, 0, false)
+    }
+    let c = find_column(t, s, source, name)
+    if c != ast.NONE {
+        return (c, 1, false)
+    }
+    if has_rowid(t, s, source) {
+        (schema.ROWID, 1, true)
+    } else {
+        (ast.NONE, 0, false)
+    }
+}
+
 fn look_up(
     t: ast.Tree,
     s: schema.Schema,
@@ -113,25 +176,20 @@ fn look_up(
         let mut column = ast.NONE
         for i in 0u32 .. scope.from_len {
             let source = scope.from_at + i
-            if !answers(t, s, source, table) {
+            let (c, hits, is_key) = seek(t, s, source, table, name)
+            if hits == 0 || count > 0 && (is_key || in_using(t, source, name)) {
                 continue
             }
-            let c = find_column(t, s, source, name)
-            if c != ast.NONE {
-                if count > 0 && in_using(t, source, name) {
-                    continue
-                }
-                count += 1
-                at = source
-                column = c
-            } else if count == 0 && has_rowid(t, s, source) {
-                tables += 1
-                at = source
+            if is_key {
+                tables += hits
+            } else {
+                count += hits
             }
+            at = source
+            column = c
         }
         if count == 0 && tables > 0 && is_rowid(name) {
             count = tables
-            column = schema.ROWID
         }
         if count > 1 {
             return Error(Schema)
@@ -1592,6 +1650,8 @@ pub fn outputs(
                 } else {
                     how
                 },
+                owner: item.owner,
+                seen: item.seen,
             ),
         )
     }
@@ -1676,6 +1736,9 @@ fn join_columns(mut t: ast.Tree, s: schema.Schema, from: u32, i: u32) -> Result[
         let mut shared: List[u32] = list.new()
         for c in 0u32 .. columns(t, s, id) {
             let name = named(t, s, id, c)
+            if find_column(t, s, id, name) != c {
+                continue
+            }
             for k in 0u32 .. i {
                 if find_column(t, s, from + k, name) != ast.NONE {
                     let n = ast.intern(mut t, name)
@@ -1729,6 +1792,86 @@ fn column_node(mut t: ast.Tree, s: schema.Schema, source: u32, column: u32) -> u
     )
 }
 
+// Whether the USING of join makes this column one with others; of equal names only the first is.
+fn merged(t: ast.Tree, s: schema.Schema, join: u32, source: u32, column: u32) -> bool {
+    let name = named(t, s, source, column)
+    in_using(t, join, name) && find_column(t, s, source, name) == column
+}
+
+fn seen_as(expr: u32, owner: u32, seen: ast.Seen) -> ast.Item noalloc {
+    ast.Item(expr: expr, alias: ast.NONE, label: ast.NONE, owner: owner, seen: seen)
+}
+
+fn has_name(t: ast.Tree, names: List[u32], name: u32) -> bool noalloc {
+    for n in names {
+        if ast.same_name(ast.name(t, n), ast.name(t, name)) {
+            return true
+        }
+    }
+    false
+}
+
+// Every column of a join in parentheses, with the table it is from, and before the first table
+// that has it each column that USING makes one.
+fn expose(mut t: ast.Tree, s: schema.Schema, c: ast.Core, mut out: List[ast.Item]) {
+    let mut shared: List[u32] = list.new()
+    for k in 0u32 .. c.from_len {
+        let id = c.from_at + k
+        let x = t.sources[int.widen(id)]
+        let last = k + 1 == c.from_len
+        if !last {
+            let next = t.sources[int.widen(id + 1)]
+            for u in 0u32 .. next.using_len {
+                let name = ast.link(t, next.using_at, u)
+                if has_name(t, shared, name) {
+                    continue
+                }
+                list.push(mut shared, name)
+                for i in 0u32 ..= k {
+                    let j = find_column(t, s, c.from_at + i, ast.name(t, name))
+                    if j != ast.NONE {
+                        let e = column_node(mut t, s, c.from_at + i, j)
+                        list.push(mut out, seen_as(e, ast.NONE, Shared))
+                        break
+                    }
+                }
+            }
+        }
+        let nested = is_nested(t, id)
+        for j in 0u32 .. columns(t, s, id) {
+            let mut owner = if x.alias == ast.NONE {
+                x.name
+            } else {
+                x.alias
+            }
+            let mut seen: ast.Seen = Own
+            if nested {
+                let o = t.outputs[int.widen(x.outputs_at + j)]
+                owner = o.owner
+                seen = o.seen
+            }
+            if seen != Key && (merged(t, s, id, id, j) || !last && merged(t, s, id + 1, id, j)) {
+                seen = Hidden
+            } else if seen == Shared {
+                let name = named(t, s, id, j)
+                let n = ast.intern(mut t, name)
+                list.push(mut shared, n)
+            }
+            let e = column_node(mut t, s, id, j)
+            list.push(mut out, seen_as(e, owner, seen))
+        }
+        if has_rowid(t, s, id) {
+            let owner = if x.alias == ast.NONE {
+                x.name
+            } else {
+                x.alias
+            }
+            let e = ast.add(mut t, Column(source: id, column: schema.ROWID))
+            list.push(mut out, seen_as(e, owner, Key))
+        }
+    }
+}
+
 fn expand(mut t: ast.Tree, s: schema.Schema, mut c: ast.Core) -> Result[(), pager.Fault] {
     let mut any = false
     for i in 0u32 .. c.items_len {
@@ -1740,22 +1883,35 @@ fn expand(mut t: ast.Tree, s: schema.Schema, mut c: ast.Core) -> Result[(), page
         return Ok(())
     }
     let mut out: List[ast.Item] = list.new()
+    if c.nested {
+        expose(mut t, s, c, mut out)
+        c.items_len = 0
+    }
     for i in 0u32 .. c.items_len {
         let item = t.items[int.widen(c.items_at + i)]
         if let Star(table) = ast.node(t, item.expr) {
             let mut found = false
             for k in 0u32 .. c.from_len {
                 let id = c.from_at + k
-                if !answers(t, s, id, table) {
+                let nested = is_nested(t, id)
+                if !nested && !answers(t, s, id, table) {
                     continue
                 }
-                found = true
                 for j in 0u32 .. columns(t, s, id) {
-                    if table == ast.NONE && k > 0 && in_using(t, id, named(t, s, id, j)) {
+                    if nested {
+                        let o = t.outputs[int.widen(t.sources[int.widen(id)].outputs_at + j)]
+                        if !belongs(t, o, table)
+                            || o.seen == Key
+                            || o.seen == Hidden && table == ast.NONE {
+                            continue
+                        }
+                    }
+                    found = true
+                    if table == ast.NONE && k > 0 && merged(t, s, id, id, j) {
                         continue
                     }
                     let e = column_node(mut t, s, id, j)
-                    list.push(mut out, ast.Item(expr: e, alias: ast.NONE, label: ast.NONE))
+                    list.push(mut out, seen_as(e, ast.NONE, Own))
                 }
             }
             if !found {

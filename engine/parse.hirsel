@@ -605,7 +605,7 @@ fn membership(mut p: Parser, left: u32) -> Result[u32, pager.Fault] {
 fn whole_table(mut p: Parser, table: u32) -> u32 {
     let from = ast.size(p.tree.sources)
     list.push(mut p.tree.sources, plain_source(table))
-    star_select(mut p, from, 1)
+    star_select(mut p, from, 1, false)
 }
 
 pub fn plain_source(name: u32) -> ast.Source noalloc {
@@ -632,15 +632,19 @@ pub fn plain_source(name: u32) -> ast.Source noalloc {
     )
 }
 
-fn star_select(mut p: Parser, from: u32, count: u32) -> u32 {
+fn star_select(mut p: Parser, from: u32, count: u32, nested: bool) -> u32 {
     let star = ast.add(mut p.tree, Star(table: ast.NONE))
-    list.push(mut p.tree.items, ast.Item(expr: star, alias: ast.NONE, label: ast.NONE))
+    list.push(
+        mut p.tree.items,
+        ast.Item(expr: star, alias: ast.NONE, label: ast.NONE, owner: ast.NONE, seen: Own),
+    )
     list.push(
         mut p.tree.cores,
         ast.Core(
             op: Single,
             distinct: false,
             values: false,
+            nested: nested,
             items_at: ast.size(p.tree.items) - 1,
             items_len: 1,
             from_at: from,
@@ -1168,7 +1172,10 @@ fn values(
         expect(mut p, CloseParen)?
         let at = ast.size(p.tree.items)
         for e in row {
-            list.push(mut p.tree.items, ast.Item(expr: e, alias: ast.NONE, label: ast.NONE))
+            list.push(
+                mut p.tree.items,
+                ast.Item(expr: e, alias: ast.NONE, label: ast.NONE, owner: ast.NONE, seen: Own),
+            )
         }
         list.push(
             mut cores,
@@ -1176,6 +1183,7 @@ fn values(
                 op: op,
                 distinct: false,
                 values: true,
+                nested: false,
                 items_at: at,
                 items_len: ast.size(row),
                 from_at: 0,
@@ -1238,6 +1246,7 @@ fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
         op: op,
         distinct: distinct,
         values: false,
+        nested: false,
         items_at: items_at,
         items_len: items_len,
         from_at: from_at,
@@ -1255,21 +1264,33 @@ fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
 fn item(mut p: Parser) -> Result[ast.Item, pager.Fault] {
     if mark(mut p, StarMark) {
         let star = ast.add(mut p.tree, Star(table: ast.NONE))
-        return Ok(ast.Item(expr: star, alias: ast.NONE, label: ast.NONE))
+        return Ok(ast.Item(
+            expr: star,
+            alias: ast.NONE,
+            label: ast.NONE,
+            owner: ast.NONE,
+            seen: Own,
+        ))
     }
     if can_name(peek(p)) && ahead(p, 1).mark == Dot && ahead(p, 2).mark == StarMark {
         let table = name(mut p)?
         advance(mut p)
         advance(mut p)
         let star = ast.add(mut p.tree, Star(table: table))
-        return Ok(ast.Item(expr: star, alias: ast.NONE, label: ast.NONE))
+        return Ok(ast.Item(
+            expr: star,
+            alias: ast.NONE,
+            label: ast.NONE,
+            owner: ast.NONE,
+            seen: Own,
+        ))
     }
     let from: u64 = int.widen(peek(p).at)
     let e = expression(mut p)?
     let to: u64 = int.widen(p.tokens[p.at - 1].end)
     let alias = alias(mut p)?
     let label = ast.intern(mut p.tree, list.slice(p.sql, from, to))
-    Ok(ast.Item(expr: e, alias: alias, label: label))
+    Ok(ast.Item(expr: e, alias: alias, label: label, owner: ast.NONE, seen: Own))
 }
 
 fn alias(mut p: Parser) -> Result[u32, pager.Fault] {
@@ -1291,20 +1312,22 @@ fn from_clause(mut p: Parser, mut out: List[ast.Source]) -> Result[(), pager.Fau
     let mut join: ast.Join = Comma
     let mut natural = false
     loop {
-        let mut s = source(mut p)?
-        s.join = join
-        s.natural = natural
-        if word(mut p, On) {
-            s.on = expression(mut p)?
-        } else if word(mut p, Using) {
-            expect(mut p, OpenParen)?
-            let mut columns: List[u32] = list.new()
-            names(mut p, mut columns)?
-            expect(mut p, CloseParen)?
-            s.using_at = ast.links(mut p.tree, columns)
-            s.using_len = ast.size(columns)
+        if let Some(found) = source(mut p, mut out)? {
+            let mut s = found
+            s.join = join
+            s.natural = natural
+            if word(mut p, On) {
+                s.on = expression(mut p)?
+            } else if word(mut p, Using) {
+                expect(mut p, OpenParen)?
+                let mut columns: List[u32] = list.new()
+                names(mut p, mut columns)?
+                expect(mut p, CloseParen)?
+                s.using_at = ast.links(mut p.tree, columns)
+                s.using_len = ast.size(columns)
+            }
+            list.push(mut out, s)
         }
-        list.push(mut out, s)
         natural = false
         if mark(mut p, CommaMark) {
             join = Comma
@@ -1333,29 +1356,35 @@ fn from_clause(mut p: Parser, mut out: List[ast.Source]) -> Result[(), pager.Fau
     }
 }
 
-fn source(mut p: Parser) -> Result[ast.Source, pager.Fault] {
+// A join in parentheses that comes first and has no name of its own goes straight into out.
+fn source(mut p: Parser, mut out: List[ast.Source]) -> Result[Option[ast.Source], pager.Fault] {
     if mark(mut p, OpenParen) {
         let mut inner = plain_source(ast.NONE)
+        let mut sources: List[ast.Source] = list.new()
         if starts_select(p) {
             let s = select(mut p)?
             inner.select = s
         } else {
-            let mut sources: List[ast.Source] = list.new()
             from_clause(mut p, mut sources)?
-            if list.len(sources) == 1 {
-                inner = sources[0]
-            } else {
-                let from = ast.size(p.tree.sources)
-                list.append(mut p.tree.sources, sources)
-                inner.select = star_select(mut p, from, ast.size(sources))
-            }
         }
         expect(mut p, CloseParen)?
         let label = alias(mut p)?
+        let count = ast.size(sources)
+        if count == 1 {
+            inner = sources[0]
+        } else if count > 1 {
+            if list.is_empty(out) && label == ast.NONE && !is_word(p, On) && !is_word(p, Using) {
+                list.append(mut out, sources)
+                return Ok(None)
+            }
+            let from = ast.size(p.tree.sources)
+            list.append(mut p.tree.sources, sources)
+            inner.select = star_select(mut p, from, count, true)
+        }
         if label != ast.NONE {
             inner.alias = label
         }
-        return Ok(inner)
+        return Ok(Some(inner))
     }
     let mut table = name(mut p)?
     let qualified = mark(mut p, Dot)
@@ -1379,7 +1408,7 @@ fn source(mut p: Parser) -> Result[ast.Source, pager.Fault] {
         expect_word(mut p, By)?
         s.index = name(mut p)?
     }
-    Ok(s)
+    Ok(Some(s))
 }
 
 pub fn statement(mut p: Parser) -> Result[u32, pager.Fault] {

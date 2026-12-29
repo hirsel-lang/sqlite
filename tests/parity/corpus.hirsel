@@ -4243,3 +4243,115 @@ pub const PLANNED: String =
     #|1
     #|2
     #|
+    #|statement ok
+    #|CREATE TABLE ja(x INTEGER, n INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE jb(x INTEGER, y INTEGER)
+    #|
+    #|statement ok
+    #|CREATE TABLE jc(y INTEGER, z INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO ja VALUES (1, 7), (2, 8), (3, 9)
+    #|
+    #|statement ok
+    #|INSERT INTO jb VALUES (1, 10), (2, 20), (2, 21), (5, 50)
+    #|
+    #|statement ok
+    #|INSERT INTO jc VALUES (10, 100), (21, 210), (50, 500)
+    #|
+    #|query IIIIII nosort
+    #|SELECT * FROM ja LEFT JOIN (jb JOIN jc ON jb.y = jc.y) ON ja.x = jb.x ORDER BY ja.x
+    #|----
+    #|1
+    #|7
+    #|1
+    #|10
+    #|10
+    #|100
+    #|2
+    #|8
+    #|2
+    #|21
+    #|21
+    #|210
+    #|3
+    #|9
+    #|NULL
+    #|NULL
+    #|NULL
+    #|NULL
+    #|
+    #|query IIIII nosort
+    #|SELECT * FROM ja JOIN (jb JOIN jc USING (y)) ON ja.x = jb.x ORDER BY ja.x
+    #|----
+    #|1
+    #|7
+    #|10
+    #|1
+    #|100
+    #|2
+    #|8
+    #|21
+    #|2
+    #|210
+    #|
+    #|query IIIII nosort
+    #|SELECT jb.*, jc.y, y, jb.rowid FROM ja JOIN (jb JOIN jc USING (y)) USING (x) ORDER BY ja.x
+    #|----
+    #|1
+    #|10
+    #|10
+    #|10
+    #|1
+    #|2
+    #|21
+    #|21
+    #|21
+    #|3
+    #|
+    #|query IIII nosort
+    #|SELECT * FROM (jb JOIN jc USING (y)) JOIN ja USING (x) ORDER BY x
+    #|----
+    #|1
+    #|10
+    #|100
+    #|7
+    #|2
+    #|21
+    #|210
+    #|8
+    #|
+    #|query IIIII nosort
+    #|SELECT * FROM ja NATURAL JOIN (jb AS p JOIN jb AS q ON p.x = q.x) ORDER BY n, p.y, q.y
+    #|----
+    #|1
+    #|7
+    #|10
+    #|1
+    #|10
+    #|2
+    #|8
+    #|20
+    #|2
+    #|20
+    #|2
+    #|8
+    #|20
+    #|2
+    #|21
+    #|2
+    #|8
+    #|21
+    #|2
+    #|20
+    #|2
+    #|8
+    #|21
+    #|2
+    #|21
+    #|
+    #|statement error
+    #|SELECT x FROM ja JOIN (jb JOIN jc USING (y))
+    #|

@@ -115,16 +115,24 @@ pub type Term {
     item: u32
 }
 
+// How a column of a join in parentheses is seen from outside: Shared stands for the columns that
+// USING made one, Hidden is one of those, and Key is the rowid of a table inside.
+pub type Seen: key = Own | Shared | Hidden | Key
+
 pub type Item {
     expr: u32,
     alias: u32,
-    label: u32
+    label: u32,
+    owner: u32,
+    seen: Seen
 }
 
 pub type Output {
     name: u32,
     affinity: u32,
-    collation: u32
+    collation: u32,
+    owner: u32,
+    seen: Seen
 }
 
 pub type Join: key = Comma | Inner | Cross | Left
@@ -157,6 +165,7 @@ pub type Core {
     op: Compound,
     distinct: bool,
     values: bool,
+    nested: bool,
     items_at: u32,
     items_len: u32,
     from_at: u32,
