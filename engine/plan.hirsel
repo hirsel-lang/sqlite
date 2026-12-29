@@ -1712,11 +1712,12 @@ fn automatic(t: ast.Tree, s: schema.Schema, mut b: Builder, table: schema.Table,
     }
 }
 
-fn allowed(only: u32, index: u32, first: bool) -> bool noalloc {
+// SQLite ignores NOT INDEXED for a table that is keyed by its primary key.
+fn allowed(only: u32, index: u32, first: bool, keyed: bool) -> bool noalloc {
     if only == ast.NONE {
         true
     } else if only == ast.UNINDEXED {
-        first
+        first || keyed
     } else {
         !first && index == only
     }
@@ -1761,7 +1762,7 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
     let only = t.sources[int.widen(b.from_at + source)].index
     while first || next != ast.NONE {
         let x = probe_of(s, table, next)
-        let listed = allowed(only, next, first)
+        let listed = allowed(only, next, first, table.primary != ast.NONE)
         let usable = first || schema.index(s, next).usable
         next = if first {
             table.indexes
@@ -1806,6 +1807,7 @@ fn add_table(t: ast.Tree, s: schema.Schema, mut b: Builder, source: u32, prereq:
                 )
             if help
                 || table.primary != ast.NONE
+                || only != ast.NONE
                 || (whole && !x.unordered && x.width < table.width) {
                 n.run = rows + 1 + 15 * x.width / std.order.max(table.width, 1)
                 if !whole {
@@ -2736,7 +2738,8 @@ fn shortcut(t: ast.Tree, s: schema.Schema, b: Builder) -> Option[Loop] {
     let only = t.sources[int.widen(b.from_at)].index
     while first || next != ast.NONE {
         let x = probe_of(s, table, next)
-        let usable = (first || schema.index(s, next).usable) && allowed(only, next, first)
+        let usable = (first || schema.index(s, next).usable)
+            && allowed(only, next, first, table.primary != ast.NONE)
         next = if first {
             table.indexes
         } else {
