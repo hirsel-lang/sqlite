@@ -4542,3 +4542,21 @@ pub const PLANNED: String =
     #|----
     #|1
     #|
+    #|query I nosort
+    #|SELECT 2 EXCEPT VALUES (2), (7)
+    #|----
+    #|
+    #|query I nosort
+    #|SELECT sum(column1) FROM (VALUES (1), (2), (3) INTERSECT VALUES (3), (2), (9))
+    #|----
+    #|5
+    #|
+    #|query I nosort
+    #|SELECT count(*) FROM (SELECT 1 UNION VALUES (2), (2))
+    #|----
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT k FROM iu WHERE k IN (SELECT 3 EXCEPT VALUES (iu.k + 1), (3))
+    #|----
+    #|

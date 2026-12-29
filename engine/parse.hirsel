@@ -660,36 +660,44 @@ pub fn plain_source(name: u32) -> ast.Source noalloc {
 }
 
 fn star_select(mut p: Parser, from: u32, count: u32, nested: bool) -> u32 {
+    let c = star_core(mut p, Single, from, count, nested)
+    plain_select(mut p, [c])
+}
+
+fn star_core(mut p: Parser, op: ast.Compound, from: u32, count: u32, nested: bool) -> ast.Core {
     let star = ast.add(mut p.tree, Star(table: ast.NONE))
     list.push(
         mut p.tree.items,
         ast.Item(expr: star, alias: ast.NONE, label: ast.NONE, owner: ast.NONE, seen: Own),
     )
-    list.push(
-        mut p.tree.cores,
-        ast.Core(
-            op: Single,
-            distinct: false,
-            values: false,
-            nested: nested,
-            items_at: ast.size(p.tree.items) - 1,
-            items_len: 1,
-            from_at: from,
-            from_len: count,
-            filter: ast.NONE,
-            group_at: 0,
-            group_len: 0,
-            having: ast.NONE,
-            late: ast.NONE,
-            aggregate: false,
-            complex: false,
-        ),
+    ast.Core(
+        op: op,
+        distinct: false,
+        values: false,
+        nested: nested,
+        items_at: ast.size(p.tree.items) - 1,
+        items_len: 1,
+        from_at: from,
+        from_len: count,
+        filter: ast.NONE,
+        group_at: 0,
+        group_len: 0,
+        having: ast.NONE,
+        late: ast.NONE,
+        aggregate: false,
+        complex: false,
     )
+}
+
+fn plain_select(mut p: Parser, take cores: List[ast.Core]) -> u32 {
+    let at = ast.size(p.tree.cores)
+    let count = ast.size(cores)
+    ast.settle(mut p.tree.cores, take cores)
     list.push(
         mut p.tree.selects,
         ast.Select(
-            cores_at: ast.size(p.tree.cores) - 1,
-            cores_len: 1,
+            cores_at: at,
+            cores_len: count,
             order_at: 0,
             order_len: 0,
             limit: ast.NONE,
@@ -1045,7 +1053,20 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
     let mut op: ast.Compound = Single
     loop {
         if word(mut p, Values) {
-            values(mut p, op, mut cores)?
+            let mut rows: List[ast.Core] = list.new()
+            values(mut p, op, mut rows)?
+            if list.len(rows) > 1 && op != Single {
+                // The operator takes the rows together, not only the first of them.
+                rows[0].op = Single
+                let mut whole = plain_source(ast.NONE)
+                whole.select = plain_select(mut p, take rows)
+                let from = ast.size(p.tree.sources)
+                list.push(mut p.tree.sources, whole)
+                let c = star_core(mut p, op, from, 1, false)
+                list.push(mut cores, c)
+            } else {
+                list.append(mut cores, rows)
+            }
         } else {
             let c = core(mut p, op)?
             list.push(mut cores, c)
