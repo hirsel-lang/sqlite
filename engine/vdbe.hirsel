@@ -18,6 +18,9 @@ pub const INTERSECT: u32 = 3
 
 const LOW: u64 = 0xffff_ffff_ffff
 
+/// The bits of `how` that ask for a collation or for numbers.
+const CONVERTED: u32 = 0xb0
+
 const FIXED: u64 = 3
 
 pub type Op =
@@ -511,7 +514,51 @@ fn judge(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg)
             GREATER
         }
     }
+    unlike(mem, heaps, how, a, b)
+}
+
+/// Compares two values that aren't both integers.
+fn unlike(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg) -> u32 {
+    let sides = how & (LESS | GREATER)
+    if a.tag == record.TEXT
+        && b.tag == record.TEXT
+        && how & CONVERTED == 0
+        && (sides == 0 || sides == LESS | GREATER) {
+        // Only equality matters here, so texts of different lengths need no look at their bytes.
+        return if a.len == b.len && same_text(mem, heaps, a, b) {
+            EQUAL
+        } else {
+            LESS | GREATER
+        }
+    }
     verdict(mem, heaps, how, a, b)
+}
+
+fn same_text(mem: Bytes, heaps: List[Bytes], a: record.Reg, b: record.Reg) -> bool noalloc {
+    let space = a.bits >> 48
+    if space == 0 {
+        same_text_with(mem, heaps, mem, a, b)
+    } else {
+        same_text_with(mem, heaps, heaps[space], a, b)
+    }
+}
+
+fn same_text_with(
+    mem: Bytes,
+    heaps: List[Bytes],
+    a_bytes: Bytes,
+    a: record.Reg,
+    b: record.Reg,
+) -> bool noalloc {
+    let n: u64 = int.widen(a.len)
+    let from = a.bits & LOW
+    let other = b.bits & LOW
+    let space = b.bits >> 48
+    if space == 0 {
+        record.same_bytes(a_bytes, from, mem, other, n)
+    } else {
+        record.same_bytes(a_bytes, from, heaps[space], other, n)
+    }
 }
 
 type Math: key = Plus | Minus | Times | Over | Modulo
@@ -779,6 +826,13 @@ fn call(
             return Ok(())
         }
     }
+    if f == Abs {
+        let r = vm.regs[at(x.lists[at(from)])]
+        if r.tag == record.INTEGER {
+            vm.regs[at(d)] = scalar.absolute(record.as_integer(r))?
+            return Ok(())
+        }
+    }
     gather(mem, mut vm, x.lists, from, what >> 16)
     let mut out: Bytes = core.replace(mut vm.heaps[FIXED + at(d)], list.new())
     let made = scalar.apply(f, vm.row, vm.scratch, (what >> 8) & 3, mut out)?
@@ -819,12 +873,12 @@ fn resembles_with(
     how: scalar.Pattern,
 ) -> bool noalloc {
     let from = b.bits & LOW
-    let to = from + int.widen(b.len)
+    let n: u64 = int.widen(b.len)
     let space = b.bits >> 48
     if space == 0 {
-        scalar.matches(pattern, list.slice(mem, from, to), how)
+        scalar.matches_at(pattern, mem, from, n, how)
     } else {
-        scalar.matches(pattern, list.slice(heaps[space], from, to), how)
+        scalar.matches_at(pattern, heaps[space], from, n, how)
     }
 }
 
@@ -1444,7 +1498,7 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         GREATER
                     }
                 } else {
-                    found = verdict(p.mem, vm.heaps, how, u, v)
+                    found = unlike(p.mem, vm.heaps, how, u, v)
                 }
                 if found & how != 0 {
                     pc = at(to)

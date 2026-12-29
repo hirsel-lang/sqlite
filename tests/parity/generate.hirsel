@@ -37,14 +37,16 @@ fn letters(mut r: Random, most: u64) -> String {
     out
 }
 
-/// Matches and recases a text of up to 47 runes, so every word and lane edge is met.
+/// Matches, recases and compares texts of up to 47 runes, so every word and lane edge is met.
+/// The texts of `l` have other data after them; the literal ends its memory.
 pub fn text_query(mut r: Random) -> String {
     let z = letters(mut r, 48)
     let first = letters(mut r, 4)
     let second = letters(mut r, 3)
     let wild = one(mut r, ["", "%", "_"])
     let glob = one(mut r, ["", "*", "?"])
-    "SELECT upper(z), lower(z), z LIKE '%\(first)\(wild)\(second)%', z LIKE '%\(first)', z GLOB '*\(first)\(glob)\(second)*' FROM (SELECT '\(z)' AS z)"
+    let start = "substr(z, 1, \(below(mut r, 12)))"
+    "SELECT upper(z), lower(z), z LIKE '%\(first)\(wild)\(second)%', z LIKE '%\(first)', z GLOB '*\(first)\(glob)\(second)*', \(start) = replace(\(start), 'a', 'b') FROM (SELECT '\(z)' AS z UNION ALL SELECT z FROM l)"
 }
 
 pub fn fixture(page: u64, analyzed: bool) -> List[String] {
@@ -71,6 +73,11 @@ pub fn fixture(page: u64, analyzed: bool) -> List[String] {
         "CREATE VIEW va AS SELECT id, i+1 AS i1, t, x FROM a WHERE id>0",
         "CREATE VIEW vd AS SELECT p, count(*) AS c, max(q) AS m FROM d GROUP BY p",
     ]
+    list.push(mut out, "CREATE TABLE l(z TEXT)")
+    let mut r = random(page)
+    for _ in 0u64 .. 40 {
+        list.push(mut out, "INSERT INTO l VALUES ('\(letters(mut r, 48))')")
+    }
     if analyzed {
         list.push(mut out, "ANALYZE")
     }

@@ -72,7 +72,7 @@ fn skip(z: Bytes, from: u64) -> u64 noalloc {
 }
 
 fn fold_rune(c: u32) -> u32 noalloc {
-    if c >= 65 && c <= 90 {
+    if int.wrapping_sub(c, 65) < 26 {
         c + 32
     } else {
         c
@@ -81,6 +81,53 @@ fn fold_rune(c: u32) -> u32 noalloc {
 
 pub fn matches(pattern: Bytes, z: Bytes, how: Pattern) -> bool noalloc {
     compare(pattern, 0, z, 0, how) == Yes
+}
+
+/// Whether `pattern` matches the `n` bytes of `z` from `from`. A pattern such as `%ab…` starts at
+/// the first `ab`, which 16 bytes at a time find even where the text ends inside a step.
+pub fn matches_at(pattern: Bytes, z: Bytes, from: u64, n: u64, how: Pattern) -> bool noalloc {
+    let mut skipped: u64 = 0
+    if at(pattern, 0) == int.truncate(how.any)
+        && literal(at(pattern, 1), how)
+        && literal(at(pattern, 2), how)
+        && from + n + 16 <= list.len(z) {
+        let a = folded(pattern[1], how)
+        let b = folded(pattern[2], how)
+        let lane_a: Simd[u8, 16] = simd.splat(a)
+        let lane_b: Simd[u8, 16] = simd.splat(b)
+        let flip_a: Simd[u8, 16] = simd.splat(int.truncate(fold_of(a, how.folded)))
+        let flip_b: Simd[u8, 16] = simd.splat(int.truncate(fold_of(b, how.folded)))
+        loop {
+            if skipped + 1 >= n {
+                return false
+            }
+            let x: Simd[u8, 16] = list.lanes(z, from + skipped)
+            let y: Simd[u8, 16] = list.lanes(z, from + skipped + 1)
+            let pairs = simd.eq(x | flip_a, lane_a) & simd.eq(y | flip_b, lane_b)
+            let ends = simd.eq(x, simd.splat(0u8))
+            let left = std.order.min(n - 1 - skipped, 16)
+            let hits = simd.bitmask(pairs | ends) & ((1 << left) - 1)
+            if hits != 0 {
+                skipped += int.widen(int.trailing_zeros(hits))
+                break
+            }
+            skipped += 16
+        }
+    }
+    compare(pattern, 0, list.slice(z, from, from + n), skipped, how) == Yes
+}
+
+fn literal(c: u8, how: Pattern) -> bool noalloc {
+    let x: u32 = int.widen(c)
+    c != 0 && c < 128 && x != how.any && x != how.one && x != how.escape
+}
+
+fn folded(c: u8, how: Pattern) -> u8 noalloc {
+    if how.folded {
+        int.truncate(fold_rune(int.widen(c)))
+    } else {
+        c
+    }
 }
 
 fn compare(pattern: Bytes, pattern_from: u64, z: Bytes, from: u64, how: Pattern) -> Match noalloc {
@@ -151,22 +198,22 @@ fn compare(pattern: Bytes, pattern_from: u64, z: Bytes, from: u64, how: Pattern)
                 c
             }
             let after = at(pattern, p)
-            let y: u32 = int.widen(after)
-            let paired = wanted < 128
-                && after != 0
-                && after < 128
-                && y != how.any
-                && y != how.one
-                && y != how.escape
-            let follow = if how.folded {
-                int.truncate(fold_rune(y))
-            } else {
-                after
-            }
+            let paired = wanted < 128 && literal(after, how)
+            let follow = folded(after, how)
             loop {
                 if paired {
                     s = seek_pair(z, s, int.truncate(wanted), follow, how.folded)
-                } else if wanted < 128 {
+                    if at(z, s) == 0 {
+                        return Never
+                    }
+                    s += 1
+                    let r = compare(pattern, p, z, s, how)
+                    if r != No {
+                        return r
+                    }
+                    continue
+                }
+                if wanted < 128 {
                     s = seek_byte(z, s, int.truncate(wanted), how.folded)
                 }
                 let (d, next) = rune(z, s)
@@ -900,6 +947,19 @@ fn recase(mut z: Bytes, letter: u8) {
     }
 }
 
+pub fn absolute(x: i64) -> Result[record.Reg, pager.Fault] noalloc {
+    if x == int.I64_MIN {
+        return Error(IntegerOverflow)
+    }
+    Ok(record.integer(
+        if x < 0 {
+            0 - x
+        } else {
+            x
+        },
+    ))
+}
+
 pub fn apply(
     f: ast.Function,
     args: List[record.Reg],
@@ -917,17 +977,7 @@ pub fn apply(
         match f {
             Abs => {
                 if first.tag == record.INTEGER {
-                    let x = record.as_integer(first)
-                    if x == int.I64_MIN {
-                        return Error(IntegerOverflow)
-                    }
-                    record.integer(
-                        if x < 0 {
-                            0 - x
-                        } else {
-                            x
-                        },
-                    )
+                    absolute(record.as_integer(first))?
                 } else if first.tag == record.NULL {
                     first
                 } else {

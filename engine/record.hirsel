@@ -311,6 +311,18 @@ pub fn order_text(a: Bytes, b: Bytes, collation: u32) -> Order noalloc {
     }
 }
 
+/// Whether the `n` bytes of `a` from `i` are those of `b` from `j`.
+pub fn same_bytes(a: Bytes, i: u64, b: Bytes, j: u64, n: u64) -> bool noalloc {
+    if n >= 4 && n <= 8 {
+        let x: u32 = list.word_be(a, i)
+        let y: u32 = list.word_be(b, j)
+        let u: u32 = list.word_be(a, i + n - 4)
+        let v: u32 = list.word_be(b, j + n - 4)
+        return (x ^ y) | (u ^ v) == 0
+    }
+    list.slice(a, i, i + n) == list.slice(b, j, j + n)
+}
+
 pub fn trimmed(a: Bytes) -> u64 noalloc {
     let mut n = list.len(a)
     while n > 0 && a[n - 1] == b' ' {
