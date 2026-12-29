@@ -603,10 +603,7 @@ pub fn width(t: ast.Tree, select: u32) -> u32 noalloc {
 pub fn affinity(t: ast.Tree, s: schema.Schema, id: u32) -> u32 noalloc {
     match ast.node(t, id) {
         Column(source, column) => column_affinity(t, s, source, column),
-        Scalar(select) => {
-            let q = t.selects[int.widen(select)]
-            affinity(t, s, t.items[int.widen(t.cores[int.widen(q.cores_at)].items_at)].expr)
-        },
+        Scalar(select) => affinity(t, s, last_item(t, select)),
         Cast(a: _, affinity: to) => to,
         Collate(a, collation: _) | Present(mark: _, a) | Fixed(a, b: _) => affinity(t, s, a),
         Register(at: _, like) => affinity(t, s, like),
@@ -639,10 +636,7 @@ pub fn affinity(t: ast.Tree, s: schema.Schema, id: u32) -> u32 noalloc {
 pub fn plain_column(t: ast.Tree, id: u32) -> bool noalloc {
     match ast.node(t, id) {
         Column(source: _, column: _) => true,
-        Scalar(select) => {
-            let q = t.selects[int.widen(select)]
-            plain_column(t, t.items[int.widen(t.cores[int.widen(q.cores_at)].items_at)].expr)
-        },
+        Scalar(select) => plain_column(t, last_item(t, select)),
         Collate(a, collation: _) | Present(mark: _, a) | Fixed(a, b: _) => plain_column(t, a),
         Register(at: _, like) => plain_column(t, like),
         Cast(a: _, affinity: _)
@@ -1615,6 +1609,12 @@ pub fn mixed_reals(t: ast.Tree, s: schema.Schema, x: ast.Source) -> List[u32] {
         }
     }
     out
+}
+
+// A subquery compares as its last arm does.
+pub fn last_item(t: ast.Tree, select: u32) -> u32 noalloc {
+    let q = t.selects[int.widen(select)]
+    item_expr(t, q, q.cores_len - 1, 0)
 }
 
 pub fn item_expr(t: ast.Tree, q: ast.Select, core: u32, i: u32) -> u32 noalloc {

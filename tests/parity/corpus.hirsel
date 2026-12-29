@@ -4500,3 +4500,45 @@ pub const PLANNED: String =
     #|----
     #|30
     #|
+    #|statement ok
+    #|CREATE TABLE iu(k INT, e TEXT)
+    #|
+    #|statement ok
+    #|CREATE INDEX iue ON iu(e)
+    #|
+    #|statement ok
+    #|INSERT INTO iu VALUES (1, '2.0'), (2, '2'), (3, '02')
+    #|
+    #|statement ok
+    #|CREATE TABLE iv(a INT)
+    #|
+    #|statement ok
+    #|INSERT INTO iv VALUES (2)
+    #|
+    #|query I nosort
+    #|SELECT k FROM iu WHERE e IN (SELECT a FROM iv UNION SELECT NULL) ORDER BY k
+    #|----
+    #|2
+    #|
+    #|query I nosort
+    #|SELECT k FROM iu WHERE e IN (SELECT NULL UNION SELECT a FROM iv) ORDER BY k
+    #|----
+    #|1
+    #|2
+    #|3
+    #|
+    #|query I nosort
+    #|SELECT '2.0' IN (SELECT a FROM iv UNION ALL SELECT 'x')
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT '2' = (SELECT a FROM iv UNION ALL SELECT NULL LIMIT 1)
+    #|----
+    #|0
+    #|
+    #|query I nosort
+    #|SELECT '02' = (SELECT 2 UNION ALL SELECT a FROM iv LIMIT 1)
+    #|----
+    #|1
+    #|

@@ -446,8 +446,7 @@ pub fn in_affinity(t: ast.Tree, s: schema.Schema, left: u32, select: u32) -> u32
             a
         }
     }
-    let q = t.selects[int.widen(select)]
-    resolve.pair_affinity(resolve.affinity(t, s, resolve.item_expr(t, q, 0, 0)), a)
+    resolve.pair_affinity(resolve.affinity(t, s, resolve.last_item(t, select)), a)
 }
 
 pub fn disjuncts(t: ast.Tree, id: u32, mut out: List[u32]) {
@@ -2110,10 +2109,7 @@ fn reads_column(t: ast.Tree, id: u32) -> bool noalloc {
     match ast.node(t, id) {
         Column(..) => true,
         Collate(a, ..) | Present(a, ..) | Fixed(a, ..) => reads_column(t, a),
-        Scalar(select) => {
-            let q = t.selects[int.widen(select)]
-            reads_column(t, t.items[int.widen(t.cores[int.widen(q.cores_at)].items_at)].expr)
-        },
+        Scalar(select) => reads_column(t, resolve.last_item(t, select)),
         Null
             | Int(..)
             | Real(..)
