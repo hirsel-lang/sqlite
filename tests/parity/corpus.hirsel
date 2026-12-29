@@ -4075,3 +4075,27 @@ pub const PLANNED: String =
     #|0
     #|0
     #|
+    #|statement ok
+    #|CREATE TABLE lg(a REAL)
+    #|
+    #|statement ok
+    #|INSERT INTO lg VALUES (2.5)
+    #|
+    #|query TRT nosort
+    #|SELECT typeof(a), a / 4, a || '' FROM (SELECT a FROM lg UNION ALL SELECT a FROM lf WHERE a = 2)
+    #|----
+    #|real
+    #|0.625
+    #|2.5
+    #|real
+    #|0.500
+    #|2.0
+    #|
+    #|query TT nosort
+    #|SELECT typeof(a), a || '' FROM (SELECT a FROM lg UNION SELECT a FROM lf WHERE a = 2) ORDER BY a
+    #|----
+    #|real
+    #|2.0
+    #|real
+    #|2.5
+    #|

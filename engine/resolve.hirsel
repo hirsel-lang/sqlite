@@ -1436,6 +1436,24 @@ fn output_affinity(t: ast.Tree, s: schema.Schema, q: ast.Select, i: u32) -> u32 
     found
 }
 
+// The REAL columns of a compound subquery that some arm may fill with an integer.
+pub fn mixed_reals(t: ast.Tree, s: schema.Schema, x: ast.Source) -> List[u32] {
+    let mut out: List[u32] = list.new()
+    let q = t.selects[int.widen(x.select)]
+    for i in 0u32 .. x.outputs_len {
+        if t.outputs[int.widen(x.outputs_at + i)].affinity != parse.AS_REAL {
+            continue
+        }
+        for k in 0u32 .. q.cores_len {
+            if affinity(t, s, item_expr(t, q, k, i)) != parse.AS_REAL {
+                list.push(mut out, i)
+                break
+            }
+        }
+    }
+    out
+}
+
 pub fn item_expr(t: ast.Tree, q: ast.Select, core: u32, i: u32) -> u32 noalloc {
     t.items[int.widen(t.cores[int.widen(q.cores_at + core)].items_at + i)].expr
 }

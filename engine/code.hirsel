@@ -8,7 +8,8 @@ type Place {
     far: bool,
     begun: bool,
     opened: bool,
-    seats: List[Seat]
+    seats: List[Seat],
+    reals: List[u32]
 }
 
 type Seat {
@@ -207,6 +208,7 @@ fn vacant(table: u32) -> Place {
         begun: false,
         opened: false,
         seats: list.new(),
+        reals: list.new(),
     )
 }
 
@@ -269,9 +271,13 @@ fn main_cursor(mut g: Gen, s: schema.Schema, k: u64) -> u32 {
 
 fn load_bag(mut g: Gen, k: u64) {
     let from = ast.size(g.x.wants)
+    let mut mixed: List[u32] = list.new()
     for i in 0 .. list.len(g.places[k].seats) {
         if !g.places[k].seats[i].ready && g.places[k].seats[i].column != schema.PRESENT {
             g.places[k].seats[i].ready = true
+            if std.list.contains(g.places[k].reals, g.places[k].seats[i].column) {
+                list.push(mut mixed, g.places[k].seats[i].reg)
+            }
             let w = vdbe.Want(
                 column: g.places[k].seats[i].spot,
                 reg: g.places[k].seats[i].reg,
@@ -284,6 +290,9 @@ fn load_bag(mut g: Gen, k: u64) {
     let n = ast.size(g.x.wants) - from
     let b = g.places[k].bag
     push(mut g, BagLoad(b: b | (n << 16), at: from))
+    for r in mixed {
+        push(mut g, Affinity(a: r, kind: parse.AS_STORED_REAL, d: r))
+    }
 }
 
 fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32) {
@@ -2411,6 +2420,7 @@ fn materialize(
             continue
         }
         let b = new_bag(mut g, x.outputs_len, [])
+        g.places[at(id)].reals = resolve.mixed_reals(t, s, x)
         let depends = resolve.outer(t, x.select)
         list.push(mut correlated, depends)
         if !depends && x.cte == ast.NONE {
