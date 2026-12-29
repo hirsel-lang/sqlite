@@ -2000,6 +2000,8 @@ fn burden(g: Gen, t: ast.Tree, s: schema.Schema, id: u32, source: u32) -> u32 {
                 && spot_of(s, g.places[at(source)], column, true) == ast.NONE {
                 return 1
             }
+        } else if let Fixed(a, b: _) = ast.node(t, e) {
+            list.push(mut stack, a)
         } else {
             resolve.children(t, e, mut stack)
         }

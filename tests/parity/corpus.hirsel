@@ -4144,3 +4144,16 @@ pub const PLANNED: String =
     #|3
     #|a3
     #|
+    #|statement ok
+    #|CREATE TABLE zc(r REAL, n NUMERIC)
+    #|
+    #|statement ok
+    #|INSERT INTO zc VALUES (0.5, 1), (1.5, 3)
+    #|
+    #|statement ok
+    #|CREATE INDEX zcr ON zc(r)
+    #|
+    #|query R nosort
+    #|SELECT r FROM zc INDEXED BY zcr WHERE n = 2 AND n BETWEEN (SELECT sum(9223372036854775807) FROM zc) AND 27 ORDER BY r
+    #|----
+    #|
