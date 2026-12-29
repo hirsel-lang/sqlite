@@ -3779,7 +3779,10 @@ fn copied(
         for k in 0u32 .. c.from_len {
             let mut x = t.sources[int.widen(c.from_at + k)]
             x.on = planted(mut t, s, x.on, mut roots)
-            if x.select != ast.NONE && x.cte == ast.NONE {
+            if x.cte != ast.NONE {
+                t.ctes[int.widen(x.cte)].uses += 1
+            }
+            if x.select != ast.NONE && !resolve.fenced(t, x) {
                 x.select = copied(mut t, s, x.select, mut moved, mut roots)
             }
             list.push(mut sources, x)
@@ -3926,6 +3929,116 @@ fn last(t: ast.Tree, filter: u32) -> u32 noalloc {
     id
 }
 
+// Turns one core of a query over a UNION ALL into a core for each arm.
+fn spread(mut t: ast.Tree, s: schema.Schema, id: u64, core: u32, at: u32) {
+    let mut q = t.selects[id]
+    let c = t.cores[int.widen(core)]
+    let mut shared: List[u32] = list.new()
+    let mut orders: List[(u32, bool)] = list.new()
+    if q.cores_len == 1 {
+        for i in 0u32 .. c.items_len {
+            list.push(
+                mut shared,
+                resolve.pair_collation(t, s, resolve.item_expr(t, q, 0, i), ast.NONE),
+            )
+        }
+        for k in 0u32 .. q.order_len {
+            let e = t.terms[int.widen(q.order_at + k)].expr
+            list.push(
+                mut orders,
+                (resolve.pair_collation(t, s, e, ast.NONE), resolve.explicit(t, e)),
+            )
+        }
+    }
+    let inner = t.selects[int.widen(t.sources[int.widen(c.from_at + at)].select)]
+    let mut wanted: List[u32] = list.new()
+    for i in 0u32 .. t.cores[int.widen(inner.cores_at)].items_len {
+        list.push(mut wanted, resolve.collation(t, s, resolve.item_expr(t, inner, 0, i)))
+    }
+    let mut lone = q
+    lone.cores_at = core
+    lone.cores_len = 1
+    lone.order_len = 0
+    lone.limit = ast.NONE
+    lone.offset = ast.NONE
+    list.push(mut t.selects, lone)
+    let whole = ast.size(t.selects) - 1
+    let mut each: List[u32] = [core]
+    for _ in 1u32 .. inner.cores_len {
+        let twin = apart(mut t, s, whole)
+        let made = t.selects[int.widen(twin)].cores_at
+        t.selects[int.widen(twin)].cores_len = 0
+        list.push(mut each, made)
+    }
+    t.selects[int.widen(whole)].cores_len = 0
+    for arm in 0u32 .. inner.cores_len {
+        let made = each[int.widen(arm)]
+        let below: u64 = int.widen(
+            t.sources[int.widen(t.cores[int.widen(made)].from_at + at)].select,
+        )
+        t.selects[below].cores_at += arm
+        t.selects[below].cores_len = 1
+        let from = t.cores[int.widen(t.selects[below].cores_at)].items_at
+        for i in 0u32 .. ast.size(wanted) {
+            let slot: u64 = int.widen(from + i)
+            let e = t.items[slot].expr
+            let own = resolve.collation(t, s, e)
+            if own != wanted[int.widen(i)] {
+                let n = resolve.implied(mut t, e, own, wanted[int.widen(i)])
+                let as_first = ast.add(mut t, n)
+                t.items[slot].expr = as_first
+            }
+        }
+        resolve.merge(mut t, s, made, at, false)
+        if arm > 0 {
+            t.cores[int.widen(made)].op = UnionAll
+        }
+    }
+    let mut cores: List[ast.Core] = list.new()
+    for i in 0u32 .. q.cores_len {
+        if q.cores_at + i == core {
+            for made in each {
+                list.push(mut cores, t.cores[int.widen(made)])
+            }
+        } else {
+            list.push(mut cores, t.cores[int.widen(q.cores_at + i)])
+        }
+    }
+    if q.cores_len == 1 {
+        q.collations_at = ast.links(mut t, shared)
+    }
+    q.cores_at = ast.size(t.cores)
+    q.cores_len = ast.size(cores)
+    list.append(mut t.cores, cores)
+    t.selects[id] = q
+    for k in 0u32 .. ast.size(orders) {
+        let mut x = t.terms[int.widen(q.order_at + k)]
+        let (how, strict) = orders[int.widen(k)]
+        let item = resolve.item_expr(t, q, 0, x.item)
+        let like = ast.add(mut t, Collate(a: item, collation: how | ast.IMPLIED))
+        x.expr = ast.add(mut t, Register(at: x.item, like: like))
+        if strict {
+            x.expr = ast.add(mut t, Collate(a: x.expr, collation: how))
+        }
+        t.terms[int.widen(q.order_at + k)] = x
+    }
+}
+
+// Spreads the first core that reads a UNION ALL and is leftmost or itself added by UNION ALL.
+fn spread_one(mut t: ast.Tree, s: schema.Schema, id: u64) -> bool {
+    let q = t.selects[id]
+    for i in 0u32 .. q.cores_len {
+        if i > 0 && t.cores[int.widen(q.cores_at + i)].op != UnionAll {
+            continue
+        }
+        if let Some(at) = resolve.spreadable(t, s, q, q.cores_at + i) {
+            spread(mut t, s, id, q.cores_at + i, at)
+            return true
+        }
+    }
+    false
+}
+
 fn flatten(mut t: ast.Tree, s: schema.Schema) -> Result[(), pager.Fault] {
     for i in 0 .. list.len(t.cores) {
         let c = t.cores[i]
@@ -3978,7 +4091,9 @@ fn flatten(mut t: ast.Tree, s: schema.Schema) -> Result[(), pager.Fault] {
                 }
             }
         }
-        id += 1
+        if !spread_one(mut t, s, id) {
+            id += 1
+        }
     }
     Ok(())
 }

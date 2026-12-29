@@ -33,13 +33,14 @@ type Gen {
     text: u32,
     blobs: bool,
     views: List[i64],
-    made: List[u32]
+    made: List[(u32, u32)]
 }
 
 type Sink =
     Rows
     | Fill(bag: u32, lazy: bool)
     | Merge(bag: u32)
+    | Sort(bag: u32, keys: u32, len: u32, limited: bool)
     | Set(bag: u32, kind: u32)
     | Value(reg: u32)
     | Flag(reg: u32)
@@ -2398,10 +2399,17 @@ fn materialize(
             g.views[at(x.view)] = n
         }
         if x.cte != ast.NONE && !lazy {
-            if std.list.contains(g.made, x.cte) {
-                rows[at(i)] = schema.GUESSED
-            } else if !depends {
-                list.push(mut g.made, x.cte)
+            let mut first = true
+            for (cte, outputs) in g.made {
+                if cte == x.cte {
+                    first = false
+                    if outputs != x.outputs_at {
+                        rows[at(i)] = schema.GUESSED
+                    }
+                }
+            }
+            if first && !depends {
+                list.push(mut g.made, (x.cte, x.outputs_at))
             }
         }
     }
@@ -2434,6 +2442,7 @@ fn finish_row(mut g: Gen, regs: List[u32], sink: Sink, tail: Tail) {
             let from = listed(mut g, regs)
             push(mut g, BagInsert(b: b, at: from, len: ast.size(regs)))
         },
+        Sort(bag: b, keys, len, limited) => offer(mut g, regs, b, keys, len, limited),
         Set(bag: b, kind) => keep(mut g, b, kind, regs[0]),
         Value(reg: d) => {
             push(mut g, Copy(a: regs[0], d: d))
@@ -2449,6 +2458,45 @@ fn finish_row(mut g: Gen, regs: List[u32], sink: Sink, tail: Tail) {
     if tail.limit != ast.NONE {
         push(mut g, Spend(r: tail.limit, to: tail.end))
     }
+}
+
+// The columns that order a compound's rows, where every term names one.
+fn key_columns(t: ast.Tree, order: List[ast.Term]) -> List[u32] {
+    let mut keys: List[u32] = list.new()
+    for x in order {
+        let mut id = x.expr
+        while let Collate(a, collation: _) = ast.node(t, id) {
+            id = a
+        }
+        if let Register(at: spot, like: _) = ast.node(t, id) {
+            if !unnatural(x) {
+                list.push(mut keys, spot)
+                continue
+            }
+        }
+        return list.new()
+    }
+    keys
+}
+
+// Offers a row to a sorter that holds the columns listed at `keys`, then the others.
+fn offer(mut g: Gen, regs: List[u32], b: u32, keys: u32, len: u32, limited: bool) {
+    let mut row: List[u32] = list.with_capacity(list.len(regs) + at(len))
+    for k in at(keys) .. at(keys + len) {
+        list.push(mut row, regs[at(g.x.lists[k])])
+    }
+    for i in 0u32 .. ast.size(regs) {
+        if !std.list.contains(list.slice(g.x.lists, at(keys), at(keys + len)), i) {
+            list.push(mut row, regs[at(i)])
+        }
+    }
+    let from = listed(mut g, row)
+    let next = label(mut g)
+    if limited {
+        push(mut g, BagWorth(b: b, at: from, to: next))
+    }
+    push(mut g, BagOffer(b: b, at: from, len: ast.size(row)))
+    place(mut g, next)
 }
 
 fn is_flag(sink: Sink) -> bool noalloc {
@@ -2617,7 +2665,7 @@ fn produce(
 fn defers(sink: Sink) -> bool noalloc {
     match sink {
         Fill(bag: _, lazy) => lazy,
-        Rows | Merge(bag: _) | Set(..) | Value(reg: _) | Flag(reg: _) => true,
+        Rows | Merge(bag: _) | Sort(..) | Set(..) | Value(reg: _) | Flag(reg: _) => true,
     }
 }
 
@@ -3387,6 +3435,12 @@ fn compound(
             strict = i
         }
     }
+    if strict == 0 && !is_flag(sink) {
+        let keys = key_columns(t, order)
+        if !list.is_empty(keys) {
+            return merged(mut g, mut t, s, q, order, keys, limit, sink, tail)
+        }
+    }
     let none: List[ast.Term] = list.new()
     let wide = t.cores[at(q.cores_at)].items_len
     let mut rows: i64 = 0
@@ -3488,6 +3542,67 @@ fn compound(
             value.log_sum(rows, n)
         }
     }
+    Ok(
+        if limit >= 0 {
+            std.order.min(limit, rows)
+        } else {
+            rows
+        },
+    )
+}
+
+// Every arm of a UNION ALL offers its rows to the one sorter that orders them.
+fn merged(
+    mut g: Gen,
+    mut t: ast.Tree,
+    s: schema.Schema,
+    q: ast.Select,
+    order: List[ast.Term],
+    keys: List[u32],
+    limit: i64,
+    sink: Sink,
+    tail: Tail,
+) -> Result[i64, pager.Fault] {
+    let mut c = t.cores[at(q.cores_at)]
+    let wide = c.items_len
+    c.items_len = 0
+    let mut out = output(mut g, mut t, s, c, order, false, tail)
+    out.width = ast.size(keys)
+    for i in 0u32 .. wide {
+        let mut spot = out.width
+        for k in 0u32 .. ast.size(keys) {
+            if keys[at(k)] == i {
+                spot = k
+                break
+            }
+        }
+        if spot == out.width {
+            out.width += 1
+        }
+        list.push(mut out.spots, spot)
+    }
+    g.x.bags[at(out.sorter)].width = out.width
+    let from = listed(mut g, keys)
+    let each = Sort(
+        bag: out.sorter,
+        keys: from,
+        len: ast.size(keys),
+        limited: tail.limit != ast.NONE,
+    )
+    let mut rows: i64 = 0
+    for i in 0u32 .. q.cores_len {
+        let end = label(mut g)
+        let open = Tail(limit: ast.NONE, offset: ast.NONE, end: end, loose: true)
+        let near = nearby(mut t, s, q, order, i)
+        let n = core(mut g, mut t, s, q.cores_at + i, near, -1, each, open)?
+        place(mut g, end)
+        rows = if i == 0 {
+            n
+        } else {
+            value.log_sum(rows, n)
+        }
+    }
+    drain(mut g, out, sink, tail)
     Ok(
         if limit >= 0 {
             std.order.min(limit, rows)

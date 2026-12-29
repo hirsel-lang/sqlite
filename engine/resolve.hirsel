@@ -1879,6 +1879,56 @@ pub fn mergeable(t: ast.Tree, ordered: bool, c: ast.Core, at: u32, left: bool) -
     !mentions(t, id, schema.ROWID)
 }
 
+/// The first source of a core that is a UNION ALL SQLite would spread the query over.
+pub fn spreadable(t: ast.Tree, s: schema.Schema, q: ast.Select, core: u32) -> Option[u32] {
+    let c = t.cores[int.widen(core)]
+    if c.aggregate || c.distinct || c.values || c.group_len > 0 || list.len(t.selects) > 500 {
+        return None
+    }
+    if q.cores_len == 1 {
+        for k in 0u32 .. q.order_len {
+            if t.terms[int.widen(q.order_at + k)].item == ast.NONE {
+                return None
+            }
+        }
+    }
+    for at in 0u32 .. c.from_len {
+        let x = t.sources[int.widen(c.from_at + at)]
+        if x.select != ast.NONE
+            && x.join != Left
+            && !fenced(t, x)
+            && every_arm(t, s, t.selects[int.widen(x.select)], c.from_len)
+            && !mentions(t, c.from_at + at, schema.ROWID) {
+            return Some(at)
+        }
+    }
+    None
+}
+
+fn every_arm(t: ast.Tree, s: schema.Schema, q: ast.Select, beside: u32) -> bool {
+    if q.cores_len < 2 || q.order_len > 0 || q.limit != ast.NONE || q.offset != ast.NONE {
+        return false
+    }
+    for k in 0u32 .. q.cores_len {
+        let d = t.cores[int.widen(q.cores_at + k)]
+        if (k > 0 && d.op != UnionAll)
+            || d.aggregate
+            || d.distinct
+            || d.values
+            || d.from_len == 0
+            || d.group_len > 0
+            || beside + d.from_len > 65 {
+            return false
+        }
+        for i in 0u32 .. d.items_len {
+            if affinity(t, s, item_expr(t, q, k, i)) != affinity(t, s, item_expr(t, q, 0, i)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
 pub fn both(mut t: ast.Tree, a: u32, b: u32) -> u32 {
     if a == ast.NONE {
         b

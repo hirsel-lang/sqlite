@@ -4026,6 +4026,14 @@ pub const PLANNED: String =
     #|----
     #|7
     #|
+    #|query II nosort
+    #|WITH e(f) AS (SELECT v FROM le ORDER BY z) SELECT f, n FROM (SELECT f FROM e UNION ALL SELECT 5) JOIN (SELECT v AS n FROM le UNION ALL SELECT z FROM le) WHERE f = 1 AND typeof(f) = 'integer' AND (n = 5 OR typeof(n) = 'real')
+    #|----
+    #|1
+    #|1
+    #|1
+    #|5
+    #|
     #|query I nosort
     #|WITH la AS (SELECT 5) SELECT count(*) FROM main.la
     #|----

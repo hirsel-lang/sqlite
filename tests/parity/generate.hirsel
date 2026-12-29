@@ -72,6 +72,7 @@ pub fn fixture(page: u64, analyzed: bool) -> List[String] {
         "CREATE INDEX dp ON d(p, q, u)",
         "CREATE VIEW va AS SELECT id, i+1 AS i1, t, x FROM a WHERE id>0",
         "CREATE VIEW vd AS SELECT p, count(*) AS c, max(q) AS m FROM d GROUP BY p",
+        "CREATE VIEW vu AS SELECT id, i AS o, t, x FROM a WHERE id<90 UNION ALL SELECT j, j, k, v FROM w",
     ]
     list.push(mut out, "CREATE TABLE l(z TEXT)")
     let mut r = random(page)
@@ -90,10 +91,14 @@ fn table(mut r: Random, alias: String) -> (String, List[String]) {
         3 | 4 => ("w", ["k", "j", "v", "z"]),
         5 | 6 => ("d", ["p", "q", "u", "y"]),
         7 => ("va", ["id", "i1", "t", "x"]),
-        8 => if chance(mut r, 50) {
-            ("vd", ["p", "c", "m"])
-        } else {
-            ("e", ["f", "g"])
+        8 => match below(mut r, 4) {
+            0 => ("vd", ["p", "c", "m"]),
+            1 => ("e", ["f", "g"]),
+            2 => ("vu", ["id", "o", "t", "x"]),
+            _ => (
+                "(SELECT 'e' AS s1, f AS s2, g AS s3 FROM e UNION ALL SELECT 'w', v, j FROM w WHERE j>2)",
+                ["s1", "s2", "s3"],
+            ),
         },
         _ => if chance(mut r, 50) {
             ("(SELECT DISTINCT x AS s1, typeof(n) AS s2 FROM a)", ["s1", "s2"])
