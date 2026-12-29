@@ -704,16 +704,30 @@ fn trimmed(
     } else {
         body(mem, args[0])
     }
-    let mut set: Bytes = [32]
-    if list.len(args) == 2 {
-        if args[1].tag == record.NULL {
-            return record.EMPTY
-        }
-        list.clear(mut set)
-        write(mem, args[1], mut set)
+    let last = args[list.len(args) - 1]
+    if last.tag == record.NULL {
+        return record.EMPTY
+    }
+    let set_text = number_text(last)
+    let set = if list.len(args) == 1 {
+        list.slice(b" ", 0, 1)
+    } else if last.tag < record.TEXT {
+        view set_text
+    } else {
+        body(mem, last)
     }
     let mut from: u64 = 0
     let mut to = list.len(z)
+    if list.len(set) == 1 && set[0] > 0 && set[0] < 128 {
+        while left && from < to && z[from] == set[0] {
+            from += 1
+        }
+        while right && from < to && z[to - 1] == set[0] {
+            to -= 1
+        }
+        list.append(mut out, list.slice(z, from, to))
+        return finish(out, record.TEXT)
+    }
     while left && from < to {
         let n = leading(set, z, from, to, true)
         if n == 0 {
