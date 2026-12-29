@@ -957,7 +957,7 @@ fn keep(mut g: Gen, b: u32, kind: u32, r: u32) {
     let mut x = r
     if kind >= parse.AS_TEXT {
         x = reg(mut g)
-        push(mut g, Affinity(a: r, kind: stored(kind), d: x))
+        push(mut g, Affinity(a: r, kind: kind, d: x))
     }
     let from = listed(mut g, [x])
     push(mut g, BagInsert(b: b, at: from, len: 1))
@@ -2489,7 +2489,7 @@ fn finish_row(mut g: Gen, regs: List[u32], sink: Sink, tail: Tail) {
             push(mut g, BagInsert(b: b, at: from, len: ast.size(regs)))
         },
         Sort(bag: b, keys, len, limited) => offer(mut g, regs, b, keys, len, limited),
-        Set(bag: b, kind) => keep(mut g, b, kind, regs[0]),
+        Set(bag: b, kind) => keep(mut g, b, stored(kind), regs[0]),
         Hand(back) => {
             g.held = clone(regs)
             push(mut g, Yield(r: back))

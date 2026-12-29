@@ -4355,3 +4355,8 @@ pub const PLANNED: String =
     #|statement error
     #|SELECT x FROM ja JOIN (jb JOIN jc USING (y))
     #|
+    #|query I nosort
+    #|SELECT CAST(9007199254740992.0 AS REAL) IN (9007199254740993, 2, 3, 4)
+    #|----
+    #|0
+    #|
