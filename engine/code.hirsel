@@ -38,7 +38,9 @@ type Gen {
     text: u32,
     blobs: bool,
     views: List[i64],
-    made: List[(u32, u32)]
+    made: List[(u32, u32)],
+    held: List[u32],
+    astray: bool
 }
 
 type Sink =
@@ -49,6 +51,7 @@ type Sink =
     | Set(bag: u32, kind: u32)
     | Value(reg: u32)
     | Flag(reg: u32)
+    | Hand(back: u32)
 
 type Tail {
     limit: u32,
@@ -2482,6 +2485,10 @@ fn finish_row(mut g: Gen, regs: List[u32], sink: Sink, tail: Tail) {
         },
         Sort(bag: b, keys, len, limited) => offer(mut g, regs, b, keys, len, limited),
         Set(bag: b, kind) => keep(mut g, b, kind, regs[0]),
+        Hand(back) => {
+            g.held = clone(regs)
+            push(mut g, Yield(r: back))
+        },
         Value(reg: d) => {
             push(mut g, Copy(a: regs[0], d: d))
             push(mut g, Goto(to: tail.end))
@@ -2703,7 +2710,13 @@ fn produce(
 fn defers(sink: Sink) -> bool noalloc {
     match sink {
         Fill(bag: _, lazy) => lazy,
-        Rows | Merge(bag: _) | Sort(..) | Set(..) | Value(reg: _) | Flag(reg: _) => true,
+        Rows
+            | Merge(bag: _)
+            | Sort(..)
+            | Set(..)
+            | Value(reg: _)
+            | Flag(reg: _)
+            | Hand(back: _) => true,
     }
 }
 
@@ -2862,6 +2875,7 @@ fn scan(
     place(mut g, stop)
     g.outside = before
     drain(mut g, out, sink, tail)
+    g.astray = !p.ordered
     Ok(std.order.min(
         p.rows,
         if limit >= 0 {
@@ -3603,6 +3617,7 @@ fn merged(
     let mut c = t.cores[at(q.cores_at)]
     let wide = c.items_len
     c.items_len = 0
+    let before = list.len(g.x.code)
     let mut out = output(mut g, mut t, s, c, order, false, tail)
     out.width = ast.size(keys)
     for i in 0u32 .. wide {
@@ -3627,19 +3642,37 @@ fn merged(
         limited: tail.limit != ast.NONE,
     )
     let mut rows: i64 = 0
-    for i in 0u32 .. q.cores_len {
-        let end = label(mut g)
-        let open = Tail(limit: ast.NONE, offset: ast.NONE, end: end, loose: true)
-        let near = nearby(mut t, s, q, order, i)
-        let n = core(mut g, mut t, s, q.cores_at + i, near, -1, each, open)?
-        place(mut g, end)
-        rows = if i == 0 {
-            n
-        } else {
-            value.log_sum(rows, n)
+    let mut zipped = false
+    if q.cores_len == 2
+        && !tail.loose
+        && indexed(t, s, q, 0, keys[0])
+        && indexed(t, s, q, 1, keys[0]) {
+        let mut set_up: List[vdbe.Op] = list.new()
+        list.append(mut set_up, list.slice(g.x.code, before, list.len(g.x.code)))
+        list.truncate(mut g.x.code, before)
+        let (
+            n,
+            straight,
+        ) = zip(mut g, mut t, s, q, order, keys, set_up, each, out.sorter, sink, tail)?
+        rows = n
+        zipped = straight
+    } else {
+        for i in 0u32 .. q.cores_len {
+            let end = label(mut g)
+            let open = Tail(limit: ast.NONE, offset: ast.NONE, end: end, loose: true)
+            let near = nearby(mut t, s, q, order, i)
+            let n = core(mut g, mut t, s, q.cores_at + i, near, -1, each, open)?
+            place(mut g, end)
+            rows = if i == 0 {
+                n
+            } else {
+                value.log_sum(rows, n)
+            }
         }
     }
-    drain(mut g, out, sink, tail)
+    if !zipped {
+        drain(mut g, out, sink, tail)
+    }
     Ok(
         if limit >= 0 {
             std.order.min(limit, rows)
@@ -3647,6 +3680,148 @@ fn merged(
             rows
         },
     )
+}
+
+// Whether some tree of the arm's only table starts with the column at `spot`.
+fn indexed(t: ast.Tree, s: schema.Schema, q: ast.Select, arm: u32, spot: u32) -> bool noalloc {
+    let c = t.cores[at(q.cores_at + arm)]
+    if c.aggregate || c.distinct || c.from_len != 1 || t.sources[at(c.from_at)].table == ast.NONE {
+        return false
+    }
+    let mut id = resolve.item_expr(t, q, arm, spot)
+    while let Collate(a, collation: _) = ast.node(t, id) {
+        id = a
+    }
+    let Column(source, column) = ast.node(t, id) else {
+        return false
+    }
+    if source != c.from_at {
+        return false
+    }
+    if column == schema.ROWID {
+        return true
+    }
+    let mut next = schema.table(s, t.sources[at(source)].table).indexes
+    while next != ast.NONE {
+        let x = schema.index(s, next)
+        if x.usable && s.parts[at(x.parts_at)].column == column {
+            return true
+        }
+        next = x.next
+    }
+    false
+}
+
+// Runs both arms of a UNION ALL as coroutines. When both already come in order the smaller row
+// goes straight to the sink. Otherwise every row still goes to the sorter, once `set_up` is run.
+fn zip(
+    mut g: Gen,
+    mut t: ast.Tree,
+    s: schema.Schema,
+    q: ast.Select,
+    order: List[ast.Term],
+    keys: List[u32],
+    set_up: List[vdbe.Op],
+    each: Sink,
+    sorter: u32,
+    sink: Sink,
+    tail: Tail,
+) -> Result[(i64, bool), pager.Fault] {
+    let mut rows: i64 = 0
+    let mut straight = true
+    let mut backs: List[u32] = list.new()
+    let mut dones: List[u32] = list.new()
+    let mut arms: List[List[u32]] = list.new()
+    for i in 0u32 .. 2 {
+        let back = reg(mut g)
+        let after = label(mut g)
+        let end = label(mut g)
+        let done = label(mut g)
+        push(mut g, Enter(r: back, to: after))
+        let open = Tail(limit: ast.NONE, offset: ast.NONE, end: end, loose: true)
+        let near = nearby(mut t, s, q, order, i)
+        let n = core(mut g, mut t, s, q.cores_at + i, near, -1, Hand(back: back), open)?
+        place(mut g, end)
+        push(mut g, Goto(to: done))
+        place(mut g, after)
+        rows = if i == 0 {
+            n
+        } else {
+            value.log_sum(rows, n)
+        }
+        straight = straight && !g.astray
+        list.push(mut backs, back)
+        list.push(mut dones, done)
+        list.push(mut arms, core.replace(mut g.held, list.new()))
+    }
+    if !straight {
+        list.append(mut g.x.code, set_up)
+        let open = Tail(limit: ast.NONE, offset: ast.NONE, end: ast.NONE, loose: true)
+        for i in 0 .. list.len(arms) {
+            let top = label(mut g)
+            place(mut g, top)
+            push(mut g, Yield(r: backs[i]))
+            finish_row(mut g, arms[i], each, open)
+            push(mut g, Goto(to: top))
+            place(mut g, dones[i])
+        }
+        return Ok((rows, false))
+    }
+    let mut both: List[u32] = list.new()
+    for regs in arms {
+        for k in keys {
+            list.push(mut both, regs[at(k)])
+        }
+    }
+    let from = listed(mut g, both)
+    let primed = reg(mut g)
+    let ended = reg(mut g)
+    let top = label(mut g)
+    let second = label(mut g)
+    let stop = label(mut g)
+    push(mut g, Small(d: primed, x: 0))
+    push(mut g, Small(d: ended, x: 0))
+    push(mut g, Yield(r: backs[0]))
+    push(mut g, Yield(r: backs[1]))
+    push(mut g, Small(d: primed, x: 1))
+    place(mut g, top)
+    push(mut g, Ahead(b: sorter, at: from, to: second))
+    hand(mut g, arms[0], backs[0], sink, tail)
+    push(mut g, Goto(to: top))
+    place(mut g, second)
+    hand(mut g, arms[1], backs[1], sink, tail)
+    push(mut g, Goto(to: top))
+    // An arm that ends leaves the other to run alone, unless that one has ended too.
+    let pull = label(mut g)
+    let rest = label(mut g)
+    place(mut g, dones[0])
+    push(mut g, If(r: ended, to: stop, null: 0))
+    push(mut g, Small(d: ended, x: 1))
+    push(mut g, If(r: primed, to: rest, null: 0))
+    place(mut g, pull)
+    push(mut g, Yield(r: backs[1]))
+    place(mut g, rest)
+    skip_row(mut g, tail, pull)
+    finish_row(mut g, arms[1], sink, tail)
+    push(mut g, Goto(to: pull))
+    let alone = label(mut g)
+    place(mut g, dones[1])
+    push(mut g, If(r: ended, to: stop, null: 0))
+    push(mut g, Small(d: ended, x: 1))
+    place(mut g, alone)
+    hand(mut g, arms[0], backs[0], sink, tail)
+    push(mut g, Goto(to: alone))
+    place(mut g, stop)
+    Ok((rows, true))
+}
+
+// Gives the sink a coroutine's row and asks for the next.
+fn hand(mut g: Gen, regs: List[u32], back: u32, sink: Sink, tail: Tail) {
+    let next = label(mut g)
+    skip_row(mut g, tail, next)
+    finish_row(mut g, regs, sink, tail)
+    place(mut g, next)
+    push(mut g, Yield(r: back))
 }
 
 fn nearby(
@@ -3825,6 +4000,7 @@ fn aimed(op: vdbe.Op, to: List[u32]) -> vdbe.Op noalloc {
         KeyStop(c, k, to: x) => KeyStop(c: c, k: k, to: to[at(x)]),
         BagDistinct(b, at: y, to: x) => BagDistinct(b: b, at: y, to: to[at(x)]),
         BagWorth(b, at: y, to: x) => BagWorth(b: b, at: y, to: to[at(x)]),
+        Ahead(b, at: y, to: x) => Ahead(b: b, at: y, to: to[at(x)]),
         BagFirst(b, to: x) => BagFirst(b: b, to: to[at(x)]),
         BagNext(b, to: x) => BagNext(b: b, to: to[at(x)]),
         BagLast(b, to: x) => BagLast(b: b, to: to[at(x)]),
@@ -3837,6 +4013,7 @@ fn aimed(op: vdbe.Op, to: List[u32]) -> vdbe.Op noalloc {
         Halt
             | Torn
             | Leave(r: _)
+            | Yield(r: _)
             | Row(at: _, len: _)
             | Whole(r: _)
             | Null(at: _, len: _)
@@ -3906,6 +4083,8 @@ pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Progra
         blobs: false,
         views: list.new(),
         made: list.new(),
+        held: list.new(),
+        astray: false,
     )
     list.reserve(mut g.x.code, 32)
     list.reserve(mut g.x.regs, at(t.params) + 16)

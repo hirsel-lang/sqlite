@@ -4111,3 +4111,36 @@ pub const PLANNED: String =
     #|----
     #|abc
     #|
+    #|statement ok
+    #|CREATE TABLE za(id INTEGER PRIMARY KEY, n)
+    #|
+    #|statement ok
+    #|CREATE TABLE zb(id INTEGER PRIMARY KEY, n)
+    #|
+    #|statement ok
+    #|INSERT INTO za VALUES (1, 'a1'), (3, 'a3'), (5, 'a5')
+    #|
+    #|statement ok
+    #|INSERT INTO zb VALUES (1, 'b1'), (2, 'b2'), (5, 'b5'), (9, 'b9')
+    #|
+    #|query T nosort
+    #|SELECT n FROM (SELECT id, n FROM za UNION ALL SELECT id, n FROM zb) ORDER BY id
+    #|----
+    #|a1
+    #|b1
+    #|b2
+    #|a3
+    #|a5
+    #|b5
+    #|b9
+    #|
+    #|query IT nosort
+    #|SELECT id, n FROM za UNION ALL SELECT id, n FROM zb ORDER BY id DESC LIMIT 3 OFFSET 1
+    #|----
+    #|5
+    #|a5
+    #|5
+    #|b5
+    #|3
+    #|a3
+    #|

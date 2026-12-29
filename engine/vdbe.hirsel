@@ -31,6 +31,7 @@ pub type Op =
     | Once(flag: u32, to: u32)
     | Enter(r: u32, to: u32)
     | Leave(r: u32)
+    | Yield(r: u32)
     | If(r: u32, to: u32, null: u32)
     | IfNot(r: u32, to: u32, null: u32)
     | IsNull(r: u32, to: u32)
@@ -83,6 +84,7 @@ pub type Op =
     | BagDistinct(b: u32, at: u32, to: u32)
     | BagWorth(b: u32, at: u32, to: u32)
     | BagOffer(b: u32, at: u32, len: u32)
+    | Ahead(b: u32, at: u32, to: u32)
     | BagLimit(b: u32, limit: u32, offset: u32)
     | BagSort(b: u32)
     | BagIndex(b: u32, at: u32)
@@ -549,6 +551,28 @@ fn unlike(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg
         }
     }
     verdict(mem, heaps, how, a, b)
+}
+
+/// Whether the second of two listed keys sorts strictly before the first.
+fn ahead(
+    mem: Bytes,
+    heaps: List[Bytes],
+    regs: List[record.Reg],
+    fields: List[record.Field],
+    lists: List[u32],
+    from: u64,
+) -> bool noalloc {
+    let n = list.len(fields)
+    for k in 0 .. n {
+        let a = regs[at(lists[from + k])]
+        let b = regs[at(lists[from + n + k])]
+        match order(mem, heaps, b, a, fields[k].collation) {
+            Equal => {},
+            Less => return !fields[k].descending,
+            Greater => return fields[k].descending,
+        }
+    }
+    false
 }
 
 fn same_text(mem: Bytes, heaps: List[Bytes], a: record.Reg, b: record.Reg) -> bool noalloc {
@@ -1460,6 +1484,11 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
             Leave(r) => {
                 pc = vm.regs[at(r)].bits
             },
+            Yield(r) => {
+                let to = vm.regs[at(r)].bits
+                vm.regs[at(r)] = record.integer(int.truncate(pc))
+                pc = to
+            },
             Once(flag, to) => {
                 if vm.regs[at(flag)].tag != record.NULL {
                     pc = at(to)
@@ -1845,6 +1874,21 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 let k = at(b)
                 gather(p.mem, mut vm, x.lists, from, len)
                 bag.offer(mut vm.bags[k], mut vm.heaps[vm.bag_base + k], vm.row, vm.scratch)
+            },
+            Ahead(b, at: from, to) => {
+                let fields = list.len(vm.bags[at(b)].fields)
+                let u = vm.regs[at(x.lists[at(from)])]
+                let v = vm.regs[at(x.lists[at(from) + fields])]
+                if u.tag == record.INTEGER && v.tag == record.INTEGER && u.bits != v.bits {
+                    if (record.as_integer(v) < record.as_integer(u))
+                        != vm.bags[at(b)].fields[0].descending {
+                        pc = at(to)
+                    }
+                    continue
+                }
+                if ahead(p.mem, vm.heaps, vm.regs, vm.bags[at(b)].fields, x.lists, at(from)) {
+                    pc = at(to)
+                }
             },
             BagLimit(b, limit, offset) => {
                 let n = record.as_integer(vm.regs[at(limit)])

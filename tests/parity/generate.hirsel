@@ -373,7 +373,60 @@ fn core(mut r: Random, width: u64) -> String {
     "SELECT \(if chance(mut r, 15) { "DISTINCT " } else { "" })\(join(items, ", ")) FROM \(from)\(filter)"
 }
 
+fn indexed_arm(mut r: Random, outer: String) -> String {
+    let (key, rest, table) = match below(mut r, 8) {
+        0 => ("id", "i, t", "a"),
+        1 => ("i", "id, t", "a"),
+        2 => ("t", "i, id", "a"),
+        3 => ("r", "x, id", "a"),
+        4 => ("k", "j, z", "w"),
+        5 => ("v", "k, j", "w"),
+        6 => ("p", "q, u", "d"),
+        _ => ("id", "o, x", "vu"),
+    }
+    let bound = if outer != "" && chance(mut r, 80) {
+        clone(outer)
+    } else {
+        literal(mut r)
+    }
+    let filter = match below(mut r, 6) {
+        0 => " WHERE \(key) < \(bound)",
+        1 | 2 => " WHERE \(key) >= \(bound)",
+        3 => " WHERE \(key) = \(bound)",
+        _ => "",
+    }
+    "SELECT \(key)\(if outer == "" { ", \(rest)" } else { "" }) FROM \(table)\(filter)"
+}
+
+/// Two arms that an index or a table can each deliver in order.
+fn ordered_union(mut r: Random) -> String {
+    let nested = chance(mut r, 25)
+    let outer = if nested {
+        "e.id"
+    } else {
+        ""
+    }
+    let mut out = "\(indexed_arm(mut r, outer)) UNION ALL \(indexed_arm(mut r, outer)) ORDER BY 1\(one(mut r, ["", "", " COLLATE NOCASE"]))\(one(mut r, ["", " DESC"]))"
+    if !nested && chance(mut r, 60) {
+        out = "\(out), 2\(one(mut r, ["", " DESC"]))"
+    }
+    if nested || chance(mut r, 40) {
+        out = "\(out) LIMIT \(below(mut r, 12) + 1)"
+        if chance(mut r, 50) {
+            out = "\(out) OFFSET \(below(mut r, 200))"
+        }
+    }
+    if nested {
+        "SELECT e.id, (\(out)) FROM a AS e WHERE e.id < 60"
+    } else {
+        out
+    }
+}
+
 pub fn query(mut r: Random) -> String {
+    if chance(mut r, 4) {
+        return ordered_union(mut r)
+    }
     let width = below(mut r, 3) + 1
     let mut out = core(mut r, width)
     let compound = chance(mut r, 8)
