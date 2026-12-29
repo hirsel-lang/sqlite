@@ -470,7 +470,14 @@ fn truth(mem: Bytes, heaps: List[Bytes], r: record.Reg) -> bool noalloc {
     }
 }
 
-fn verdict(mem: Bytes, heaps: List[Bytes], how: u32, x: record.Reg, y: record.Reg) -> u32 {
+fn verdict(
+    mem: Bytes,
+    heaps: List[Bytes],
+    mut scratch: Bytes,
+    how: u32,
+    x: record.Reg,
+    y: record.Reg,
+) -> u32 {
     if x.tag == record.NULL || y.tag == record.NULL {
         if how & NULLS_EQUAL == 0 {
             return WHEN_NULL
@@ -490,16 +497,19 @@ fn verdict(mem: Bytes, heaps: List[Bytes], how: u32, x: record.Reg, y: record.Re
         a = numeric(mem, heaps, a, false)
         b = numeric(mem, heaps, b, false)
     } else if kind == 1 && (a.tag == record.TEXT) != (b.tag == record.TEXT) {
-        let mut z: Bytes = list.new()
+        list.clear(mut scratch)
         if a.tag < record.TEXT {
-            value.append_text(mut z, a)
-            let made = record.Reg(tag: record.TEXT, len: ast.size(z), bits: 0)
-            return bit_of(record.reverse(order_with(mem, heaps, made, z, b, (how >> 4) & 3)), true)
+            value.append_text(mut scratch, a)
+            let made = record.Reg(tag: record.TEXT, len: ast.size(scratch), bits: 0)
+            return bit_of(
+                record.reverse(order_with(mem, heaps, made, scratch, b, (how >> 4) & 3)),
+                true,
+            )
         }
         if b.tag < record.TEXT {
-            value.append_text(mut z, b)
-            let made = record.Reg(tag: record.TEXT, len: ast.size(z), bits: 0)
-            return bit_of(order_with(mem, heaps, made, z, a, (how >> 4) & 3), true)
+            value.append_text(mut scratch, b)
+            let made = record.Reg(tag: record.TEXT, len: ast.size(scratch), bits: 0)
+            return bit_of(order_with(mem, heaps, made, scratch, a, (how >> 4) & 3), true)
         }
     }
     bit_of(order(mem, heaps, a, b, (how >> 4) & 3), false)
@@ -521,7 +531,14 @@ fn bit_of(o: Order, reversed: bool) -> u32 noalloc {
     }
 }
 
-fn judge(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg) -> u32 {
+fn judge(
+    mem: Bytes,
+    heaps: List[Bytes],
+    mut scratch: Bytes,
+    how: u32,
+    a: record.Reg,
+    b: record.Reg,
+) -> u32 {
     if a.tag == record.INTEGER && b.tag == record.INTEGER {
         let x = record.as_integer(a)
         let y = record.as_integer(b)
@@ -533,11 +550,18 @@ fn judge(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg)
             GREATER
         }
     }
-    unlike(mem, heaps, how, a, b)
+    unlike(mem, heaps, mut scratch, how, a, b)
 }
 
 /// Compares two values that aren't both integers.
-fn unlike(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg) -> u32 {
+fn unlike(
+    mem: Bytes,
+    heaps: List[Bytes],
+    mut scratch: Bytes,
+    how: u32,
+    a: record.Reg,
+    b: record.Reg,
+) -> u32 {
     let sides = how & (LESS | GREATER)
     if a.tag == record.TEXT
         && b.tag == record.TEXT
@@ -550,7 +574,7 @@ fn unlike(mem: Bytes, heaps: List[Bytes], how: u32, a: record.Reg, b: record.Reg
             LESS | GREATER
         }
     }
-    verdict(mem, heaps, how, a, b)
+    verdict(mem, heaps, mut scratch, how, a, b)
 }
 
 /// Whether the second of two listed keys sorts strictly before the first.
@@ -1551,7 +1575,7 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         GREATER
                     }
                 } else {
-                    found = unlike(p.mem, vm.heaps, how, u, v)
+                    found = unlike(p.mem, vm.heaps, mut vm.scratch, how, u, v)
                 }
                 if found & how != 0 {
                     pc = at(to)
@@ -1668,7 +1692,14 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 }
             },
             Compare(how, pair, d) => {
-                let found = judge(p.mem, vm.heaps, how, vm.regs[low(pair)], vm.regs[high(pair)])
+                let found = judge(
+                    p.mem,
+                    vm.heaps,
+                    mut vm.scratch,
+                    how,
+                    vm.regs[low(pair)],
+                    vm.regs[high(pair)],
+                )
                 vm.regs[at(d)] = if found == WHEN_NULL {
                     record.EMPTY
                 } else {
