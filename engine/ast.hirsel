@@ -274,6 +274,11 @@ pub fn same_name(a: Bytes, b: Bytes) -> bool noalloc {
     if list.len(a) != list.len(b) {
         return false
     }
+    // Names of one table that are equally long often differ only at the end.
+    let n = list.len(a)
+    if n > 0 && (a[n - 1] ^ b[n - 1]) & 0xdf != 0 {
+        return false
+    }
     for i in 0 .. list.len(a) {
         if record.fold(a[i]) != record.fold(b[i]) {
             return false

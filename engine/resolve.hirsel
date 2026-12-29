@@ -51,6 +51,10 @@ fn is_named(t: ast.Tree, s: schema.Schema, source: u32, column: u32, name: Bytes
 }
 
 fn find_column(t: ast.Tree, s: schema.Schema, source: u32, name: Bytes) -> u32 noalloc {
+    let x = t.sources[int.widen(source)]
+    if x.table != ast.NONE {
+        return option.unwrap_or(schema.find_column(s, schema.table(s, x.table), name), ast.NONE)
+    }
     for i in 0u32 .. columns(t, s, source) {
         if is_named(t, s, source, i, name) {
             return i
