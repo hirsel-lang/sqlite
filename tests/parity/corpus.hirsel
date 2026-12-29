@@ -4106,3 +4106,8 @@ pub const PLANNED: String =
     #|2020007C
     #|00007C
     #|
+    #|query T nosort
+    #|SELECT b FROM (SELECT b COLLATE NOCASE FROM lf) WHERE b = 'ABC'
+    #|----
+    #|abc
+    #|

@@ -1482,7 +1482,12 @@ pub fn outputs(
             number.append_unsigned(mut b, int.widen(i + 1))
             ast.intern(mut t, b)
         } else {
-            output_name(mut t, s, item)
+            let mut plain = item
+            let inner = bare(t, item.expr)
+            if let Column(..) = ast.node(t, inner) {
+                plain.expr = inner
+            }
+            output_name(mut t, s, plain)
         }
         let kind = output_affinity(t, s, q, i)
         let how = collation(t, s, item.expr)
