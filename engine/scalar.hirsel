@@ -870,19 +870,24 @@ fn rounded(args: List[record.Reg], mem: Bytes) -> record.Reg {
 }
 
 fn append_hex(z: Bytes, mut out: Bytes) {
+    let mut at = list.len(out)
+    list.fill(mut out, 2 * list.len(z), 0)
     for x in z {
-        list.push(mut out, DIGITS[int.widen(x >> 4)])
-        list.push(mut out, DIGITS[int.widen(x & 15)])
+        out[at] = DIGITS[int.widen(x >> 4)]
+        out[at + 1] = DIGITS[int.widen(x & 15)]
+        at += 2
     }
 }
 
 fn append_quoted(z: Bytes, mark: u8, mut out: Bytes) {
-    for x in z {
-        list.push(mut out, x)
-        if x == mark {
-            list.push(mut out, x)
-        }
+    let n = list.len(z)
+    let mut from: u64 = 0
+    while let Some(i) = list.find_byte(z, from, n, mark) {
+        list.append(mut out, list.slice(z, from, i + 1))
+        list.push(mut out, mark)
+        from = i + 1
     }
+    list.append(mut out, list.slice(z, from, n))
 }
 
 fn quoted(mem: Bytes, r: record.Reg, mut out: Bytes) -> record.Reg {
@@ -1041,6 +1046,8 @@ pub fn apply(
             OctetLength => {
                 if first.tag == record.NULL {
                     first
+                } else if first.tag >= record.TEXT {
+                    record.integer(int.widen(first.len))
                 } else {
                     write(mem, first, mut out)
                     record.integer(int.truncate(list.len(out)))
@@ -1082,15 +1089,21 @@ pub fn apply(
             RightTrim => trimmed(args, mem, false, true, mut out),
             Replace => replaced(args, mem, mut out),
             Hex => {
-                let mut z: Bytes = list.new()
-                write(mem, first, mut z)
-                append_hex(z, mut out)
+                if first.tag >= record.TEXT {
+                    append_hex(body(mem, first), mut out)
+                } else {
+                    append_hex(number_text(first), mut out)
+                }
                 finish(out, record.TEXT)
             },
             Quote => quoted(mem, first, mut out),
             Unicode => {
-                write(mem, first, mut out)
-                let (c, _) = rune(out, 0)
+                let (c, _) = if first.tag >= record.TEXT {
+                    rune(body(mem, first), 0)
+                } else {
+                    write(mem, first, mut out)
+                    rune(out, 0)
+                }
                 if c == 0 {
                     record.EMPTY
                 } else {
@@ -1448,19 +1461,18 @@ fn escape(d: Directive, c: u8, given: bool, mut z: Bytes, mut out: Bytes) {
         let n = prefix(z, d.precision, d.exact)
         list.truncate(mut z, n)
     }
-    let mut control = false
-    for x in z {
-        if x < 32 {
-            control = true
+    let mut deep = d.alternate && c == b'q'
+    if d.alternate && c == b'Q' {
+        for x in z {
+            deep = deep || x < 32
         }
     }
-    let deep = d.alternate && c != b'w' && (control || c == b'q')
     let mark = if c == b'w' {
         b'"'
     } else {
         b'\''
     }
-    let mut made: Bytes = list.new()
+    let mut made: Bytes = list.with_capacity(list.len(z) + 10)
     let wrap = given && c == b'Q'
     if wrap {
         list.append(
@@ -1472,23 +1484,27 @@ fn escape(d: Directive, c: u8, given: bool, mut z: Bytes, mut out: Bytes) {
             },
         )
     }
-    for x in z {
-        if deep && x < 32 {
-            list.append(mut made, b"\\u00")
-            list.push(
-                mut made,
-                if x >= 16 {
-                    b'1'
-                } else {
-                    b'0'
-                },
-            )
-            list.push(mut made, SMALL[int.widen(x & 15)])
-            continue
-        }
-        list.push(mut made, x)
-        if x == mark || (deep && x == b'\\') {
+    if !deep {
+        append_quoted(z, mark, mut made)
+    } else {
+        for x in z {
+            if x < 32 {
+                list.append(mut made, b"\\u00")
+                list.push(
+                    mut made,
+                    if x >= 16 {
+                        b'1'
+                    } else {
+                        b'0'
+                    },
+                )
+                list.push(mut made, SMALL[int.widen(x & 15)])
+                continue
+            }
             list.push(mut made, x)
+            if x == mark || x == b'\\' {
+                list.push(mut made, x)
+            }
         }
     }
     if wrap {
