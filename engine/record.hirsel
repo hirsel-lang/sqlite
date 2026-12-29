@@ -375,6 +375,29 @@ pub fn order(a: Reg, a_bytes: Bytes, b: Reg, b_bytes: Bytes, collation: u32) -> 
     order_mixed(as_integer(a), as_real(b))
 }
 
+/// How many bytes of a record of size bytes its first fields take, with only local of them in mem.
+pub fn lead(mem: Bytes, body: u64, local: u64, size: u64, fields: u64) -> u64 noalloc {
+    let (head, first) = varint(mem, body)
+    if head > local {
+        return size
+    }
+    let mut at = first
+    let mut need = head
+    for _ in 0 .. fields {
+        if at >= body + head {
+            break
+        }
+        let (serial, next) = varint(mem, at)
+        at = next
+        let wide = width(serial)
+        if wide > size - need {
+            return size
+        }
+        need += wide
+    }
+    need
+}
+
 pub fn compare(mem: Bytes, body: u64, size: u64, key: Key) -> Option[Order] noalloc {
     let (head, first) = varint(mem, body)
     if head > size {

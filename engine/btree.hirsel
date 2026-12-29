@@ -587,6 +587,24 @@ pub fn read_payload(
     Ok(())
 }
 
+/// Compares an index entry that goes on in overflow pages with key, reading no more of it than the
+/// fields of key reach.
+pub fn order_spilled(
+    mut p: pager.Pager,
+    c: Cursor,
+    key: record.Key,
+    mut spill: Bytes,
+) -> Result[Order, pager.Fault] waits {
+    let need = record.lead(p.mem, c.body, c.local, c.size, list.len(key.fields))
+    if need <= c.local {
+        return option_order(record.compare(p.mem, c.body, c.size, key), p, c)
+    }
+    list.clear(mut spill)
+    read_payload(mut p, c, 0, need, mut spill)?
+    list.fill(mut spill, pager.PADDING, 0)
+    option_order(record.compare(spill, 0, c.size, key), p, c)
+}
+
 fn order_cell(
     mut p: pager.Pager,
     c: Cursor,
@@ -602,10 +620,7 @@ fn order_cell(
     if probe.local == probe.size {
         return option_order(record.compare(p.mem, probe.body, probe.size, key), p, c)
     }
-    list.clear(mut spill)
-    read_payload(mut p, probe, 0, probe.size, mut spill)?
-    list.fill(mut spill, pager.PADDING, 0)
-    option_order(record.compare(spill, 0, probe.size, key), p, c)
+    order_spilled(mut p, probe, key, mut spill)
 }
 
 fn option_order(o: Option[Order], p: pager.Pager, c: Cursor) -> Result[Order, pager.Fault] noalloc {

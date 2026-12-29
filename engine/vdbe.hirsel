@@ -1279,16 +1279,14 @@ fn make_key(mem: Bytes, mut vm: Machine, lists: List[u32], k: u32, from: u32, le
 
 fn key_bits(mut p: pager.Pager, mut vm: Machine, c: u64, k: u32) -> Result[u32, pager.Fault] waits {
     let size = vm.scans[c].cursor.size
-    let found = if vm.scans[c].cursor.local == size {
-        record.compare(p.mem, vm.scans[c].cursor.body, size, vm.keys[at(k)])
-    } else {
+    if vm.scans[c].cursor.local < size {
         let cursor = vm.scans[c].cursor
-        list.clear(mut vm.scratch)
-        btree.read_payload(mut p, cursor, 0, cursor.size, mut vm.scratch)?
-        list.fill(mut vm.scratch, pager.PADDING, 0)
-        record.compare(vm.scratch, 0, size, vm.keys[at(k)])
+        return Ok(bit_of(
+            btree.order_spilled(mut p, cursor, vm.keys[at(k)], mut vm.scratch)?,
+            false,
+        ))
     }
-    match found {
+    match record.compare(p.mem, vm.scans[c].cursor.body, size, vm.keys[at(k)]) {
         Some(o) => Ok(bit_of(o, false)),
         None => Error(here(p, vm.scans[c])),
     }
