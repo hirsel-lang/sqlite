@@ -152,7 +152,7 @@ pub type Scan {
     head: u64,
     stop: u64,
     data: u64,
-    column: u32
+    column: u64
 }
 
 pub type Group {
@@ -866,10 +866,10 @@ fn like(mem: Bytes, mut vm: Machine, how: u32, pair: u32, d: u32) -> Result[(), 
 
 fn here(p: pager.Pager, s: Scan) -> pager.Fault noalloc {
     Corrupt(
-        page: if s.cursor.frame == pager.NONE {
-            s.cursor.root
+        page: if s.cursor.frame == btree.NO_FRAME {
+            int.truncate(s.cursor.root)
         } else {
-            p.frames[at(s.cursor.frame)].page
+            p.frames[s.cursor.frame].page
         },
     )
 }
@@ -912,7 +912,7 @@ fn decode(
     let mut stop = s.stop
     let mut data = s.data
     let mut column = s.column
-    if first || column > wants[from].column {
+    if first || column > at(wants[from].column) {
         let mut lead: u64 = int.widen(mem[body])
         head = body + 1
         if lead >= 128 {
@@ -946,7 +946,7 @@ fn decode(
             }
             wide = record.width(serial)
             data += wide
-            if column == w.column {
+            if column == at(w.column) {
                 break
             }
             column += 1
@@ -1694,7 +1694,7 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                     AtLeast,
                     mut vm.scratch,
                 )?
-                if !found || !vm.scans[i].cursor.same {
+                if !found || !btree.same(vm.scans[i].cursor) {
                     pc = at(to)
                 }
             },
