@@ -4039,3 +4039,11 @@ pub const PLANNED: String =
     #|----
     #|2
     #|
+    #|query IIII nosort
+    #|SELECT 'a%' LIKE 'a%' ESCAPE NULL, 'a' NOT LIKE 'a' ESCAPE NULL, like('a', 'a', NULL), 'a' LIKE 'a' ESCAPE 'x'
+    #|----
+    #|NULL
+    #|NULL
+    #|NULL
+    #|1
+    #|

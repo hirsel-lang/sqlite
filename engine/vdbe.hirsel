@@ -907,9 +907,8 @@ fn like(mem: Bytes, mut vm: Machine, how: u32, pair: u32, d: u32) -> Result[(), 
     } else {
         scalar.LIKE
     }
-    let escape = how >> 1
-    if escape != 0 {
-        let e = vm.regs[at(escape)]
+    if how & 2 != 0 {
+        let e = vm.regs[at(how >> 2)]
         if e.tag == record.NULL {
             vm.regs[at(d)] = record.EMPTY
             return Ok(())

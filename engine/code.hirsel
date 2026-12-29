@@ -1033,8 +1033,8 @@ fn invoke(mut g: Gen, mut t: ast.Tree, s: schema.Schema, c: ast.Call) -> Result[
         }
     }
     if c.function == Like || c.function == Glob {
-        let escape = if c.len > 2 {
-            regs[2]
+        let escape: u32 = if c.len > 2 {
+            2 | (regs[2] << 2)
         } else {
             0
         }
@@ -1043,7 +1043,7 @@ fn invoke(mut g: Gen, mut t: ast.Tree, s: schema.Schema, c: ast.Call) -> Result[
         } else {
             0
         }
-        push(mut g, Like(how: which | (escape << 1), pair: pair(regs[0], regs[1]), d: d))
+        push(mut g, Like(how: which | escape, pair: pair(regs[0], regs[1]), d: d))
         return Ok(d)
     }
     if how == ast.NONE || !(c.function == Min || c.function == Max || c.function == NullIf) {
