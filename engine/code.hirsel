@@ -40,7 +40,8 @@ type Gen {
     views: List[i64],
     made: List[(u32, u32)],
     held: List[u32],
-    astray: bool
+    astray: bool,
+    nested: bool
 }
 
 type Sink =
@@ -746,8 +747,8 @@ fn pairs(
     skip: Skip,
     to: u32,
 ) -> Result[(u32, u32, u32), pager.Fault] {
-    let left = weighty(t, a)
-    let right = weighty(t, b)
+    let left = g.nested && weighty(t, a)
+    let right = g.nested && weighty(t, b)
     if skip == Never || !(left || right) {
         let x = expr(mut g, mut t, s, a)?
         let y = expr(mut g, mut t, s, b)?
@@ -1079,7 +1080,7 @@ fn jump(
     if given_reg(g, t, id) == ast.NONE {
         match ast.node(t, id) {
             Binary(op, a, b) => {
-                let swap = op != Is && op != IsNot && weighty(t, a) && !weighty(t, b)
+                let swap = g.nested && op != Is && op != IsNot && weighty(t, a) && !weighty(t, b)
                 if op == And || op == Or {
                     let (a, b) = if swap {
                         (b, a)
@@ -1109,7 +1110,7 @@ fn jump(
                     let mut x: u32 = 0
                     if !swap {
                         x = expr(mut g, mut t, s, a)?
-                        if strict && weighty(t, b) {
+                        if strict && g.nested && weighty(t, b) {
                             push(mut g, IsNull(r: x, to: away))
                         }
                     }
@@ -1794,6 +1795,15 @@ fn alone(t: ast.Tree, id: u32, source: u32) -> bool {
     !nested(t, id)
 }
 
+fn has_subquery(t: ast.Tree) -> bool noalloc {
+    for n in t.nodes {
+        if let Exists(select: _) | Scalar(select: _) | InSelect(a: _, select: _) = n {
+            return true
+        }
+    }
+    false
+}
+
 fn weighty(t: ast.Tree, id: u32) -> bool {
     let mut stack: List[u32] = [id]
     while let Some(e) = list.pop(mut stack) {
@@ -2095,7 +2105,7 @@ fn several(
         need_ready(mut g, t, s, c.expr, from_at, ready)
         if i == at(x.either)
             || (c.op == 0 && !c.equivalent && c.either == ast.NONE)
-            || weighty(t, c.expr) {
+            || (g.nested && weighty(t, c.expr)) {
             continue
         }
         if v.left && (c.outer == ast.NONE || (1u64 << int.widen(c.outer)) & ~(ready | x.own) != 0) {
@@ -4108,6 +4118,7 @@ pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Progra
         made: list.new(),
         held: list.new(),
         astray: false,
+        nested: has_subquery(t),
     )
     list.reserve(mut g.x.code, 32)
     list.reserve(mut g.x.regs, at(t.params) + 16)

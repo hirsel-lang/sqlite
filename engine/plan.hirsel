@@ -645,6 +645,15 @@ fn divide(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64) {
     }
     b.disjunctive = false
     let terms = core.replace(mut b.clauses, list.new())
+    let mut copied: List[bool] = list.new()
+    for x in terms {
+        if x.virtual && int.widen(x.parent) < list.len(terms) {
+            if list.is_empty(copied) {
+                list.fill(mut copied, list.len(terms), false)
+            }
+            copied[int.widen(x.parent)] = true
+        }
+    }
     let mut parts: List[Part] = list.new()
     let mut mask = ~(0u64)
     for k in 0 .. list.len(terms) {
@@ -667,13 +676,7 @@ fn divide(mut t: ast.Tree, s: schema.Schema, mut b: Builder, i: u64) {
             list.push(mut parts, Part(whole: true, cursor: ast.NONE, base: base, clauses: inner))
             continue
         }
-        let mut copied = false
-        for x in terms {
-            if x.virtual && !c.virtual && x.parent == int.truncate(k) {
-                copied = true
-            }
-        }
-        if !copied {
+        if c.virtual || list.is_empty(copied) || !copied[k] {
             mask = mask
                 & (
                     seen(b, c)
