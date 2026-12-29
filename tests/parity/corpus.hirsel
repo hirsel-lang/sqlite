@@ -4047,3 +4047,31 @@ pub const PLANNED: String =
     #|NULL
     #|1
     #|
+    #|statement ok
+    #|CREATE TABLE lf(a INT, b TEXT)
+    #|
+    #|statement ok
+    #|INSERT INTO lf VALUES (2, '0'), (0, 'abc'), (NULL, '3')
+    #|
+    #|query IIIIII nosort
+    #|SELECT a IS TRUE, a IS FALSE, a IS NOT TRUE, a IS NOT FALSE, b IS FALSE, b IS DISTINCT FROM TRUE FROM lf
+    #|----
+    #|1
+    #|0
+    #|0
+    #|1
+    #|1
+    #|1
+    #|0
+    #|1
+    #|1
+    #|0
+    #|1
+    #|1
+    #|0
+    #|0
+    #|1
+    #|1
+    #|0
+    #|0
+    #|

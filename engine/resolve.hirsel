@@ -327,9 +327,17 @@ fn expression(
         Present(mark: _, a) | Fixed(a: _, b: a) => expression(mut t, s, mut r, a, mut aggregates)?,
         Cast(a, affinity: _) => expression(mut t, s, mut r, a, mut aggregates)?,
         Collate(a, collation: _) => expression(mut t, s, mut r, a, mut aggregates)?,
-        Binary(op: _, a, b) => {
+        Binary(op, a, b) => {
             expression(mut t, s, mut r, a, mut aggregates)?
+            let named = (op == Is || op == IsNot) && truth_word(t, b)
             expression(mut t, s, mut r, b, mut aggregates)?
+            if named {
+                if let Int(value: x) = ast.node(t, bare(t, b)) {
+                    let not = ast.add(mut t, Unary(op: Not, a: a))
+                    let wanted = ast.add(mut t, Int(value: 1 - x))
+                    ast.put(mut t, id, Binary(op: op, a: not, b: wanted))
+                }
+            }
         },
         Between(a, low, high) => {
             expression(mut t, s, mut r, a, mut aggregates)?
@@ -1492,6 +1500,22 @@ fn find_index(
         id = x.next
     }
     Error(Schema)
+}
+
+fn truth_word(t: ast.Tree, id: u32) -> bool noalloc {
+    let Name(table, name, quoted: false) = ast.node(t, bare(t, id)) else {
+        return false
+    }
+    table == ast.NONE
+        && (ast.same_name(ast.name(t, name), b"true") || ast.same_name(ast.name(t, name), b"false"))
+}
+
+fn bare(t: ast.Tree, id: u32) -> u32 noalloc {
+    let mut at = id
+    while let Collate(a, collation: _) = ast.node(t, at) {
+        at = a
+    }
+    at
 }
 
 pub fn output_name(mut t: ast.Tree, s: schema.Schema, item: ast.Item) -> u32 {
