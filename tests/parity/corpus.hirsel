@@ -4418,3 +4418,17 @@ pub const PLANNED: String =
     #|text
     #|integer
     #|
+    #|statement ok
+    #|CREATE TABLE nul(z, p)
+    #|
+    #|statement ok
+    #|INSERT INTO nul VALUES ('', CAST(x'006162' AS TEXT)), (CAST(x'f9bfbfbfbfbfbf' AS TEXT), 'a')
+    #|
+    #|query II nosort
+    #|SELECT z LIKE p ESCAPE '%', unicode(z) FROM nul
+    #|----
+    #|1
+    #|NULL
+    #|0
+    #|-1
+    #|

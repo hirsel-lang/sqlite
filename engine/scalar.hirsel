@@ -87,7 +87,8 @@ pub fn matches(pattern: Bytes, z: Bytes, how: Pattern) -> bool noalloc {
 /// the first `ab`, which 16 bytes at a time find even where the text ends inside a step.
 pub fn matches_at(pattern: Bytes, z: Bytes, from: u64, n: u64, how: Pattern) -> bool noalloc {
     let mut skipped: u64 = 0
-    if at(pattern, 0) == int.truncate(how.any)
+    if how.any != 0
+        && at(pattern, 0) == int.truncate(how.any)
         && literal(at(pattern, 1), how)
         && literal(at(pattern, 2), how)
         && from + n + 16 <= list.len(z) {
