@@ -4379,3 +4379,42 @@ pub const PLANNED: String =
     #|statement error
     #|SELECT 1__0
     #|
+    #|statement ok
+    #|CREATE TABLE jd(x INTEGER)
+    #|
+    #|statement ok
+    #|INSERT INTO jd VALUES (1)
+    #|
+    #|statement ok
+    #|ALTER TABLE jd ADD COLUMN a TEXT DEFAULT 3.0
+    #|
+    #|statement ok
+    #|ALTER TABLE jd ADD COLUMN b TEXT DEFAULT -'5'
+    #|
+    #|statement ok
+    #|ALTER TABLE jd ADD COLUMN c INTEGER DEFAULT true
+    #|
+    #|statement ok
+    #|ALTER TABLE jd ADD COLUMN d TEXT DEFAULT "true"
+    #|
+    #|statement ok
+    #|ALTER TABLE jd ADD COLUMN e DEFAULT (CAST('7x' AS INTEGER))
+    #|
+    #|query TTITI nosort
+    #|SELECT a, b, c, d, e FROM jd
+    #|----
+    #|3.0
+    #|-5
+    #|1
+    #|true
+    #|7
+    #|
+    #|query TTTTT nosort
+    #|SELECT typeof(a), typeof(b), typeof(c), typeof(d), typeof(e) FROM jd
+    #|----
+    #|text
+    #|text
+    #|integer
+    #|text
+    #|integer
+    #|

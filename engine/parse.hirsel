@@ -3,6 +3,7 @@ pub type Parser {
     tokens: List[lex.Token],
     at: u64,
     depth: u32,
+    number: lex.Token,
     tree: ast.Tree
 }
 
@@ -14,6 +15,7 @@ pub type Column {
     descending: bool,
     collation: u32,
     default: u32,
+    numeral: ast.Span,
     required: bool,
     generated: bool
 }
@@ -60,6 +62,7 @@ pub fn parser(sql: Bytes, take tree: ast.Tree) -> Parser {
         tokens: tokens,
         at: 0,
         depth: 0,
+        number: lex.Token(sort: End, word: NoWord, mark: NoMark, at: 0, end: 0),
         tree: tree,
     )
 }
@@ -315,6 +318,7 @@ fn numeral(p: Parser, t: lex.Token) -> Bytes {
 }
 
 fn number_node(mut p: Parser, t: lex.Token) -> u32 {
+    p.number = t
     let digits = list.slice(p.sql, int.widen(t.at), int.widen(t.end))
     let made = if std.list.contains(digits, b'_') {
         number_of(numeral(p, t), t.sort)
@@ -1461,6 +1465,7 @@ fn no_column(name: u32) -> Column noalloc {
         descending: false,
         collation: record.BINARY,
         default: ast.NONE,
+        numeral: ast.NOWHERE,
         required: false,
         generated: false,
     )
@@ -1738,17 +1743,32 @@ fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
         } else if word(mut p, Check) {
             skip_group(mut p)?
         } else if word(mut p, DefaultWord) {
+            let t = peek(p)
             c.default = if mark(mut p, OpenParen) {
                 let e = expression(mut p)?
                 expect(mut p, CloseParen)?
                 e
-            } else if peek(p).sort == Name && peek(p).word != NullWord {
-                let t = peek(p)
+            } else if t.sort == Quoted || (t.sort == Name && t.word != NullWord) {
                 advance(mut p)
                 let s = unquoted(mut p, t)
-                ast.add(mut p.tree, Text(at: s.at, len: s.len))
+                let b = ast.span(p.tree, s)
+                if t.sort == Name && (ast.same_name(b, b"true") || ast.same_name(b, b"false")) {
+                    let value: i64 = if s.len == 4 {
+                        1
+                    } else {
+                        0
+                    }
+                    ast.add(mut p.tree, Int(value: value))
+                } else {
+                    ast.add(mut p.tree, Text(at: s.at, len: s.len))
+                }
             } else {
                 operand(mut p)?
+            }
+            if p.number.at >= t.at {
+                let digits = numeral(p, p.number)
+                c.numeral = ast.Span(at: ast.size(p.tree.text), len: ast.size(digits))
+                list.append(mut p.tree.text, digits)
             }
         } else if word(mut p, CollateWord) {
             c.collation = collation(mut p)?

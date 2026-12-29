@@ -153,44 +153,76 @@ fn size_of(declared: Bytes, affinity: u32) -> u64 noalloc {
     std.order.min(v / 4 + 1, 255)
 }
 
-fn constant(mut s: Schema, t: ast.Tree, node: u32, affinity: u32) -> record.Reg {
+/// The value of a DEFAULT for rows from before the column. numeral is the text of the number in it,
+/// which a column of text keeps as written.
+fn constant(mut s: Schema, t: ast.Tree, node: u32, affinity: u32, numeral: ast.Span) -> record.Reg {
     if node == ast.NONE {
         return record.EMPTY
     }
     match ast.node(t, node) {
-        Int(value) => coerce(record.integer(value), affinity),
-        Real(value) => coerce(record.real(value), affinity),
+        Int(value) => coerce(mut s, record.integer(value), affinity),
+        Real(value) => if affinity == parse.AS_TEXT {
+            kept(mut s, ast.span(t, numeral))
+        } else {
+            coerce(mut s, record.real(value), affinity)
+        },
         Text(at, len) => {
-            let content = ast.span(t, ast.Span(at: at, len: len))
-            if affinity >= parse.AS_NUMERIC {
-                match value.numeric(content, true) {
-                    Some(r) => return coerce(r, affinity),
-                    None => {},
-                }
-            }
-            let kept = keep(mut s, content)
-            record.Reg(tag: record.TEXT, len: len, bits: int.widen(kept.at))
+            let r = kept(mut s, ast.span(t, ast.Span(at: at, len: len)))
+            coerce(mut s, r, affinity)
         },
         Blob(at, len) => {
-            let kept = keep(mut s, ast.span(t, ast.Span(at: at, len: len)))
-            record.Reg(tag: record.BLOB, len: len, bits: int.widen(kept.at))
+            let r = kept(mut s, ast.span(t, ast.Span(at: at, len: len)))
+            record.Reg(tag: record.BLOB, len: r.len, bits: r.bits)
         },
-        Unary(op, a) => {
-            let inner = constant(mut s, t, a, affinity)
-            if op != Negate {
-                return inner
+        Name(table: _, name, quoted) => {
+            let b = ast.name(t, name)
+            if quoted {
+                let r = kept(mut s, b)
+                coerce(mut s, r, affinity)
+            } else if ast.same_name(b, b"true") {
+                coerce(mut s, record.integer(1), affinity)
+            } else if ast.same_name(b, b"false") {
+                coerce(mut s, record.integer(0), affinity)
+            } else {
+                record.EMPTY
             }
-            if inner.tag == record.INTEGER {
-                record.integer(int.wrapping_neg(record.as_integer(inner)))
-            } else if inner.tag == record.REAL {
-                record.real(-record.as_real(inner))
+        },
+        Unary(op: Plus, a) => constant(mut s, t, a, affinity, numeral),
+        Unary(op: Negate, a) => {
+            if let Real(value) = ast.node(t, a) {
+                if affinity != parse.AS_TEXT {
+                    return coerce(mut s, record.real(-value), affinity)
+                }
+                let mut signed: Bytes = [b'-']
+                list.append(mut signed, ast.span(t, numeral))
+                return kept(mut s, signed)
+            }
+            let inner = constant(mut s, t, a, affinity, numeral)
+            let r = if inner.tag >= record.TEXT {
+                value.lenient(list.slice(s.text, inner.bits, inner.bits + int.widen(inner.len)))
             } else {
                 inner
             }
+            if r.tag == record.NULL {
+                return r
+            }
+            let negative = if r.tag == record.INTEGER && record.as_integer(r) != int.I64_MIN {
+                record.integer(-record.as_integer(r))
+            } else if r.tag == record.INTEGER {
+                record.real(9223372036854775808.0)
+            } else {
+                record.real(-record.as_real(r))
+            }
+            coerce(mut s, negative, affinity)
         },
-        Null
+        Cast(a, affinity: kind) => {
+            let inner = constant(mut s, t, a, kind, numeral)
+            let r = cast(mut s, inner, kind)
+            coerce(mut s, r, affinity)
+        },
+        Unary(..)
+            | Null
             | Param(..)
-            | Name(..)
             | Star(..)
             | Column(..)
             | Binary(..)
@@ -201,7 +233,6 @@ fn constant(mut s: Schema, t: ast.Tree, node: u32, affinity: u32) -> record.Reg 
             | Scalar(..)
             | Case(..)
             | Call(..)
-            | Cast(..)
             | Collate(..)
             | Register(..)
             | Present(..)
@@ -209,14 +240,62 @@ fn constant(mut s: Schema, t: ast.Tree, node: u32, affinity: u32) -> record.Reg 
     }
 }
 
-fn coerce(r: record.Reg, affinity: u32) -> record.Reg noalloc {
-    if affinity == parse.AS_REAL && r.tag == record.INTEGER {
-        return record.real(float.from_int(record.as_integer(r)))
+fn cast(mut s: Schema, r: record.Reg, kind: u32) -> record.Reg {
+    if r.tag == record.NULL {
+        return r
     }
-    if (affinity == parse.AS_INTEGER || affinity == parse.AS_NUMERIC) && r.tag == record.REAL {
-        return value.integral(record.as_real(r))
+    if kind == parse.AS_TEXT || kind == parse.AS_BLOB {
+        let made = coerce(mut s, r, parse.AS_TEXT)
+        return record.Reg(
+            tag: if kind == parse.AS_TEXT {
+                record.TEXT
+            } else {
+                record.BLOB
+            },
+            len: made.len,
+            bits: made.bits,
+        )
     }
-    r
+    if kind == parse.AS_INTEGER {
+        record.integer(scalar.whole(s.text, r))
+    } else if kind == parse.AS_REAL {
+        record.real(scalar.approximate(s.text, r))
+    } else if r.tag >= record.TEXT {
+        value.lenient(list.slice(s.text, r.bits, r.bits + int.widen(r.len)))
+    } else {
+        r
+    }
+}
+
+fn kept(mut s: Schema, b: Bytes) -> record.Reg {
+    let at = keep(mut s, b)
+    record.Reg(tag: record.TEXT, len: at.len, bits: int.widen(at.at))
+}
+
+fn coerce(mut s: Schema, r: record.Reg, affinity: u32) -> record.Reg {
+    if affinity == parse.AS_TEXT {
+        if r.tag >= record.TEXT || r.tag == record.NULL {
+            return r
+        }
+        let mut z: Bytes = list.new()
+        value.append_text(mut z, r)
+        return kept(mut s, z)
+    }
+    if affinity < parse.AS_NUMERIC {
+        return r
+    }
+    let mut x = r
+    if r.tag == record.TEXT {
+        let z = list.slice(s.text, r.bits, r.bits + int.widen(r.len))
+        x = option.unwrap_or(value.numeric(z, true), r)
+    }
+    if x.tag == record.REAL {
+        x = value.integral(record.as_real(x))
+    }
+    if affinity == parse.AS_REAL && x.tag == record.INTEGER {
+        x = record.real(float.from_int(record.as_integer(x)))
+    }
+    x
 }
 
 type Row {
@@ -428,7 +507,7 @@ fn add_table(
         } else {
             size_of(declared, affinity)
         }
-        let default = constant(mut s, tree, c.default, affinity)
+        let default = constant(mut s, tree, c.default, affinity, c.numeral)
         let label = keep(mut s, ast.name(tree, c.name))
         total += size
         if c.generated {
