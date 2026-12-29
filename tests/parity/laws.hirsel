@@ -108,6 +108,38 @@ fn speedtest1_reads_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir, clock: Clock
     }
 }
 
+/// oracle: C SQLite 3.54.1 on files that hold little more than one tree of three levels.
+@test
+fn deep_trees_are_read_whole(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    for (
+        name,
+        make,
+        queries,
+    ) in [
+        (
+            "table",
+            "CREATE TABLE t(k INTEGER PRIMARY KEY, x); WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<200) INSERT INTO t SELECT i, zeroblob(400) FROM s",
+            ["SELECT count(*), sum(length(x)) FROM t", "SELECT k FROM t ORDER BY k DESC"],
+        ),
+        (
+            "index",
+            "CREATE TABLE t(k TEXT PRIMARY KEY, x) WITHOUT ROWID; WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<400) INSERT INTO t SELECT printf('%0100d', i), i FROM s",
+            ["SELECT count(*), sum(x) FROM t", "SELECT x FROM t ORDER BY k DESC"],
+        ),
+    ] {
+        let base = "deep-\(name).db"
+        let mut c = result.unwrap(sqlite.open(f, d, base))
+        result.unwrap(sqlite.exec(mut c, "PRAGMA page_size=512; \(make)"))
+        let e = result
+            .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 16))
+        let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+        let mut rows = peer.none()
+        for sql in queries {
+            expect_same(mut pair, sql, mut rows)
+        }
+    }
+}
+
 /// oracle: the file format, and C SQLite's count of free pages.
 @test
 fn freelist_walk_is_bounded(f: Foreign[sqlite.Sqlite], d: Dir) waits {

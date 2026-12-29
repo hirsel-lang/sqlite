@@ -57,6 +57,7 @@ jobs:
         hirsel.ai/sqlite@1/tests/fl9_final_release_error
         hirsel.ai/sqlite@1/tests/fl9_finalize_then_close
         local/sqlite_parity@1/laws/broken_files_are_reported
+        local/sqlite_parity@1/laws/deep_trees_are_read_whole
         local/sqlite_parity@1/laws/freelist_walk_is_bounded
         local/sqlite_parity@1/laws/fuzz_damaged_files_end_cleanly
         local/sqlite_parity@1/laws/fuzz_generated_queries_match_sqlite
@@ -64,7 +65,7 @@ jobs:
         local/sqlite_parity@1/laws/speedtest1_reads_match_sqlite
         local/sqlite_parity@1/laws/sqllogictest_results_match
         local/sqlite_speedtest1@1/laws/main_set_matches_upstream
-      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":29,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1,"tests/parity --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Fs --grant Clock":7}'
+      floors: '{". --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs":29,"tests/speedtest1 --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Clock":1,"tests/parity --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Fs --grant Clock":8}'
       corpus: |-
         . --grant Foreign=hirsel.ai/sqlite@1/sqlite/Sqlite --grant Tasks --grant Stdout --grant Fs --exact hirsel.ai/sqlite@1/null_laws/upstream_null_semantics
       corpus-required: |-

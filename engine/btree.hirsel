@@ -128,10 +128,6 @@ fn enter(mut p: pager.Pager, mut c: Cursor, page: u32) -> Result[(), pager.Fault
     c.lead = 0
     if !has(c, LEAF) {
         c.lead = 4
-        c.steps += 1
-        if c.steps > int.widen(p.page_count) {
-            return Error(Corrupt(page: page))
-        }
     }
     Ok(())
 }
@@ -248,7 +244,14 @@ fn descend(mut p: pager.Pager, mut c: Cursor, slot: u64) -> Result[(), pager.Fau
     c.pages[c.depth] = p.frames[c.frame].page
     c.slots[c.depth] = int.truncate(slot)
     c.depth += 1
-    enter(mut p, mut c, next)
+    enter(mut p, mut c, next)?
+    if !has(c, LEAF) {
+        c.steps += 1
+        if c.steps > int.widen(p.page_count) {
+            return Error(Corrupt(page: next))
+        }
+    }
+    Ok(())
 }
 
 fn start(mut p: pager.Pager, mut c: Cursor) -> Result[(), pager.Fault] waits {
