@@ -8,10 +8,14 @@ type Place {
     far: bool,
     begun: bool,
     opened: bool,
-    columns: List[u32],
-    spots: List[u32],
-    regs: List[u32],
-    ready: List[bool]
+    seats: List[Seat]
+}
+
+type Seat {
+    column: u32,
+    spot: u32,
+    reg: u32,
+    ready: bool
 }
 
 type Given {
@@ -202,26 +206,31 @@ fn vacant(table: u32) -> Place {
         far: false,
         begun: false,
         opened: false,
-        columns: list.new(),
-        spots: list.new(),
-        regs: list.new(),
-        ready: list.new(),
+        seats: list.new(),
     )
 }
 
 fn seat(mut g: Gen, source: u32, column: u32) -> u64 {
     let k = at(source)
-    for i in 0 .. list.len(g.places[k].columns) {
-        if g.places[k].columns[i] == column {
+    for i in 0 .. list.len(g.places[k].seats) {
+        if g.places[k].seats[i].column == column {
             return i
         }
     }
     let r = reg(mut g)
-    list.push(mut g.places[k].columns, column)
-    list.push(mut g.places[k].spots, column)
-    list.push(mut g.places[k].regs, r)
-    list.push(mut g.places[k].ready, false)
-    list.len(g.places[k].columns) - 1
+    if list.is_empty(g.places[k].seats) {
+        list.reserve(mut g.places[k].seats, 8)
+    }
+    list.push(mut g.places[k].seats, Seat(column: column, spot: column, reg: r, ready: false))
+    list.len(g.places[k].seats) - 1
+}
+
+fn seated(g: Gen, k: u64) -> List[u32] {
+    let mut out: List[u32] = list.with_capacity(list.len(g.places[k].seats))
+    for x in g.places[k].seats {
+        list.push(mut out, x.column)
+    }
+    out
 }
 
 fn part_of(s: schema.Schema, index: u32, column: u32) -> u32 noalloc {
@@ -260,12 +269,12 @@ fn main_cursor(mut g: Gen, s: schema.Schema, k: u64) -> u32 {
 
 fn load_bag(mut g: Gen, k: u64) {
     let from = ast.size(g.x.wants)
-    for i in 0 .. list.len(g.places[k].columns) {
-        if !g.places[k].ready[i] && g.places[k].columns[i] != schema.PRESENT {
-            g.places[k].ready[i] = true
+    for i in 0 .. list.len(g.places[k].seats) {
+        if !g.places[k].seats[i].ready && g.places[k].seats[i].column != schema.PRESENT {
+            g.places[k].seats[i].ready = true
             let w = vdbe.Want(
-                column: g.places[k].spots[i],
-                reg: g.places[k].regs[i],
+                column: g.places[k].seats[i].spot,
+                reg: g.places[k].seats[i].reg,
                 fill: 0,
                 real: 0,
             )
@@ -278,12 +287,12 @@ fn load_bag(mut g: Gen, k: u64) {
 }
 
 fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32) {
-    let mut found: List[(u32, u32)] = list.new()
-    for i in 0 .. list.len(g.places[k].columns) {
-        if g.places[k].ready[i] {
+    let mut found: List[(u32, u32)] = list.with_capacity(list.len(g.places[k].seats))
+    for i in 0 .. list.len(g.places[k].seats) {
+        if g.places[k].seats[i].ready {
             continue
         }
-        let spot = spot_of(s, g.places[k], g.places[k].columns[i], by_index)
+        let spot = spot_of(s, g.places[k], g.places[k].seats[i].column, by_index)
         if spot != ast.NONE && spot <= last {
             list.push(mut found, (spot, int.truncate(i)))
         }
@@ -297,7 +306,7 @@ fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32)
     let table = schema.table(s, g.places[k].table)
     let from = ast.size(g.x.wants)
     for (spot, i) in found {
-        let column = g.places[k].columns[at(i)]
+        let column = g.places[k].seats[at(i)].column
         let mut fill: u32 = 0
         let mut real: u32 = 0
         if column < table.columns_len {
@@ -322,8 +331,8 @@ fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32)
                 fill = constant(mut g, c.default, z)
             }
         }
-        g.places[k].ready[at(i)] = true
-        let w = vdbe.Want(column: spot, reg: g.places[k].regs[at(i)], fill: fill, real: real)
+        g.places[k].seats[at(i)].ready = true
+        let w = vdbe.Want(column: spot, reg: g.places[k].seats[at(i)].reg, fill: fill, real: real)
         list.push(mut g.x.wants, w)
     }
     let first = if by_index {
@@ -389,12 +398,12 @@ fn new_key(mut g: Gen, order: List[record.Field]) -> u32 {
 fn need(mut g: Gen, s: schema.Schema, source: u32, column: u32) -> u32 {
     let k = at(source)
     let i = seat(mut g, source, column)
-    let r = g.places[k].regs[i]
-    if g.places[k].ready[i] {
+    let r = g.places[k].seats[i].reg
+    if g.places[k].seats[i].ready {
         return r
     }
     if column == schema.PRESENT {
-        g.places[k].ready[i] = true
+        g.places[k].seats[i].ready = true
         push(mut g, Small(d: r, x: 1))
         return r
     }
@@ -417,7 +426,7 @@ fn need(mut g: Gen, s: schema.Schema, source: u32, column: u32) -> u32 {
         arrive(mut g, s, source)
     }
     if spot == ast.NONE {
-        g.places[k].ready[i] = true
+        g.places[k].seats[i].ready = true
         let c = g.places[k].cursor
         push(mut g, Rowid(c: c, d: r))
     } else {
@@ -461,10 +470,27 @@ fn need_ready(mut g: Gen, t: ast.Tree, s: schema.Schema, id: u32, from: u32, rea
 }
 
 fn held(g: Gen, source: u32, column: u32) -> bool noalloc {
-    source < ast.size(g.places) && std.list.contains(g.places[at(source)].columns, column)
+    if source < ast.size(g.places) {
+        for x in g.places[at(source)].seats {
+            if x.column == column {
+                return true
+            }
+        }
+    }
+    false
 }
 
 fn need_all(mut g: Gen, t: ast.Tree, s: schema.Schema, id: u32) {
+    if resolve.leaf(t, id) {
+        if id != ast.NONE && given_reg(g, t, id) == ast.NONE {
+            if let Column(source, column) = ast.node(t, id) {
+                if held(g, source, column) {
+                    let _ = need(mut g, s, source, column)
+                }
+            }
+        }
+        return
+    }
     let mut stack: List[u32] = [id]
     need_each(mut g, t, s, mut stack)
 }
@@ -573,10 +599,10 @@ fn expr(mut g: Gen, mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[u32, p
                 return Error(Misuse)
             }
             let i = seat(mut g, source, column)
-            if !g.places[at(source)].ready[i] {
+            if !g.places[at(source)].seats[i].ready {
                 g.fault = true
             }
-            Ok(g.places[at(source)].regs[i])
+            Ok(g.places[at(source)].seats[i].reg)
         },
         Register(at: i, like: _) => Ok(g.slots[at(i)]),
         Unary(op, a) => unary(mut g, mut t, s, op, a),
@@ -1860,9 +1886,9 @@ fn automatic(
     }
     let mut columns = clone(keys)
     let mut rest: List[u32] = list.new()
-    for column in g.places[k].columns {
-        if !std.list.contains(keys, column) {
-            list.push(mut rest, column)
+    for x in g.places[k].seats {
+        if !std.list.contains(keys, x.column) {
+            list.push(mut rest, x.column)
         }
     }
     list.sort_ordered(mut rest)
@@ -1920,11 +1946,11 @@ fn automatic(
     push(mut g, BagIndex(b: b, at: tied))
     place(mut g, built)
     g.places[k].bag = b
-    for i in 0 .. list.len(g.places[k].columns) {
-        g.places[k].ready[i] = false
+    for i in 0 .. list.len(g.places[k].seats) {
+        g.places[k].seats[i].ready = false
         for j in 0u32 .. ast.size(columns) {
-            if columns[at(j)] == g.places[k].columns[i] {
-                g.places[k].spots[i] = j
+            if columns[at(j)] == g.places[k].seats[i].column {
+                g.places[k].seats[i].spot = j
             }
         }
     }
@@ -2024,9 +2050,9 @@ fn depart(mut g: Gen, k: u64) {
     if g.places[k].table != ast.NONE {
         g.places[k].bag = ast.NONE
     }
-    for i in 0 .. list.len(g.places[k].ready) {
-        g.places[k].ready[i] = false
-        g.places[k].spots[i] = g.places[k].columns[i]
+    for i in 0 .. list.len(g.places[k].seats) {
+        g.places[k].seats[i].ready = false
+        g.places[k].seats[i].spot = g.places[k].seats[i].column
     }
 }
 
@@ -2081,7 +2107,7 @@ fn several(
     let back = reg(mut g)
     let mut inner_kinds = clone(kinds)
     inner_kinds[at(x.source)] = Inner
-    let used = clone(g.places[k].columns)
+    let used = seated(g, k)
     let mut whole = true
     for way in plan.arms(t, term.expr, v.source) {
         let mut given: List[plan.Clause] = list.new()
@@ -2153,7 +2179,7 @@ fn several(
     g.places[k].far = true
     for column in keys {
         let i = seat(mut g, v.source, column)
-        g.places[k].ready[i] = true
+        g.places[k].seats[i].ready = true
     }
     v.step = Resume
     v.which = back
@@ -2224,8 +2250,7 @@ fn open_level(
     ready = ready | x.own
     if v.left {
         test(mut g, mut t, s, p, mut done, ready, x.source, source, v.cont)?
-        let columns = clone(g.places[k].columns)
-        for column in columns {
+        for column in seated(g, k) {
             let _ = need(mut g, s, source, column)
         }
         place(mut g, v.body)
@@ -2289,7 +2314,10 @@ fn close_level(mut g: Gen, v: Level) {
     if v.left {
         let done = label(mut g)
         push(mut g, If(r: v.flag, to: done, null: 0))
-        let regs = clone(g.places[at(v.source)].regs)
+        let mut regs: List[u32] = list.new()
+        for x in g.places[at(v.source)].seats {
+            list.push(mut regs, x.reg)
+        }
         let from = listed(mut g, regs)
         push(mut g, Null(at: from, len: ast.size(regs)))
         if v.step == Walk {
@@ -2370,10 +2398,10 @@ fn materialize(
     mut t: ast.Tree,
     s: schema.Schema,
     c: ast.Core,
+    kinds: List[ast.Join],
 ) -> Result[(List[i64], List[bool]), pager.Fault] {
     let mut rows: List[i64] = list.new()
     let mut correlated: List[bool] = list.new()
-    let kinds = plan.joins(t, c.from_at, c.from_len)
     for i in 0u32 .. c.from_len {
         let id = c.from_at + i
         let x = t.sources[at(id)]
@@ -2386,7 +2414,7 @@ fn materialize(
         let depends = resolve.outer(t, x.select)
         list.push(mut correlated, depends)
         if !depends && x.cte == ast.NONE {
-            retire(mut t, x.select, g.places[at(id)].columns)
+            retire(mut t, x.select, seated(g, at(id)))
         }
         let (_, done) = once(mut g, t, x.select)
         push(mut g, BagClear(b: b))
@@ -2602,7 +2630,7 @@ fn produce(
     tail: Tail,
     cont: u32,
 ) -> Result[(), pager.Fault] {
-    let mut regs: List[u32] = list.new()
+    let mut regs: List[u32] = list.with_capacity(at(c.items_len))
     let direct = out.sorter == ast.NONE || is_flag(sink)
     if direct && out.distinct == ast.NONE {
         skip_row(mut g, tail, cont)
@@ -2751,8 +2779,8 @@ fn scan(
         list.push(mut roots, x.expr)
     }
     prepare_places(mut g, t, c, roots)
-    let (rows, correlated) = materialize(mut g, mut t, s, c)?
-    let kinds = plan.joins(t, c.from_at, c.from_len)
+    let joins = plan.joins(t, c.from_at, c.from_len)
+    let (rows, correlated) = materialize(mut g, mut t, s, c, joins)?
     let input = plan.Input(
         from_at: c.from_at,
         from_len: c.from_len,
@@ -2762,7 +2790,7 @@ fn scan(
         distinct: list.new(),
         rows: rows,
         correlated: correlated,
-        kinds: kinds,
+        kinds: clone(joins),
         limit: limit,
         items: c.items_len,
         outside: g.outside,
@@ -2813,7 +2841,6 @@ fn scan(
         c.distinct && p.distinct != Redundant,
         tail,
     )
-    let joins = plan.joins(t, c.from_at, c.from_len)
     let levels = open_all(mut g, mut t, s, p, c.from_at, joins, stop)?
     let cont = if list.is_empty(levels) {
         stop
@@ -3410,8 +3437,8 @@ fn gather(mut t: ast.Tree, c: ast.Core, done: bool) {
 
 fn restored(mut g: Gen, source: u32, column: u32) -> u32 {
     let i = seat(mut g, source, column)
-    g.places[at(source)].ready[i] = true
-    g.places[at(source)].regs[i]
+    g.places[at(source)].seats[i].ready = true
+    g.places[at(source)].seats[i].reg
 }
 
 fn compound(
@@ -3855,23 +3882,8 @@ fn aimed(op: vdbe.Op, to: List[u32]) -> vdbe.Op noalloc {
 }
 
 pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Program, pager.Fault] {
-    let mut regs: List[record.Reg] = list.new()
-    list.fill(mut regs, at(t.params) + 1, record.EMPTY)
     let mut g = Gen(
-        x: vdbe.Program(
-            code: list.new(),
-            lists: list.new(),
-            wants: list.new(),
-            regs: regs,
-            consts: list.new(),
-            cursors: list.new(),
-            keys: list.new(),
-            bags: list.new(),
-            ties: list.new(),
-            groups: list.new(),
-            functions: list.new(),
-            params: t.params,
-        ),
+        x: vdbe.program(t.params),
         labels: list.new(),
         places: list.new(),
         given: list.new(),
@@ -3885,6 +3897,10 @@ pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Progra
         views: list.new(),
         made: list.new(),
     )
+    list.reserve(mut g.x.code, 32)
+    list.reserve(mut g.x.regs, at(t.params) + 16)
+    list.fill(mut g.x.regs, at(t.params) + 1, record.EMPTY)
+    list.reserve(mut g.labels, 16)
     list.fill(mut g.views, list.len(s.tables), schema.GUESSED)
     let torn = label(mut g)
     g.torn = torn
@@ -3903,5 +3919,5 @@ pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Progra
     for i in 0 .. list.len(g.x.code) {
         g.x.code[i] = aimed(g.x.code[i], g.labels)
     }
-    Ok(clone(g.x))
+    Ok(core.replace(mut g.x, vdbe.program(0)))
 }

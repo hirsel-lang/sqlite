@@ -64,12 +64,14 @@ fn compile(
 ) -> Result[vdbe.Program, pager.Fault] {
     let mut p = parse.parser(sql, ast.tree())
     let id = parse.statement(mut p)?
-    let mut t = clone(p.tree)
+    let mut t = core.replace(mut p.tree, ast.tree())
     resolve.statement(mut t, db.schema, id)?
     let q = t.selects[int.widen(id)]
     let c = t.cores[int.widen(q.cores_at)]
     list.clear(mut names)
     list.clear(mut ends)
+    list.reserve(mut names, 16 * int.widen(c.items_len))
+    list.reserve(mut ends, int.widen(c.items_len))
     for i in 0u32 .. c.items_len {
         let item = t.items[int.widen(c.items_at + i)]
         let name = resolve.output_name(mut t, db.schema, item)

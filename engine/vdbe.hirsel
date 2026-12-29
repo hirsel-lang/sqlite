@@ -150,6 +150,23 @@ pub type Program {
     params: u32
 }
 
+pub fn program(params: u32) -> Program {
+    Program(
+        code: list.new(),
+        lists: list.new(),
+        wants: list.new(),
+        regs: list.new(),
+        consts: list.new(),
+        cursors: list.new(),
+        keys: list.new(),
+        bags: list.new(),
+        ties: list.new(),
+        groups: list.new(),
+        functions: list.new(),
+        params: params,
+    )
+}
+
 pub type Scan {
     cursor: btree.Cursor,
     head: u64,
@@ -185,14 +202,14 @@ pub type Machine {
 
 pub fn machine(p: pager.Pager, x: Program) -> Machine {
     let regs = list.len(x.regs)
-    let mut heaps: List[Bytes] = list.new()
     let spill_base = FIXED + regs
     let bag_base = spill_base + list.len(x.cursors)
+    let mut heaps: List[Bytes] = list.with_capacity(bag_base + list.len(x.bags))
     for _ in 0 .. bag_base + list.len(x.bags) {
         list.push(mut heaps, list.new())
     }
     list.append(mut heaps[1], x.consts)
-    let mut scans: List[Scan] = list.new()
+    let mut scans: List[Scan] = list.with_capacity(list.len(x.cursors))
     for o in x.cursors {
         list.push(
             mut scans,

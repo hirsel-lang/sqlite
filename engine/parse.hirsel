@@ -51,6 +51,10 @@ pub fn parser(sql: Bytes, take tree: ast.Tree) -> Parser {
     let mut text: Bytes = list.with_capacity(list.len(sql))
     list.append(mut text, sql)
     let tokens = lex.tokens(text)
+    let mut tree = take tree
+    list.reserve(mut tree.nodes, list.len(tokens))
+    list.reserve(mut tree.names, list.len(tokens))
+    list.reserve(mut tree.text, 2 * list.len(sql))
     Parser(sql: text, tokens: tokens, at: 0, depth: 0, tree: tree)
 }
 
@@ -1034,9 +1038,11 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
         }
     }
     let cores_at = ast.size(p.tree.cores)
-    list.append(mut p.tree.cores, cores)
+    let cores_len = ast.size(cores)
+    ast.settle(mut p.tree.cores, take cores)
     let order_at = ast.size(p.tree.terms)
-    list.append(mut p.tree.terms, order)
+    let order_len = ast.size(order)
+    ast.settle(mut p.tree.terms, take order)
     let ctes_at = ast.size(p.tree.ctes)
     for i in 0 .. list.len(ctes) {
         ctes[i].after = ctes_at + ast.size(ctes)
@@ -1046,9 +1052,9 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
         mut p.tree.selects,
         ast.Select(
             cores_at: cores_at,
-            cores_len: ast.size(cores),
+            cores_len: cores_len,
             order_at: order_at,
-            order_len: ast.size(order),
+            order_len: order_len,
             limit: limit,
             offset: offset,
             ctes_at: ctes_at,
@@ -1195,7 +1201,7 @@ fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
     if !distinct {
         let _ = word(mut p, All)
     }
-    let mut items: List[ast.Item] = list.new()
+    let mut items: List[ast.Item] = list.with_capacity(8)
     loop {
         let one = item(mut p)?
         list.push(mut items, one)
@@ -1221,18 +1227,20 @@ fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
         having = expression(mut p)?
     }
     let items_at = ast.size(p.tree.items)
-    list.append(mut p.tree.items, items)
+    let items_len = ast.size(items)
+    ast.settle(mut p.tree.items, take items)
     let from_at = ast.size(p.tree.sources)
-    list.append(mut p.tree.sources, sources)
+    let from_len = ast.size(sources)
+    ast.settle(mut p.tree.sources, take sources)
     let group_at = ast.links(mut p.tree, group)
     Ok(ast.Core(
         op: op,
         distinct: distinct,
         values: false,
         items_at: items_at,
-        items_len: ast.size(items),
+        items_len: items_len,
         from_at: from_at,
-        from_len: ast.size(sources),
+        from_len: from_len,
         filter: filter,
         group_at: group_at,
         group_len: ast.size(group),

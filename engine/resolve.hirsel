@@ -1506,8 +1506,14 @@ pub fn output_name(mut t: ast.Tree, s: schema.Schema, item: ast.Item) -> u32 {
         }
     }
     if column != schema.ROWID {
-        let b = named(t, s, source, column)
-        return ast.intern(mut t, b)
+        let x = t.sources[int.widen(source)]
+        if x.table == ast.NONE {
+            return t.outputs[int.widen(x.outputs_at + column)].name
+        }
+        return ast.intern(
+            mut t,
+            schema.text(s, schema.column(s, schema.table(s, x.table), column).name),
+        )
     }
     let mut b: Bytes = list.new()
     {
@@ -1704,6 +1710,7 @@ pub fn select_children(t: ast.Tree, id: u32, mut out: List[u32]) {
 }
 
 pub fn core_children(t: ast.Tree, c: ast.Core, mut out: List[u32]) {
+    list.reserve(mut out, 3 + int.widen(c.items_len + c.group_len + c.from_len))
     for i in 0u32 .. c.items_len {
         list.push(mut out, t.items[int.widen(c.items_at + i)].expr)
     }
@@ -1720,7 +1727,37 @@ pub fn core_children(t: ast.Tree, c: ast.Core, mut out: List[u32]) {
     }
 }
 
+pub fn leaf(t: ast.Tree, id: u32) -> bool noalloc {
+    if id == ast.NONE {
+        return true
+    }
+    if let Name(table: _, name: _, quoted: _)
+        | Star(table: _)
+        | Null
+        | Int(value: _)
+        | Real(value: _)
+        | Text(at: _, len: _)
+        | Blob(at: _, len: _)
+        | Param(index: _)
+        | Column(source: _, column: _)
+        | Register(at: _, like: _) = ast.node(t, id) {
+        true
+    } else {
+        false
+    }
+}
+
 pub fn usage(t: ast.Tree, id: u32, from: u32, len: u32) -> u64 {
+    if leaf(t, id) {
+        if id != ast.NONE {
+            if let Column(source, column: _) = ast.node(t, id) {
+                if source >= from && source < from + len {
+                    return 1u64 << int.widen(source - from)
+                }
+            }
+        }
+        return 0
+    }
     let mut stack: List[u32] = [id]
     drain(t, mut stack, from, len)
 }
@@ -1823,6 +1860,9 @@ fn mentions(t: ast.Tree, source: u32, column: u32) -> bool noalloc {
 }
 
 pub fn involved(t: ast.Tree, id: u32) -> bool {
+    if leaf(t, id) {
+        return false
+    }
     let mut stack: List[u32] = [id]
     while let Some(e) = list.pop(mut stack) {
         if e == ast.NONE {

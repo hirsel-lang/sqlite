@@ -2885,7 +2885,7 @@ fn needed(t: ast.Tree, c: ast.Core, source: u32) -> bool noalloc {
 }
 
 pub fn joins(t: ast.Tree, from_at: u32, from_len: u32) -> List[ast.Join] {
-    let mut kinds: List[ast.Join] = list.new()
+    let mut kinds: List[ast.Join] = list.with_capacity(int.widen(from_len))
     for i in 0u32 .. from_len {
         list.push(mut kinds, t.sources[int.widen(from_at + i)].join)
     }
@@ -2959,7 +2959,7 @@ pub fn branch(
         return Error(Misuse)
     }
     Ok(Plan(
-        clauses: clone(b.clauses),
+        clauses: core.replace(mut b.clauses, list.new()),
         levels: [clone(b.loops[int.widen(path.loops[0])])],
         backward: 0,
         ordered: true,
@@ -2977,6 +2977,7 @@ pub fn plan(
     if x.from_len > 64 {
         return Error(TooBig)
     }
+    let mut x = take x
     let mut exists: u64 = 0
     for i in 0u32 .. x.from_len {
         if t.sources[int.widen(x.from_at + i)].exists {
@@ -2991,9 +2992,9 @@ pub fn plan(
         loops: list.new(),
         order: clone(x.order),
         used: gather(t, x, extra),
-        rows: clone(x.rows),
-        correlated: clone(x.correlated),
-        kinds: clone(x.kinds),
+        rows: core.replace(mut x.rows, list.new()),
+        correlated: core.replace(mut x.correlated, list.new()),
+        kinds: core.replace(mut x.kinds, list.new()),
         limit: x.limit,
         wants_distinct: !list.is_empty(x.distinct),
         by_distinct: false,
@@ -3073,7 +3074,7 @@ pub fn plan(
     let terms: i64 = int.truncate(list.len(b.order))
     if x.from_len == 0 {
         return Ok(Plan(
-            clauses: clone(b.clauses),
+            clauses: core.replace(mut b.clauses, list.new()),
             levels: list.new(),
             backward: 0,
             ordered: true,
@@ -3084,7 +3085,7 @@ pub fn plan(
     if x.from_len == 1 {
         if let Some(found) = shortcut(t, s, b) {
             return Ok(Plan(
-                clauses: clone(b.clauses),
+                clauses: core.replace(mut b.clauses, list.new()),
                 levels: [found],
                 backward: 0,
                 ordered: true,
@@ -3178,7 +3179,7 @@ pub fn plan(
         ordered = true
     }
     Ok(Plan(
-        clauses: clone(b.clauses),
+        clauses: core.replace(mut b.clauses, list.new()),
         levels: levels,
         backward: if b.by_distinct {
             0
@@ -3217,7 +3218,9 @@ pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) -> Result[(), pag
             propagate(mut t, s, core)
             push_down(mut t, s, core)
             promote(mut t, s, core)
-            nested(t, t.cores[int.widen(core)], mut ids)
+            if list.len(t.selects) > 1 {
+                nested(t, t.cores[int.widen(core)], mut ids)
+            }
         }
         for i in 0u32 .. q.order_len {
             below(t, t.terms[int.widen(q.order_at + i)].expr, mut ids)
@@ -3226,7 +3229,19 @@ pub fn rewrite(mut t: ast.Tree, s: schema.Schema, select: u32) -> Result[(), pag
     Ok(())
 }
 
+fn has_inner(t: ast.Tree) -> bool noalloc {
+    for x in t.sources {
+        if x.select != ast.NONE {
+            return true
+        }
+    }
+    false
+}
+
 fn settle_orders(mut t: ast.Tree) {
+    if !has_inner(t) {
+        return
+    }
     let single = singles(t)
     for id in 0 .. list.len(t.selects) {
         let q = t.selects[id]
@@ -3354,6 +3369,9 @@ fn nested(t: ast.Tree, c: ast.Core, mut ids: List[u32]) {
 }
 
 fn below(t: ast.Tree, id: u32, mut ids: List[u32]) {
+    if resolve.leaf(t, id) {
+        return
+    }
     let mut stack: List[u32] = [id]
     while let Some(e) = list.pop(mut stack) {
         if e == ast.NONE {
@@ -3415,7 +3433,13 @@ fn unnest(mut t: ast.Tree, core: u32, id: u32) {
 }
 
 fn stay(t: ast.Tree, c: ast.Core) -> List[u32] {
-    let mut roots: List[u32] = [c.filter]
+    let mut roots: List[u32] = list.with_capacity(2 + int.widen(c.from_len))
+    stay_in(t, c, mut roots)
+    roots
+}
+
+fn stay_in(t: ast.Tree, c: ast.Core, mut roots: List[u32]) {
+    list.push(mut roots, c.filter)
     for i in 0u32 .. c.from_len {
         let x = t.sources[int.widen(c.from_at + i)]
         if x.join != Left {
@@ -3423,7 +3447,6 @@ fn stay(t: ast.Tree, c: ast.Core) -> List[u32] {
         }
     }
     list.push(mut roots, c.late)
-    roots
 }
 
 type Known {
@@ -3493,9 +3516,12 @@ fn settle(mut t: ast.Tree, id: u32, known: List[Known], strict_only: bool) -> bo
 }
 
 fn propagate(mut t: ast.Tree, s: schema.Schema, core: u32) {
+    let mut roots: List[u32] = list.with_capacity(8)
+    let mut known: List[Known] = list.new()
     loop {
-        let roots = stay(t, t.cores[int.widen(core)])
-        let mut known: List[Known] = list.new()
+        list.clear(mut roots)
+        list.clear(mut known)
+        stay_in(t, t.cores[int.widen(core)], mut roots)
         let mut k = list.len(roots)
         while k > 0 {
             k -= 1
@@ -3509,8 +3535,7 @@ fn propagate(mut t: ast.Tree, s: schema.Schema, core: u32) {
             loose = loose || x.loose
         }
         let mut changed = false
-        let mut stack = clone(roots)
-        while let Some(id) = list.pop(mut stack) {
+        while let Some(id) = list.pop(mut roots) {
             if id == ast.NONE {
                 continue
             }
@@ -3528,7 +3553,7 @@ fn propagate(mut t: ast.Tree, s: schema.Schema, core: u32) {
                 changed = true
                 continue
             }
-            resolve.children(t, id, mut stack)
+            resolve.children(t, id, mut roots)
         }
         if !changed {
             return
@@ -3538,11 +3563,14 @@ fn propagate(mut t: ast.Tree, s: schema.Schema, core: u32) {
 
 fn push_down(mut t: ast.Tree, s: schema.Schema, core: u32) {
     let c = t.cores[int.widen(core)]
-    let shared = stay(t, c)
+    let mut shared: List[u32] = list.new()
     for k in 0u32 .. c.from_len {
         let x = t.sources[int.widen(c.from_at + k)]
         if x.select == ast.NONE {
             continue
+        }
+        if list.is_empty(shared) {
+            shared = stay(t, c)
         }
         if x.cte != ast.NONE {
             let from = t.ctes[int.widen(x.cte)]
@@ -4048,7 +4076,11 @@ fn flatten(mut t: ast.Tree, s: schema.Schema) -> Result[(), pager.Fault] {
             }
         }
     }
-    let single = singles(t)
+    let single = if has_inner(t) {
+        singles(t)
+    } else {
+        list.new()
+    }
     let mut id: u64 = 0
     while id < list.len(t.selects) {
         let mut q = t.selects[id]

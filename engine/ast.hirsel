@@ -231,6 +231,15 @@ pub fn tree() -> Tree {
     )
 }
 
+/// Moves a staged list to the end of xs. An empty xs takes the block itself.
+pub fn settle[T: plain](mut xs: List[T], take ys: List[T]) {
+    if list.is_empty(xs) {
+        xs = take ys
+    } else {
+        list.append(mut xs, ys)
+    }
+}
+
 pub fn size[T](xs: List[T]) -> u32 noalloc {
     int.truncate(list.len(xs))
 }
