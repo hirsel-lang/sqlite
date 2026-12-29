@@ -140,9 +140,10 @@ fn deep_trees_are_read_whole(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     }
 }
 
-/// oracle: a file that open refuses, refresh refuses too, every time.
+/// oracle: a file that open refuses, refresh refuses too, every time; one that open reads,
+/// whatever its page size, refresh reads.
 @test
-fn refresh_refuses_what_open_refuses(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+fn refresh_reads_what_open_reads(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     let mut c = result.unwrap(sqlite.open(f, d, "turn.db"))
     result
         .unwrap(sqlite.exec(
@@ -176,6 +177,22 @@ fn refresh_refuses_what_open_refuses(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     let mut rows = peer.none()
     assert(ended(peer.collect(mut e, b"SELECT x FROM t", mut rows)) == "read")
     assert(rows.words[0] == 3)
+
+    for size in [4096u64, 512u64, 65536u64] {
+        let mut c = result.unwrap(sqlite.open(f, d, "size-\(size).db"))
+        result
+            .unwrap(sqlite.exec(
+            mut c, "PRAGMA page_size=\(size); CREATE TABLE t(x); INSERT INTO t VALUES (\(size))",
+        ))
+        result.unwrap(sqlite.close(take c))
+        let mut other: Bytes = list.new()
+        result.unwrap(std.file.read(d, mut other, "size-\(size).db"))
+        result.unwrap(std.file.write(d, "turn.db", other))
+        assert(ended(pure.engine.refresh(mut e)) == "read")
+        let mut rows = peer.none()
+        assert(ended(peer.collect(mut e, b"SELECT x FROM t", mut rows)) == "read")
+        assert(rows.words[0] == size)
+    }
 }
 
 /// oracle: the file format, and C SQLite's count of free pages.

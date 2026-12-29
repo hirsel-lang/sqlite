@@ -74,6 +74,7 @@ pub type Pager {
     mask: u32,
     shift: u64,
     hand: u64,
+    cache_bytes: u64,
     limit: u64,
     usable: u64,
     page_count: u32,
@@ -182,36 +183,48 @@ pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Pager, Fault] waits
     if header.wal {
         return Error(Unsupported(WriteAheadLog))
     }
-    let limit = std.order.min(std.order.max(cache_bytes / header.page_size, 16), 0x0fff_ffff)
-    let slots = int.next_power_of_two(limit * 2)
-    let mut buckets: List[u32] = list.with_capacity(slots)
-    list.fill(mut buckets, slots, NONE)
-    let reach = std.order.min(limit, header.page_count + 1)
-    Ok(Pager(
+    let mut p = Pager(
         file: take file,
         header: header,
-        mem: list.with_capacity(reach * header.page_size + PADDING),
-        page: list.with_capacity(header.page_size),
-        frames: list.with_capacity(reach),
-        buckets: take buckets,
-        mask: int.truncate(slots - 1),
-        shift: int.widen(int.trailing_zeros(header.page_size)),
+        mem: list.new(),
+        page: list.new(),
+        frames: list.new(),
+        buckets: list.new(),
+        mask: 0,
+        shift: 0,
         hand: 0,
-        limit: limit,
-        usable: header.usable,
+        cache_bytes: cache_bytes,
+        limit: 0,
+        usable: 0,
         page_count: int.truncate(header.page_count),
         reads: 0,
-    ))
+    )
+    fit_cache(mut p)
+    Ok(take p)
+}
+
+fn fit_cache(mut p: Pager) {
+    let size = p.header.page_size
+    p.limit = std.order.min(std.order.max(p.cache_bytes / size, 16), 0x0fff_ffff)
+    let slots = int.next_power_of_two(p.limit * 2)
+    let reach = std.order.min(p.limit, p.header.page_count + 1)
+    p.mem = list.with_capacity(reach * size + PADDING)
+    p.page = list.with_capacity(size)
+    p.frames = list.with_capacity(reach)
+    p.buckets = list.with_capacity(slots)
+    list.fill(mut p.buckets, slots, NONE)
+    p.mask = int.truncate(slots - 1)
+    p.shift = int.widen(int.trailing_zeros(size))
+    p.usable = p.header.usable
 }
 
 pub fn refresh(mut p: Pager) -> Result[bool, Fault] waits {
     let header = read_header(mut p.file)?
-    if header.change_counter == p.header.change_counter
+    let resized = header.page_size != p.header.page_size || header.usable != p.header.usable
+    if !resized
+        && header.change_counter == p.header.change_counter
         && header.page_count == p.header.page_count {
         return Ok(false)
-    }
-    if header.page_size != p.header.page_size || header.usable != p.header.usable {
-        return Error(Corrupt(page: 1))
     }
     match header.encoding {
         Utf8 => {},
@@ -222,12 +235,16 @@ pub fn refresh(mut p: Pager) -> Result[bool, Fault] waits {
     }
     p.header = header
     p.page_count = int.truncate(header.page_count)
-    let slots = list.len(p.buckets)
-    list.clear(mut p.buckets)
-    list.fill(mut p.buckets, slots, NONE)
-    list.clear(mut p.frames)
-    list.clear(mut p.mem)
     p.hand = 0
+    if resized {
+        fit_cache(mut p)
+    } else {
+        let slots = list.len(p.buckets)
+        list.clear(mut p.buckets)
+        list.fill(mut p.buckets, slots, NONE)
+        list.clear(mut p.frames)
+        list.clear(mut p.mem)
+    }
     Ok(true)
 }
 

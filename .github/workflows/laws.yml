@@ -62,7 +62,7 @@ jobs:
         local/sqlite_parity@1/laws/fuzz_damaged_files_end_cleanly
         local/sqlite_parity@1/laws/fuzz_generated_queries_match_sqlite
         local/sqlite_parity@1/laws/hot_journal_is_refused
-        local/sqlite_parity@1/laws/refresh_refuses_what_open_refuses
+        local/sqlite_parity@1/laws/refresh_reads_what_open_reads
         local/sqlite_parity@1/laws/speedtest1_reads_match_sqlite
         local/sqlite_parity@1/laws/sqllogictest_results_match
         local/sqlite_speedtest1@1/laws/main_set_matches_upstream
