@@ -47,9 +47,18 @@ pub fn refresh(mut db: Database) -> Result[bool, pager.Fault] waits {
         return Ok(false)
     }
     db.version += 1
-    let s = schema.load(mut db.pager)?
-    db.schema = s
-    Ok(true)
+    match schema.load(mut db.pager) {
+        Ok(s) => {
+            db.schema = s
+            Ok(true)
+        },
+        Error(f) => {
+            // No file has zero pages, so the next refresh loads again.
+            db.pager.header.page_count = 0
+            db.schema = schema.empty()
+            Error(f)
+        },
+    }
 }
 
 pub fn free_pages(mut db: Database) -> Result[u32, pager.Fault] waits {

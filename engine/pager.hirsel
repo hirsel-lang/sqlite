@@ -217,6 +217,9 @@ pub fn refresh(mut p: Pager) -> Result[bool, Fault] waits {
         Utf8 => {},
         Utf16Le | Utf16Be => return Error(Unsupported(Utf16)),
     }
+    if header.wal {
+        return Error(Unsupported(WriteAheadLog))
+    }
     p.header = header
     p.page_count = int.truncate(header.page_count)
     let slots = list.len(p.buckets)

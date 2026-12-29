@@ -140,6 +140,44 @@ fn deep_trees_are_read_whole(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     }
 }
 
+/// oracle: a file that open refuses, refresh refuses too, every time.
+@test
+fn refresh_refuses_what_open_refuses(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let mut c = result.unwrap(sqlite.open(f, d, "turn.db"))
+    result
+        .unwrap(sqlite.exec(
+        mut c,
+        "PRAGMA page_size=512; CREATE TABLE t(x); INSERT INTO t VALUES (1)",
+    ))
+    let mut e = result
+        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, "turn.db", Read)), 1 << 16))
+    result.unwrap(sqlite.exec(mut c, "PRAGMA journal_mode=WAL; UPDATE t SET x = 2"))
+    for _ in 0u64 .. 2 {
+        assert(ended(pure.engine.refresh(mut e)) == "unsupported wal")
+    }
+    result.unwrap(sqlite.exec(mut c, "PRAGMA journal_mode=DELETE; UPDATE t SET x = 3"))
+    assert(ended(pure.engine.refresh(mut e)) == "read")
+    result.unwrap(sqlite.close(take c))
+
+    let mut image: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut image, "turn.db"))
+    let mut hurt = damage.copy_of(image)
+    let count: u32 = list.word_be(image, 24)
+    for at in [24u64, 92u64] {
+        damage.set_word(mut hurt, at, count + 1)
+    }
+    hurt[100] = 7
+    result.unwrap(std.file.write(d, "turn.db", hurt))
+    for _ in 0u64 .. 2 {
+        assert(ended(pure.engine.refresh(mut e)) == "corrupt page 1")
+    }
+    result.unwrap(std.file.write(d, "turn.db", image))
+    assert(ended(pure.engine.refresh(mut e)) == "read")
+    let mut rows = peer.none()
+    assert(ended(peer.collect(mut e, b"SELECT x FROM t", mut rows)) == "read")
+    assert(rows.words[0] == 3)
+}
+
 /// oracle: the file format, and C SQLite's count of free pages.
 @test
 fn freelist_walk_is_bounded(f: Foreign[sqlite.Sqlite], d: Dir) waits {

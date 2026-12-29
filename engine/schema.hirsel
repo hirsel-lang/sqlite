@@ -67,7 +67,7 @@ pub type Schema {
     rows: List[i64]
 }
 
-fn empty() -> Schema {
+pub fn empty() -> Schema {
     Schema(
         text: list.new(),
         tables: list.new(),
