@@ -649,3 +649,30 @@ fn sort_merge_rowid_and_names_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) wa
     assert(pure.engine.column_name(s_names, 10) == b"id + v")
     assert(pure.engine.column_name(s_names, 11) == b"'lit'")
 }
+
+/// oracle: C SQLite 3.54.1 on views and common table expressions that each read the one before
+/// them twice. The file is small, and the last of them would read the table 2^40 times.
+@test
+fn doubling_views_cost_nothing_unasked(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let base = "doubling.db"
+    let mut c = result.unwrap(sqlite.open(f, d, base))
+    let mut views =
+        "CREATE TABLE t(a INT); INSERT INTO t VALUES (7); CREATE VIEW v0 AS SELECT a FROM t"
+    let mut shared = "WITH c0 AS (SELECT a FROM t)"
+    for i in 1u64 .. 41 {
+        let below = i - 1
+        string.push(mut views, "; CREATE VIEW v\(i) AS SELECT x.a FROM v\(below) x, v\(below) y")
+        string.push(mut shared, ", c\(i) AS (SELECT x.a FROM c\(below) x, c\(below) y)")
+    }
+    result.unwrap(sqlite.exec(mut c, views))
+    let e = result.unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
+    let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+    let mut rows = peer.none()
+    expect_same(mut pair, "SELECT a FROM t", mut rows)
+    expect_same(mut pair, "SELECT a FROM v4", mut rows)
+    expect_same(mut pair, "\(shared) SELECT a FROM c4", mut rows)
+    assert(result.is_err(sqlite.prepare(mut pair.c, "SELECT a FROM v40")))
+    assert(result.is_err(pure.engine.prepare(pair.e, b"SELECT a FROM v40")))
+    assert(result
+        .is_err(pure.engine.prepare(pair.e, string.as_bytes("\(shared) SELECT a FROM c40"))))
+}

@@ -28,10 +28,12 @@ type Resolver {
     scopes_extra: List[Scope],
     ctes: List[u32],
     depth: u32,
-    max_depth: u32
+    max_depth: u32,
+    // The weight at which the tree is refused.
+    heaviest: u64
 }
 
-fn resolver_new(depth: u32) -> Resolver {
+fn resolver_new(depth: u32, heaviest: u64) -> Resolver {
     Resolver(
         scopes_fast: [EMPTY_SCOPE, EMPTY_SCOPE, EMPTY_SCOPE, EMPTY_SCOPE],
         scopes_len: 0,
@@ -39,6 +41,7 @@ fn resolver_new(depth: u32) -> Resolver {
         ctes: list.new(),
         depth: depth,
         max_depth: depth,
+        heaviest: heaviest,
     )
 }
 
@@ -79,6 +82,19 @@ fn pop_scope(mut r: Resolver) -> Scope noalloc {
 }
 
 const DEEPEST: u32 = 100
+
+// What the bodies of views and common table expressions may add to one query, and what the views
+// of a schema may add to each other. A view that reads the one before it twice doubles in every
+// step, so a small file can hold one that no memory has room for.
+const QUERY_GROWTH: u64 = 2097152
+
+const SCHEMA_GROWTH: u64 = 1048576
+
+// Near the bytes that the tree holds.
+fn weight(t: ast.Tree) -> u64 noalloc {
+    let parts = list.len(t.nodes) + list.len(t.items) + list.len(t.outputs) + list.len(t.sources)
+    list.len(t.text) + 32 * parts
+}
 
 pub fn columns(t: ast.Tree, s: schema.Schema, source: u32) -> u32 noalloc {
     let tid = t.sources[int.widen(source)].table
@@ -1628,6 +1644,9 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
                 )
             }
             t.ctes[int.widen(found)].uses += 1
+            if weight(t) + int.widen(cte.body.len) > r.heaviest {
+                return Error(TooBig)
+            }
             let mut sql: Bytes = list.new()
             list.append(mut sql, ast.span(t, cte.body))
             inner = embedded(mut t, take sql, false)?.0
@@ -1671,7 +1690,7 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
             if view_id != ast.NONE {
                 let v = s.views[int.widen(view_id)]
                 if v.resolved {
-                    if r.depth + v.depth > DEEPEST {
+                    if r.depth + v.depth > DEEPEST || weight(t) + weight(v.tree) > r.heaviest {
                         return Error(TooBig)
                     }
                     if r.depth + v.depth > r.max_depth {
@@ -1686,11 +1705,14 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
             }
             let mut sql: Bytes = list.new()
             list.append(mut sql, schema.text(s, s.tables[tid].sql))
+            if weight(t) + list.len(sql) > r.heaviest {
+                return Error(TooBig)
+            }
             let (body, names_at, names_len) = embedded(mut t, take sql, true)?
             inner = body
             given_at = names_at
             given_len = names_len
-            let mut fresh = resolver_new(r.depth)
+            let mut fresh = resolver_new(r.depth, r.heaviest)
             select(mut t, s, mut fresh, inner)?
             if fresh.max_depth > r.max_depth {
                 r.max_depth = fresh.max_depth
@@ -2181,6 +2203,7 @@ fn splice_view(mut t: ast.Tree, v: schema.SavedView) -> (u32, u32, u32) {
 
 pub fn views(mut s: schema.Schema) {
     let n = list.len(s.views)
+    let mut room = SCHEMA_GROWTH
     for vi in 0 .. n {
         let sel = s.views[vi].select
         if sel == ast.NONE {
@@ -2192,8 +2215,11 @@ pub fn views(mut s: schema.Schema) {
         if vt.params != 0 {
             continue
         }
-        let mut r = resolver_new(0)
-        if let Ok(_) = select(mut vt, s, mut r, sel) {
+        let own = weight(vt)
+        let mut r = resolver_new(0, own + room)
+        let resolved = select(mut vt, s, mut r, sel)
+        room = int.saturating_sub(room, weight(vt) - own)
+        if let Ok(_) = resolved {
             if let Ok((out_at, out_len)) = build_outputs(mut vt, s, sel, names_at, names_len) {
                 s.views[vi].tree = take vt
                 s.views[vi].outputs_at = out_at
@@ -2507,7 +2533,7 @@ fn expand(mut t: ast.Tree, s: schema.Schema, mut c: ast.Core) -> Result[(), page
 }
 
 pub fn statement(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[(), pager.Fault] {
-    let mut r = resolver_new(0)
+    let mut r = resolver_new(0, weight(t) + QUERY_GROWTH)
     select(mut t, s, mut r, id)
 }
 
