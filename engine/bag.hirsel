@@ -606,7 +606,9 @@ fn sink(mut b: Bag, text: Bytes, from: u64) noalloc {
         if child + 1 < n {
             let c2 = b.heap[child + 1]
             let cell2 = b.cells[int.widen(c2) * width]
-            let right_after = if nfields > 0 && cell2.tag == record.INTEGER && best_cell.tag == record.INTEGER {
+            let right_after = if nfields > 0
+                && cell2.tag == record.INTEGER
+                && best_cell.tag == record.INTEGER {
                 let v2 = record.as_integer(cell2)
                 let v1 = record.as_integer(best_cell)
                 if v2 != v1 {

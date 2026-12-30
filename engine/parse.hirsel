@@ -1346,11 +1346,7 @@ fn alias(mut p: Parser) -> Result[u32, pager.Fault] {
     }
     let t = p.t0
     let w = t.meta >> 8
-    if can_name(t)
-        && !join_word(w)
-        && w != lex.W_INDEXED
-        && w != lex.W_OFFSET
-        && w != lex.W_WITH {
+    if can_name(t) && !join_word(w) && w != lex.W_INDEXED && w != lex.W_OFFSET && w != lex.W_WITH {
         return name(mut p)
     }
     Ok(ast.NONE)
@@ -1422,7 +1418,10 @@ fn source(mut p: Parser, mut out: List[ast.Source]) -> Result[Option[ast.Source]
         if count == 1 {
             inner = sources[0]
         } else if count > 1 {
-            if list.is_empty(out) && label == ast.NONE && !is_word(p, lex.W_ON) && !is_word(p, lex.W_USING) {
+            if list.is_empty(out)
+                && label == ast.NONE
+                && !is_word(p, lex.W_ON)
+                && !is_word(p, lex.W_USING) {
                 list.append(mut out, sources)
                 return Ok(None)
             }

@@ -370,13 +370,7 @@ fn placed(r: record.Reg, space: u64) -> record.Reg noalloc {
     )
 }
 
-pub fn append_bytes(
-    mem: Bytes,
-    consts: Bytes,
-    heaps: List[Bytes],
-    r: record.Reg,
-    mut out: Bytes,
-) {
+pub fn append_bytes(mem: Bytes, consts: Bytes, heaps: List[Bytes], r: record.Reg, mut out: Bytes) {
     if r.tag < record.TEXT {
         value.append_text(mut out, r)
         return
@@ -564,10 +558,7 @@ fn verdict(
         if b.tag < record.TEXT {
             value.append_text(mut scratch, b)
             let made = record.Reg(tag: record.TEXT, len: ast.size(scratch), bits: 0)
-            return bit_of(
-                order_with(mem, consts, heaps, made, scratch, a, (how >> 4) & 3),
-                true,
-            )
+            return bit_of(order_with(mem, consts, heaps, made, scratch, a, (how >> 4) & 3), true)
         }
     }
     bit_of(order(mem, consts, heaps, a, b, (how >> 4) & 3), false)
@@ -1133,7 +1124,9 @@ fn like(
         vm.regs[at(d)] = record.EMPTY
         return Ok(())
     }
-    vm.regs[at(d)] = record.integer(
+    vm.regs[
+        at(d)
+    ] = record.integer(
         if resembles(mem, consts, vm.heaps, mut vm.scratch, a, b, pattern) {
             1
         } else {
@@ -1347,13 +1340,7 @@ fn spilled(
     Ok(())
 }
 
-fn rowid_bits(
-    mem: Bytes,
-    consts: Bytes,
-    heaps: List[Bytes],
-    x: i64,
-    r: record.Reg,
-) -> u32 noalloc {
+fn rowid_bits(mem: Bytes, consts: Bytes, heaps: List[Bytes], x: i64, r: record.Reg) -> u32 noalloc {
     let other = numeric(mem, consts, heaps, r, false)
     if other.tag == record.INTEGER {
         let y = record.as_integer(other)
@@ -1806,8 +1793,9 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         continue
                     }
                 }
-                vm.regs[at(d)] =
-                    compute(p.mem, x.consts, vm.heaps, Plus, vm.regs[at(a)], vm.regs[at(b)])
+                vm.regs[
+                    at(d)
+                ] = compute(p.mem, x.consts, vm.heaps, Plus, vm.regs[at(a)], vm.regs[at(b)])
             },
             Subtract(a, b, d) => {
                 let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
@@ -1819,8 +1807,9 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         continue
                     }
                 }
-                vm.regs[at(d)] =
-                    compute(p.mem, x.consts, vm.heaps, Minus, vm.regs[at(a)], vm.regs[at(b)])
+                vm.regs[
+                    at(d)
+                ] = compute(p.mem, x.consts, vm.heaps, Minus, vm.regs[at(a)], vm.regs[at(b)])
             },
             Multiply(a, b, d) => {
                 let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
@@ -1832,12 +1821,14 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         continue
                     }
                 }
-                vm.regs[at(d)] =
-                    compute(p.mem, x.consts, vm.heaps, Times, vm.regs[at(a)], vm.regs[at(b)])
+                vm.regs[
+                    at(d)
+                ] = compute(p.mem, x.consts, vm.heaps, Times, vm.regs[at(a)], vm.regs[at(b)])
             },
             Divide(a, b, d) => {
-                vm.regs[at(d)] =
-                    compute(p.mem, x.consts, vm.heaps, Over, vm.regs[at(a)], vm.regs[at(b)])
+                vm.regs[
+                    at(d)
+                ] = compute(p.mem, x.consts, vm.heaps, Over, vm.regs[at(a)], vm.regs[at(b)])
             },
             Remainder(a, b, d) => {
                 let (u, v) = (vm.regs[at(a)], vm.regs[at(b)])
@@ -1845,8 +1836,9 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                     vm.regs[at(d)] = record.integer(record.as_integer(u) % record.as_integer(v))
                     continue
                 }
-                vm.regs[at(d)] =
-                    compute(p.mem, x.consts, vm.heaps, Modulo, vm.regs[at(a)], vm.regs[at(b)])
+                vm.regs[
+                    at(d)
+                ] = compute(p.mem, x.consts, vm.heaps, Modulo, vm.regs[at(a)], vm.regs[at(b)])
             },
             Bits(op: kind, pair, d) => {
                 let a = vm.regs[low(pair)]
@@ -1863,8 +1855,9 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 }
             },
             Negate(a, d) => {
-                vm.regs[at(d)] =
-                    compute(p.mem, x.consts, vm.heaps, Minus, record.integer(0), vm.regs[at(a)])
+                vm.regs[
+                    at(d)
+                ] = compute(p.mem, x.consts, vm.heaps, Minus, record.integer(0), vm.regs[at(a)])
             },
             Concat(a, b, d) => {
                 let u = vm.regs[at(a)]
@@ -2083,8 +2076,9 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                 let mut count = high(c)
                 if (first & 2) != 0 {
                     count -= 1
-                    vm.regs[at(x.wants[from_u + count].reg)] =
-                        record.integer(vm.scans[k].cursor.rowid)
+                    vm.regs[
+                        at(x.wants[from_u + count].reg)
+                    ] = record.integer(vm.scans[k].cursor.rowid)
                     if count == 0 {
                         continue
                     }
@@ -2199,8 +2193,14 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         }
                     }
                 }
-                let paged =
-                    gather(p.mem, x.consts, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
+                let paged = gather(
+                    p.mem,
+                    x.consts,
+                    mut vm,
+                    x.lists,
+                    from,
+                    ast.size(vm.bags[k].fields),
+                )
                 let z = if paged {
                     p.mem
                 } else {
@@ -2274,7 +2274,15 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
                         }
                     }
                 }
-                if ahead(p.mem, x.consts, vm.heaps, vm.regs, vm.bags[at(b)].fields, x.lists, from_u) {
+                if ahead(
+                    p.mem,
+                    x.consts,
+                    vm.heaps,
+                    vm.regs,
+                    vm.bags[at(b)].fields,
+                    x.lists,
+                    from_u,
+                ) {
                     pc = at(to)
                 }
             },
@@ -2326,8 +2334,14 @@ pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, page
             },
             BagProbe(b, at: from, to) => {
                 let k = at(b)
-                let paged =
-                    gather(p.mem, x.consts, mut vm, x.lists, from, ast.size(vm.bags[k].fields))
+                let paged = gather(
+                    p.mem,
+                    x.consts,
+                    mut vm,
+                    x.lists,
+                    from,
+                    ast.size(vm.bags[k].fields),
+                )
                 let z = if paged {
                     p.mem
                 } else {

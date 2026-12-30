@@ -392,7 +392,8 @@ fn fuzz_damaged_files_end_cleanly(f: Foreign[sqlite.Sqlite], d: Dir) waits {
 fn schema_change_between_statements_matches_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     let base = "schema-change.db"
     let mut c = result.unwrap(sqlite.open(f, d, base))
-    result.unwrap(sqlite.exec(
+    result
+        .unwrap(sqlite.exec(
         mut c,
         "CREATE TABLE t(id INTEGER PRIMARY KEY, a INT, b TEXT); INSERT INTO t VALUES (1, 10, 'one'), (2, 20, 'two'); CREATE VIEW v AS SELECT id, 'A' AS kind, b AS label FROM t UNION ALL SELECT id, 'B' AS kind, b AS label FROM t",
     ))
@@ -405,12 +406,14 @@ fn schema_change_between_statements_matches_sqlite(f: Foreign[sqlite.Sqlite], d:
     assert(pure.engine.column_name(s_mid, 1) == b"a")
     assert(pure.engine.column_name(s_mid, 2) == b"b")
 
-    let mut s_old = result.unwrap(pure.engine.prepare(e, b"SELECT id, kind, label FROM v ORDER BY id, kind"))
+    let mut s_old = result
+        .unwrap(pure.engine.prepare(e, b"SELECT id, kind, label FROM v ORDER BY id, kind"))
     assert(result.unwrap(pure.engine.step(mut e, mut s_old)))
     assert(pure.engine.column_name(s_old, 1) == b"kind")
     pure.engine.reset(mut e, mut s_old)
 
-    result.unwrap(sqlite.exec(
+    result
+        .unwrap(sqlite.exec(
         mut c,
         "ALTER TABLE t ADD COLUMN c TEXT DEFAULT 'dflt'; ALTER TABLE t ADD COLUMN long_column_name_extra INT DEFAULT 7; DROP VIEW v; CREATE VIEW v AS SELECT id, 'X' AS kind, c AS label FROM t UNION ALL SELECT id, 'Y' AS kind, b AS label FROM t; CREATE TABLE extra_tbl(id INTEGER PRIMARY KEY, v0 INT, v1 INT, v2 INT, v3 INT, v4 INT, v5 INT, v6 INT, v7 INT, v8 INT, v9 INT, v10 INT, v11 INT, v12 INT, v13 INT); INSERT INTO extra_tbl VALUES (1,0,1,2,3,4,5,6,7,8,9,10,11,12,13)",
     ))
@@ -476,18 +479,20 @@ fn wide_and_deep_queries_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     // 2. 64 small tables for a 64-way join
     let mut jddl = string.new()
     for i in 0u64 .. 64 {
-        string.push(mut jddl, "CREATE TABLE j\(i)(k INT PRIMARY KEY, v INT); INSERT INTO j\(i) VALUES (1, \(i));")
+        string.push(
+            mut jddl, "CREATE TABLE j\(i)(k INT PRIMARY KEY, v INT); INSERT INTO j\(i) VALUES (1, \(i));",
+        )
     }
     result.unwrap(sqlite.exec(mut c, jddl))
 
     // 3. Table for 1,000-term chains, 10,000-value IN list, >4 scopes, and 6-column index
-    result.unwrap(sqlite.exec(
+    result
+        .unwrap(sqlite.exec(
         mut c,
         "CREATE TABLE chain(id INTEGER PRIMARY KEY, x INT); WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<100) INSERT INTO chain SELECT i, i*2 FROM s; CREATE TABLE idx6(a INT, b INT, c INT, d INT, e INT, f INT, g TEXT); INSERT INTO idx6 VALUES (1,2,3,4,5,6,'hit'),(1,2,3,4,5,7,'miss'); CREATE INDEX wide_idx ON idx6(a,b,c,d,e,f)",
     ))
 
-    let e = result
-        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 20))
+    let e = result.unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 20))
     let mut pair = peer.Pair(c: take c, e: take e, stale: true)
     let mut rows = peer.none()
 
@@ -585,18 +590,19 @@ fn wide_and_deep_queries_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
 fn sort_merge_rowid_and_names_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
     let base = "sort-merge.db"
     let mut c = result.unwrap(sqlite.open(f, d, base))
-    result.unwrap(sqlite.exec(
+    result
+        .unwrap(sqlite.exec(
         mut c,
         "CREATE TABLE nums(id INTEGER PRIMARY KEY, v INT, r REAL, label TEXT); INSERT INTO nums VALUES (1,0,0.0,'z'),(2,1,1.5,'a'),(3,-1,-1.5,'b'),(4,127,2.5,'c'),(5,-128,-2.5,'d'),(6,32767,10.0,'e'),(7,-32768,-10.0,'f'),(8,8388607,100.0,'g'),(9,-8388608,-100.0,'h'),(10,2147483647,1e50,'i'),(11,-2147483648,-1e50,'j'),(12,140737488355327,1e100,'k'),(13,-140737488355328,-1e100,'l'),(14,9223372036854775807,NULL,'m'),(15,-9223372036854775808,NULL,'n'),(16,NULL,0.0,'o'),(17,127,1.5,'p'),(18,-128,-1.5,'q'),(19,32767,1.5,'r'),(20,32767,-1.5,'s')",
     ))
     // Multi-byte rowid boundaries: <128 (1 byte), 128..16383 (2 bytes), >16383 (3 bytes)
-    result.unwrap(sqlite.exec(
+    result
+        .unwrap(sqlite.exec(
         mut c,
         "CREATE TABLE r1(id INTEGER PRIMARY KEY, lbl TEXT); CREATE TABLE r2(id INTEGER PRIMARY KEY, lbl TEXT); WITH RECURSIVE s(i) AS (SELECT 120 UNION ALL SELECT i+1 FROM s WHERE i<140) INSERT INTO r1 SELECT i, 'a'||i FROM s; WITH RECURSIVE s(i) AS (SELECT 16375 UNION ALL SELECT i+1 FROM s WHERE i<16395) INSERT INTO r1 SELECT i, 'b'||i FROM s; INSERT INTO r2 SELECT id, 'c'||id FROM r1; CREATE VIEW rv AS SELECT id, 'I' AS kind, lbl FROM r1 UNION ALL SELECT id, 'A' AS kind, lbl FROM r2; CREATE VIEW rv3 AS SELECT id, 'C' AS kind, lbl FROM r1 UNION ALL SELECT id, 'A' AS kind, lbl FROM r2 UNION ALL SELECT id, 'B' AS kind, lbl FROM r1",
     ))
 
-    let e = result
-        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
+    let e = result.unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
     let mut pair = peer.Pair(c: take c, e: take e, stale: true)
     let mut rows = peer.none()
 
@@ -626,7 +632,8 @@ fn sort_merge_rowid_and_names_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) wa
     }
 
     // Column names across inline-8 and extra slots
-    let s_names = result.unwrap(pure.engine.prepare(
+    let s_names = result
+        .unwrap(pure.engine.prepare(
         pair.e,
         b"SELECT id, v AS val_alias, r + 1, (true), rowid, label, id, v, r, label AS tenth, id + v, 'lit' FROM nums",
     ))

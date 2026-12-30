@@ -413,11 +413,31 @@ fn function_of(name: Bytes, args: u32, star: bool) -> Option[ast.Function] noall
             w2 = (w2 << 8) | int.widen(record.fold(b))
         }
         match w1 {
-            0x67726f75705f636f => if w2 == 0x6e636174 { (GroupConcat, 1, 2) } else { return None },
-            0x6c696b656c69686f => if w2 == 0x6f64 { (Likely, 2, 2) } else { return None },
-            0x6f637465745f6c65 => if w2 == 0x6e677468 { (OctetLength, 1, 1) } else { return None },
-            0x737472696e675f61 => if w2 == 0x6767 { (GroupConcat, 1, 2) } else { return None },
-            0x737562737472696e => if w2 == 0x67 { (Substr, 2, 3) } else { return None },
+            0x67726f75705f636f => if w2 == 0x6e636174 {
+                (GroupConcat, 1, 2)
+            } else {
+                return None
+            },
+            0x6c696b656c69686f => if w2 == 0x6f64 {
+                (Likely, 2, 2)
+            } else {
+                return None
+            },
+            0x6f637465745f6c65 => if w2 == 0x6e677468 {
+                (OctetLength, 1, 1)
+            } else {
+                return None
+            },
+            0x737472696e675f61 => if w2 == 0x6767 {
+                (GroupConcat, 1, 2)
+            } else {
+                return None
+            },
+            0x737562737472696e => if w2 == 0x67 {
+                (Substr, 2, 3)
+            } else {
+                return None
+            },
             _ => return None,
         }
     }
@@ -1927,12 +1947,16 @@ fn splice_view(mut t: ast.Tree, v: schema.SavedView) -> (u32, u32, u32) {
             Column(source, column) => Column(source: shift(source, d_src), column: column),
             Unary(op, a) => Unary(op: op, a: shift(a, d_node)),
             Binary(op, a, b) => Binary(op: op, a: shift(a, d_node), b: shift(b, d_node)),
-            Between(a, low, high) => Between(
-                a: shift(a, d_node),
-                low: shift(low, d_node),
-                high: shift(high, d_node),
-            ),
-            InList(a, at, len) => InList(
+            Between(
+                a,
+                low,
+                high,
+            ) => Between(a: shift(a, d_node), low: shift(low, d_node), high: shift(high, d_node)),
+            InList(
+                a,
+                at,
+                len,
+            ) => InList(
                 a: shift(a, d_node),
                 at: copy_links(mut t, v.tree.links, at, len, d_node),
                 len: len,
@@ -1940,7 +1964,11 @@ fn splice_view(mut t: ast.Tree, v: schema.SavedView) -> (u32, u32, u32) {
             InSelect(a, select) => InSelect(a: shift(a, d_node), select: shift(select, d_sel)),
             Exists(select) => Exists(select: shift(select, d_sel)),
             Scalar(select) => Scalar(select: shift(select, d_sel)),
-            Case(base, at, len) => Case(
+            Case(
+                base,
+                at,
+                len,
+            ) => Case(
                 base: shift(base, d_node),
                 at: copy_links(mut t, v.tree.links, at, len, d_node),
                 len: len,
@@ -2177,11 +2205,7 @@ pub fn views(mut s: schema.Schema) {
     }
 }
 
-fn find_index(
-    s: schema.Schema,
-    table_id: u32,
-    name: Bytes,
-) -> Result[u32, pager.Fault] noalloc {
+fn find_index(s: schema.Schema, table_id: u32, name: Bytes) -> Result[u32, pager.Fault] noalloc {
     let mut id = s.tables[int.widen(table_id)].indexes
     while id != ast.NONE {
         let idx: u64 = int.widen(id)

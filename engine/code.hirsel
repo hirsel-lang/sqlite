@@ -412,7 +412,8 @@ fn load_bag(mut g: Gen, k: u64) {
         }
     }
     for j in 0 .. list.len(g.places[k].seats_extra) {
-        if !g.places[k].seats_extra[j].ready && g.places[k].seats_extra[j].column != schema.PRESENT {
+        if !g.places[k].seats_extra[j].ready
+            && g.places[k].seats_extra[j].column != schema.PRESENT {
             g.places[k].seats_extra[j].ready = true
             let r = g.places[k].seats_extra[j].reg
             if std.list.contains(g.places[k].reals, g.places[k].seats_extra[j].column) {
@@ -444,7 +445,14 @@ fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32)
     let from_u64 = at(from)
     let n_seats = g.places[k].seats_len
     if list.is_empty(g.x.wants) && n_seats > 0 {
-        list.reserve(mut g.x.wants, if n_seats < 8 { 8 } else { n_seats })
+        list.reserve(
+            mut g.x.wants,
+            if n_seats < 8 {
+                8
+            } else {
+                n_seats
+            },
+        )
     }
     let fast_n = if n_seats < 8 {
         n_seats
@@ -487,10 +495,7 @@ fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32)
                 let def = s.columns[c_i].default
                 let mut z: Bytes = list.new()
                 if def.tag >= record.TEXT {
-                    list.append(
-                        mut z,
-                        list.slice(s.text, def.bits, def.bits + int.widen(def.len)),
-                    )
+                    list.append(mut z, list.slice(s.text, def.bits, def.bits + int.widen(def.len)))
                 }
                 fill = constant(mut g, def, z)
             }
@@ -534,10 +539,7 @@ fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32)
                 let def = s.columns[c_i].default
                 let mut z: Bytes = list.new()
                 if def.tag >= record.TEXT {
-                    list.append(
-                        mut z,
-                        list.slice(s.text, def.bits, def.bits + int.widen(def.len)),
-                    )
+                    list.append(mut z, list.slice(s.text, def.bits, def.bits + int.widen(def.len)))
                 }
                 fill = constant(mut g, def, z)
             }
@@ -587,11 +589,13 @@ fn load_columns(mut g: Gen, s: schema.Schema, k: u64, by_index: bool, last: u32)
         Columns(
             c: c | (count << 16),
             at: from,
-            first: (if first {
-                1
-            } else {
-                0
-            })
+            first: (
+                if first {
+                    1
+                } else {
+                    0
+                }
+            )
                 | has_rowid,
         ),
     )
@@ -779,10 +783,7 @@ fn need_ready_rec(
             need_ready_rec(mut g, t, s, a, from, ready, depth + 1, mut stack)
             need_ready_rec(mut g, t, s, b, from, ready, depth + 1, mut stack)
         },
-        Unary(op: _, a)
-            | Cast(a, affinity: _)
-            | Collate(a, collation: _)
-            | Fixed(a: _, b: a) => {
+        Unary(op: _, a) | Cast(a, affinity: _) | Collate(a, collation: _) | Fixed(a: _, b: a) => {
             need_ready_rec(mut g, t, s, a, from, ready, depth + 1, mut stack)
         },
         Present(mark, a) => {
@@ -861,10 +862,7 @@ fn need_all_rec(
             need_all_rec(mut g, t, s, a, depth + 1, mut stack)
             need_all_rec(mut g, t, s, b, depth + 1, mut stack)
         },
-        Unary(op: _, a)
-            | Cast(a, affinity: _)
-            | Collate(a, collation: _)
-            | Fixed(a: _, b: a) => {
+        Unary(op: _, a) | Cast(a, affinity: _) | Collate(a, collation: _) | Fixed(a: _, b: a) => {
             need_all_rec(mut g, t, s, a, depth + 1, mut stack)
         },
         Present(mark, a) => {
@@ -2298,7 +2296,10 @@ fn automatic(
             || (v.left && c.outer != x.source)
             || std.list.contains(keys, c.column)
             || !plan.affinity_fits(c.affinity, resolve.column_affinity(t, s, source, c.column))
-            || (g.places[k].table != ast.NONE && !plan.good_candidate(s, g.places[k].table, c.column)) {
+            || (
+                g.places[k].table != ast.NONE
+                    && !plan.good_candidate(s, g.places[k].table, c.column)
+            ) {
             continue
         }
         list.push(mut keys, c.column)
@@ -2890,10 +2891,7 @@ fn seat_node(
             seat_node(mut g, t, from_at, from_len, a, depth + 1, mut stack)
             seat_node(mut g, t, from_at, from_len, b, depth + 1, mut stack)
         },
-        Unary(op: _, a)
-            | Cast(a, affinity: _)
-            | Collate(a, collation: _)
-            | Fixed(a: _, b: a) => {
+        Unary(op: _, a) | Cast(a, affinity: _) | Collate(a, collation: _) | Fixed(a: _, b: a) => {
             seat_node(mut g, t, from_at, from_len, a, depth + 1, mut stack)
         },
         Present(mark, a) => {
@@ -3286,9 +3284,7 @@ fn preload_items(mut g: Gen, t: ast.Tree, s: schema.Schema, c: ast.Core) {
     if c.from_len == 1 {
         let src = c.from_at
         let k = at(src)
-        if k >= list.len(g.places)
-            || g.places[k].bag != ast.NONE
-            || g.places[k].table == ast.NONE {
+        if k >= list.len(g.places) || g.places[k].bag != ast.NONE || g.places[k].table == ast.NONE {
             return
         }
         let tid = g.places[k].table
@@ -5010,9 +5006,7 @@ pub fn compile(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[vdbe.Progra
     if g.fault {
         return Error(Misuse)
     }
-    if g.x.regs_len > 0xffff
-        || list.len(g.x.bags) > 0xffff
-        || list.len(g.x.cursors) > 0xffff {
+    if g.x.regs_len > 0xffff || list.len(g.x.bags) > 0xffff || list.len(g.x.cursors) > 0xffff {
         return Error(TooBig)
     }
     resolve_labels(mut g.x.code, g.labels)

@@ -1191,7 +1191,8 @@ fn required(s: schema.Schema, tid: u32, column: u32) -> bool noalloc {
         return false
     }
     let t: u64 = int.widen(tid)
-    column < s.tables[t].columns_len && s.columns[int.widen(s.tables[t].columns_at + column)].required
+    column < s.tables[t].columns_len
+        && s.columns[int.widen(s.tables[t].columns_at + column)].required
 }
 
 pub fn nullable(
@@ -1270,7 +1271,9 @@ fn probe_of(s: schema.Schema, tid: u32, id: u32) -> Probe noalloc {
         unique: s.indexes[idx].unique,
         all_required: full,
         unordered: s.indexes[idx].unordered,
-        primary: s.indexes[idx].primary && tid != ast.NONE && s.tables[int.widen(tid)].primary != ast.NONE,
+        primary: s.indexes[idx].primary
+            && tid != ast.NONE
+            && s.tables[int.widen(tid)].primary != ast.NONE,
         measured: s.indexes[idx].measured,
     )
 }
@@ -1391,15 +1394,7 @@ fn scan_one_zero_right(
     ast.NONE
 }
 
-fn trace(
-    b: Builder,
-    source: u32,
-    column: u32,
-    held: u32,
-    how: u32,
-    ops: u32,
-    mut found: Found,
-) {
+fn trace(b: Builder, source: u32, column: u32, held: u32, how: u32, ops: u32, mut found: Found) {
     let mut cursors: Inline[u64, 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let mut cursors_len: u64 = 0
     let mut at: u64 = 0
@@ -2502,7 +2497,9 @@ fn satisfies(
                         && (
                             column == schema.ROWID
                                 || order_collation(t, s, order[i].expr)
-                                    == s.parts[int.widen(s.indexes[int.widen(x.index)].parts_at + j)]
+                                    == s.parts[
+                                        int.widen(s.indexes[int.widen(x.index)].parts_at + j)
+                                    ]
                                         .collation
                         ) {
                         matched = true
@@ -2602,8 +2599,15 @@ pub fn constant(t: ast.Tree, id: u32) -> bool {
                 return false
             }
         },
-        Unary(..) | Binary(..) | Between(..) | InList(..) | Case(..) | Cast(..) | Collate(..)
-            | Present(..) | Fixed(..) => {},
+        Unary(..)
+            | Binary(..)
+            | Between(..)
+            | InList(..)
+            | Case(..)
+            | Cast(..)
+            | Collate(..)
+            | Present(..)
+            | Fixed(..) => {},
     }
     let mut stack: List[u32] = list.new()
     resolve.children(t, id, mut stack)
@@ -3264,7 +3268,14 @@ fn ensure_used(
     }
     let mut stack: List[u32] = list.new()
     for i in 0u32 .. c.items_len {
-        note_used(t, from_at, from_len, t.items[int.widen(c.items_at + i)].expr, mut stack, mut used)
+        note_used(
+            t,
+            from_at,
+            from_len,
+            t.items[int.widen(c.items_at + i)].expr,
+            mut stack,
+            mut used,
+        )
     }
     for i in 0u32 .. c.group_len {
         note_used(t, from_at, from_len, t.links[int.widen(c.group_at + i)], mut stack, mut used)
