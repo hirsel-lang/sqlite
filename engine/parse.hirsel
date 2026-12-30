@@ -1,9 +1,12 @@
 pub type Parser {
     sql: Bytes,
-    tokens: List[lex.Token],
-    at: u64,
+    pos: u64,
+    t0: lex.Token,
+    t1: lex.Token,
+    has_t1: bool,
+    prev_end: u32,
     depth: u32,
-    number: lex.Token,
+    number_span: u64,
     tree: ast.Tree
 }
 
@@ -49,212 +52,127 @@ pub type Definition {
 
 const DEEPEST: u32 = 400
 
-pub fn parser(sql: Bytes, take tree: ast.Tree) -> Parser {
-    let mut text: Bytes = list.with_capacity(list.len(sql))
-    list.append(mut text, sql)
-    let tokens = lex.tokens(text)
+pub fn parser(take sql: Bytes, take tree: ast.Tree) -> Parser {
+    let mut pos: u64 = 0
+    let t0 = lex.next(sql, mut pos)
     let mut tree = take tree
-    list.reserve(mut tree.nodes, list.len(tokens))
-    list.reserve(mut tree.names, list.len(tokens))
-    list.reserve(mut tree.text, 2 * list.len(sql))
+    let n = list.len(sql)
+    if list.is_empty(tree.nodes) {
+        list.reserve(mut tree.nodes, std.order.max(n / 3 + 8, 16))
+        list.reserve(mut tree.names, std.order.max(n / 6 + 4, 8))
+        list.reserve(mut tree.text, std.order.max(n, 32))
+    }
     Parser(
-        sql: text,
-        tokens: tokens,
-        at: 0,
+        sql: sql,
+        pos: pos,
+        t0: t0,
+        t1: lex.EMPTY,
+        has_t1: false,
+        prev_end: 0,
         depth: 0,
-        number: lex.Token(sort: End, word: NoWord, mark: NoMark, at: 0, end: 0),
+        number_span: 0,
         tree: tree,
     )
 }
 
-fn peek(p: Parser) -> lex.Token noalloc {
-    p.tokens[p.at]
+fn peek1(mut p: Parser) -> lex.Token noalloc {
+    if !p.has_t1 {
+        p.t1 = if p.t0.meta == lex.SORT_END {
+            p.t0
+        } else {
+            lex.next(p.sql, mut p.pos)
+        }
+        p.has_t1 = true
+    }
+    p.t1
 }
 
-fn ahead(p: Parser, n: u64) -> lex.Token noalloc {
-    p.tokens[std.order.min(p.at + n, list.len(p.tokens) - 1)]
+fn peek2(mut p: Parser) -> lex.Token noalloc {
+    let t1 = peek1(mut p)
+    if t1.meta == lex.SORT_END {
+        return t1
+    }
+    let mut pos = p.pos
+    lex.next(p.sql, mut pos)
 }
 
 fn advance(mut p: Parser) noalloc {
-    if p.at + 1 < list.len(p.tokens) {
-        p.at += 1
+    if p.t0.meta != lex.SORT_END {
+        p.prev_end = int.truncate(p.t0.span >> 32)
+        if p.has_t1 {
+            p.t0 = p.t1
+            p.has_t1 = false
+        } else {
+            p.t0 = lex.next(p.sql, mut p.pos)
+        }
     }
 }
 
 fn wrong(p: Parser) -> pager.Fault noalloc {
-    Syntax(at: peek(p).at)
+    Syntax(at: int.truncate(p.t0.span))
 }
 
-fn is_word(p: Parser, w: lex.Word) -> bool noalloc {
-    let t = peek(p)
-    t.sort == Name && t.word == w
+fn is_word(p: Parser, w: u64) -> bool noalloc {
+    (p.t0.meta >> 8) == w
 }
 
-fn word(mut p: Parser, w: lex.Word) -> bool noalloc {
-    if is_word(p, w) {
+fn word(mut p: Parser, w: u64) -> bool noalloc {
+    if (p.t0.meta >> 8) == w {
         advance(mut p)
         return true
     }
     false
 }
 
-fn expect_word(mut p: Parser, w: lex.Word) -> Result[(), pager.Fault] noalloc {
-    if word(mut p, w) {
+fn expect_word(mut p: Parser, w: u64) -> Result[(), pager.Fault] noalloc {
+    if (p.t0.meta >> 8) == w {
+        advance(mut p)
         Ok(())
     } else {
         Error(wrong(p))
     }
 }
 
-fn is_mark(p: Parser, m: lex.Punct) -> bool noalloc {
-    let t = peek(p)
-    t.sort == Mark && t.mark == m
+fn is_mark(p: Parser, m: u64) -> bool noalloc {
+    (p.t0.meta >> 16) == m
 }
 
-fn mark(mut p: Parser, m: lex.Punct) -> bool noalloc {
-    if is_mark(p, m) {
+fn mark(mut p: Parser, m: u64) -> bool noalloc {
+    if (p.t0.meta >> 16) == m {
         advance(mut p)
         return true
     }
     false
 }
 
-fn expect(mut p: Parser, m: lex.Punct) -> Result[(), pager.Fault] noalloc {
-    if mark(mut p, m) {
+fn expect(mut p: Parser, m: u64) -> Result[(), pager.Fault] noalloc {
+    if (p.t0.meta >> 16) == m {
+        advance(mut p)
         Ok(())
     } else {
         Error(wrong(p))
     }
 }
 
-fn reserved(w: lex.Word) -> bool noalloc {
-    match w {
-        Select
-            | From
-            | Where
-            | Group
-            | Having
-            | Order
-            | Limit
-            | Distinct
-            | All
-            | As
-            | On
-            | Using
-            | Join
-            | UnionWord
-            | ExceptWord
-            | IntersectWord
-            | Values
-            | AndWord
-            | OrWord
-            | NotWord
-            | InWord
-            | IsWord
-            | NullWord
-            | Isnull
-            | Notnull
-            | BetweenWord
-            | Escape
-            | CaseWord
-            | When
-            | Then
-            | Else
-            | CollateWord
-            | ExistsWord
-            | Create
-            | Table
-            | IndexWord
-            | Unique
-            | Primary
-            | Foreign
-            | References
-            | Constraint
-            | Check
-            | DefaultWord
-            | Autoincrement
-            | Commit
-            | Insert
-            | Update
-            | Delete
-            | Drop
-            | SetWord
-            | IntoWord
-            | AddWord
-            | Alter
-            | To
-            | Transaction
-            | Deferrable => true,
-        NoWord
-            | By
-            | Offset
-            | InnerWord
-            | LeftWord
-            | Right
-            | Full
-            | Outer
-            | CrossWord
-            | Natural
-            | With
-            | Recursive
-            | LikeWord
-            | GlobWord
-            | Regexp
-            | MatchWord
-            | End
-            | CastWord
-            | Asc
-            | Desc
-            | Nulls
-            | FirstWord
-            | LastWord
-            | ViewWord
-            | KeyWord
-            | Conflict
-            | Rollback
-            | Abort
-            | Fail
-            | Ignore
-            | ReplaceWord
-            | Without
-            | Rowid
-            | Strict
-            | Generated
-            | Always
-            | Temp
-            | Temporary
-            | If
-            | Indexed
-            | Over
-            | Filter
-            | Raise
-            | Begin
-            | Virtual
-            | Explain
-            | Pragma
-            | Stored => false,
-    }
+fn reserved(w: u64) -> bool noalloc {
+    w != 0 && w <= lex.LAST_RESERVED
 }
 
-fn join_word(w: lex.Word) -> bool noalloc {
-    w == InnerWord
-        || w == LeftWord
-        || w == Right
-        || w == Full
-        || w == Outer
-        || w == CrossWord
-        || w == Natural
+fn join_word(w: u64) -> bool noalloc {
+    w >= lex.FIRST_JOIN && w <= lex.LAST_JOIN
 }
 
 fn can_name(t: lex.Token) -> bool noalloc {
-    t.sort == Quoted || t.sort == Str || (t.sort == Name && !reserved(t.word))
+    let s = t.meta & 0xff
+    let w = t.meta >> 8
+    s >= lex.SORT_NAME && s <= lex.SORT_STR && (w == 0 || w > lex.LAST_RESERVED)
 }
 
 fn unquoted(mut p: Parser, t: lex.Token) -> ast.Span {
     let at = ast.size(p.tree.text)
-    let mut i: u64 = int.widen(t.at)
-    let end: u64 = int.widen(t.end)
-    if t.sort == Name {
+    let mut i: u64 = t.span & 0xffff_ffff
+    let end: u64 = t.span >> 32
+    if (t.meta & 0xff) == lex.SORT_NAME {
         list.append(mut p.tree.text, list.slice(p.sql, i, end))
     } else {
         let close = p.sql[end - 1]
@@ -277,7 +195,7 @@ fn new_name(mut p: Parser, t: lex.Token) -> u32 {
 }
 
 fn name(mut p: Parser) -> Result[u32, pager.Fault] {
-    let t = peek(p)
+    let t = p.t0
     if !can_name(t) {
         return Error(wrong(p))
     }
@@ -298,7 +216,7 @@ pub fn collation_of(b: Bytes) -> Option[u32] noalloc {
 }
 
 fn collation(mut p: Parser) -> Result[u32, pager.Fault] {
-    let at = peek(p).at
+    let at: u32 = int.truncate(p.t0.span)
     let id = name(mut p)?
     match collation_of(ast.name(p.tree, id)) {
         Some(c) => Ok(c),
@@ -307,9 +225,9 @@ fn collation(mut p: Parser) -> Result[u32, pager.Fault] {
 }
 
 /// The text of a number without the _ between its digits.
-fn numeral(p: Parser, t: lex.Token) -> Bytes {
+fn numeral(p: Parser, span: u64) -> Bytes {
     let mut out: Bytes = list.new()
-    for b in list.slice(p.sql, int.widen(t.at), int.widen(t.end)) {
+    for b in list.slice(p.sql, span & 0xffff_ffff, span >> 32) {
         if b != b'_' {
             list.push(mut out, b)
         }
@@ -318,18 +236,19 @@ fn numeral(p: Parser, t: lex.Token) -> Bytes {
 }
 
 fn number_node(mut p: Parser, t: lex.Token) -> u32 {
-    p.number = t
-    let digits = list.slice(p.sql, int.widen(t.at), int.widen(t.end))
+    p.number_span = t.span
+    let digits = list.slice(p.sql, t.span & 0xffff_ffff, t.span >> 32)
+    let sort = t.meta & 0xff
     let made = if std.list.contains(digits, b'_') {
-        number_of(numeral(p, t), t.sort)
+        number_of(numeral(p, t.span), sort)
     } else {
-        number_of(digits, t.sort)
+        number_of(digits, sort)
     }
     ast.add(mut p.tree, made)
 }
 
-fn number_of(digits: Bytes, sort: lex.Sort) -> ast.Node noalloc {
-    if sort == Whole {
+fn number_of(digits: Bytes, sort: u64) -> ast.Node noalloc {
+    if sort == lex.SORT_WHOLE {
         if list.len(digits) > 2 && digits[1] | 32 == b'x' {
             let mut v: u64 = 0
             for i in 2 .. list.len(digits) {
@@ -350,43 +269,57 @@ type Infix {
     level: u32
 }
 
-fn infix(t: lex.Token) -> Option[Infix] noalloc {
-    if t.sort == Name {
-        if t.word == OrWord {
+fn infix(meta: u64) -> Option[Infix] noalloc {
+    let s = meta & 0xff
+    if s == lex.SORT_NAME {
+        let w = meta >> 8
+        if w == lex.W_OR {
             return Some(Infix(op: Or, level: 1))
         }
-        return if t.word == AndWord {
+        return if w == lex.W_AND {
             Some(Infix(op: And, level: 2))
         } else {
             None
         }
     }
-    match t.mark {
-        EqualMark => Some(Infix(op: Equal, level: 4)),
-        DifferentMark => Some(Infix(op: Different, level: 4)),
-        UnderMark => Some(Infix(op: Under, level: 5)),
-        AtMostMark => Some(Infix(op: AtMost, level: 5)),
-        OverMark => Some(Infix(op: Over, level: 5)),
-        AtLeastMark => Some(Infix(op: AtLeast, level: 5)),
-        Ampersand => Some(Infix(op: BitAnd, level: 7)),
-        Pipe => Some(Infix(op: BitOr, level: 7)),
-        LeftShift => Some(Infix(op: ShiftLeft, level: 7)),
-        RightShift => Some(Infix(op: ShiftRight, level: 7)),
-        PlusMark => Some(Infix(op: Add, level: 8)),
-        Minus => Some(Infix(op: Subtract, level: 8)),
-        StarMark => Some(Infix(op: Multiply, level: 9)),
-        Slash => Some(Infix(op: Divide, level: 9)),
-        Percent => Some(Infix(op: Remainder, level: 9)),
-        Joined => Some(Infix(op: Concat, level: 10)),
-        NoMark
-            | OpenParen
-            | CloseParen
-            | CommaMark
-            | Semicolon
-            | Dot
-            | Tilde
-            | Arrow
-            | Strange => None,
+    if s != lex.SORT_MARK {
+        return None
+    }
+    let m = meta >> 16
+    if m == lex.M_EQUAL {
+        Some(Infix(op: Equal, level: 4))
+    } else if m == lex.M_DIFFERENT {
+        Some(Infix(op: Different, level: 4))
+    } else if m == lex.M_UNDER {
+        Some(Infix(op: Under, level: 5))
+    } else if m == lex.M_AT_MOST {
+        Some(Infix(op: AtMost, level: 5))
+    } else if m == lex.M_OVER {
+        Some(Infix(op: Over, level: 5))
+    } else if m == lex.M_AT_LEAST {
+        Some(Infix(op: AtLeast, level: 5))
+    } else if m == lex.M_PLUS {
+        Some(Infix(op: Add, level: 8))
+    } else if m == lex.M_MINUS {
+        Some(Infix(op: Subtract, level: 8))
+    } else if m == lex.M_STAR {
+        Some(Infix(op: Multiply, level: 9))
+    } else if m == lex.M_SLASH {
+        Some(Infix(op: Divide, level: 9))
+    } else if m == lex.M_PERCENT {
+        Some(Infix(op: Remainder, level: 9))
+    } else if m == lex.M_JOINED {
+        Some(Infix(op: Concat, level: 10))
+    } else if m == lex.M_AMPERSAND {
+        Some(Infix(op: BitAnd, level: 7))
+    } else if m == lex.M_PIPE {
+        Some(Infix(op: BitOr, level: 7))
+    } else if m == lex.M_LEFT_SHIFT {
+        Some(Infix(op: ShiftLeft, level: 7))
+    } else if m == lex.M_RIGHT_SHIFT {
+        Some(Infix(op: ShiftRight, level: 7))
+    } else {
+        None
     }
 }
 
@@ -401,8 +334,8 @@ fn climb(mut p: Parser, floor: u32) -> Result[u32, pager.Fault] {
     }
     let mut left = operand(mut p)?
     loop {
-        let t = peek(p)
-        match infix(t) {
+        let meta = p.t0.meta
+        match infix(meta) {
             Some(i) => {
                 if i.level < floor {
                     break
@@ -416,14 +349,15 @@ fn climb(mut p: Parser, floor: u32) -> Result[u32, pager.Fault] {
                 }
             },
             None => {
-                if t.sort != Name {
+                if (meta & 0xff) != lex.SORT_NAME {
                     break
                 }
-                if t.word == CollateWord {
+                let w = meta >> 8
+                if w == lex.W_COLLATE {
                     advance(mut p)
                     let c = collation(mut p)?
                     left = ast.add(mut p.tree, Collate(a: left, collation: c))
-                } else if floor <= 4 {
+                } else if floor <= 4 && w >= lex.FIRST_SUFFIX && w <= lex.LAST_SUFFIX {
                     match suffix(mut p, left)? {
                         Some(n) => {
                             left = n
@@ -498,15 +432,15 @@ fn negated(mut p: Parser, negate: bool, a: u32) -> Option[u32] {
 }
 
 fn suffix(mut p: Parser, left: u32) -> Result[Option[u32], pager.Fault] {
-    if word(mut p, Isnull) {
+    if word(mut p, lex.W_ISNULL) {
         return Ok(Some(nullness(mut p, IsNull, left)))
     }
-    if word(mut p, Notnull) {
+    if word(mut p, lex.W_NOTNULL) {
         return Ok(Some(nullness(mut p, NotNull, left)))
     }
-    if word(mut p, IsWord) {
-        let mut negate = word(mut p, NotWord)
-        if is_word(p, Distinct) && ahead(p, 1).word == From {
+    if word(mut p, lex.W_IS) {
+        let mut negate = word(mut p, lex.W_NOT)
+        if is_word(p, lex.W_DISTINCT) && (peek1(mut p).meta >> 8) == lex.W_FROM {
             advance(mut p)
             advance(mut p)
             negate = !negate
@@ -536,19 +470,19 @@ fn suffix(mut p: Parser, left: u32) -> Result[Option[u32], pager.Fault] {
             ),
         )))
     }
-    let negate = is_word(p, NotWord)
+    let negate = is_word(p, lex.W_NOT)
     let next = if negate {
-        ahead(p, 1).word
+        (peek1(mut p).meta >> 8) & 0xff
     } else {
-        peek(p).word
+        (p.t0.meta >> 8) & 0xff
     }
-    if negate && next == NullWord {
+    if negate && next == lex.W_NULL {
         advance(mut p)
         advance(mut p)
         return Ok(Some(nullness(mut p, NotNull, left)))
     }
-    if next != BetweenWord && next != InWord && next != LikeWord && next != GlobWord {
-        if next == Regexp || next == MatchWord {
+    if next != lex.W_BETWEEN && next != lex.W_IN && next != lex.W_LIKE && next != lex.W_GLOB {
+        if next == lex.W_REGEXP || next == lex.W_MATCH {
             return Error(Unsupported(Expression))
         }
         return Ok(None)
@@ -557,26 +491,26 @@ fn suffix(mut p: Parser, left: u32) -> Result[Option[u32], pager.Fault] {
         advance(mut p)
     }
     advance(mut p)
-    if next == BetweenWord {
+    if next == lex.W_BETWEEN {
         let low = climb(mut p, 3)?
-        expect_word(mut p, AndWord)?
+        expect_word(mut p, lex.W_AND)?
         let high = climb(mut p, 5)?
         let n = ast.add(mut p.tree, Between(a: left, low: low, high: high))
         return Ok(negated(mut p, negate, n))
     }
-    if next == InWord {
+    if next == lex.W_IN {
         let n = membership(mut p, left)?
         return Ok(negated(mut p, negate, n))
     }
     let pattern = climb(mut p, 5)?
     let mut args: List[u32] = [pattern, left]
-    if word(mut p, Escape) {
+    if word(mut p, lex.W_ESCAPE) {
         let escape = climb(mut p, 6)?
         list.push(mut args, escape)
     }
     let label = ast.intern(
         mut p.tree,
-        if next == LikeWord {
+        if next == lex.W_LIKE {
             b"like"
         } else {
             b"glob"
@@ -606,24 +540,24 @@ fn call(mut p: Parser, name: u32, args: List[u32], distinct: bool, star: bool, f
 }
 
 fn starts_select(p: Parser) -> bool noalloc {
-    is_word(p, Select) || is_word(p, Values) || is_word(p, With)
+    is_word(p, lex.W_SELECT) || is_word(p, lex.W_VALUES) || is_word(p, lex.W_WITH)
 }
 
 fn membership(mut p: Parser, left: u32) -> Result[u32, pager.Fault] {
-    if !mark(mut p, OpenParen) {
+    if !mark(mut p, lex.M_OPEN_PAREN) {
         let table = name(mut p)?
         let select = whole_table(mut p, table)
         return Ok(ast.add(mut p.tree, InSelect(a: left, select: select)))
     }
     if starts_select(p) {
         let s = select(mut p)?
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
         return Ok(ast.add(mut p.tree, InSelect(a: left, select: s)))
     }
     let mut ids: List[u32] = list.new()
-    if !mark(mut p, CloseParen) {
+    if !mark(mut p, lex.M_CLOSE_PAREN) {
         expressions(mut p, mut ids)?
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
     }
     let at = ast.links(mut p.tree, ids)
     Ok(ast.add(mut p.tree, InList(a: left, at: at, len: ast.size(ids))))
@@ -715,7 +649,7 @@ fn expressions(mut p: Parser, mut out: List[u32]) -> Result[(), pager.Fault] {
     loop {
         let e = expression(mut p)?
         list.push(mut out, e)
-        if !mark(mut p, CommaMark) {
+        if !mark(mut p, lex.M_COMMA) {
             return Ok(())
         }
     }
@@ -723,8 +657,8 @@ fn expressions(mut p: Parser, mut out: List[u32]) -> Result[(), pager.Fault] {
 
 fn hex_blob(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
     let at = ast.size(p.tree.text)
-    let mut i: u64 = int.widen(t.at + 2)
-    let end: u64 = int.widen(t.end - 1)
+    let mut i: u64 = (t.span & 0xffff_ffff) + 2
+    let end: u64 = (t.span >> 32) - 1
     if (end - i) % 2 != 0 {
         return Error(wrong(p))
     }
@@ -745,24 +679,24 @@ fn hex_blob(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
 const MOST_PARAMS: u32 = 32766
 
 fn variable(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
-    let from: u64 = int.widen(t.at)
-    let end: u64 = int.widen(t.end)
+    let from: u64 = t.span & 0xffff_ffff
+    let end: u64 = t.span >> 32
+    let tat: u32 = int.truncate(from)
     if p.sql[from] == b'?' {
         let index = if end == from + 1 {
             p.tree.params + 1
         } else {
             let stated = number.parse_int(list.slice(p.sql, from + 1, end)).value
             if stated < 1 || stated > int.widen(MOST_PARAMS) {
-                return Error(Syntax(at: t.at))
+                return Error(Syntax(at: tat))
             }
             int.truncate(stated)
         }
         if index > MOST_PARAMS {
-            return Error(Syntax(at: t.at))
+            return Error(Syntax(at: tat))
         }
-        while p.tree.params < index {
-            p.tree.params += 1
-            list.push(mut p.tree.param_names, ast.NONE)
+        if p.tree.params < index {
+            p.tree.params = index
         }
         return Ok(ast.add(mut p.tree, Param(index: index - 1)))
     }
@@ -774,7 +708,10 @@ fn variable(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
         }
     }
     if p.tree.params == MOST_PARAMS {
-        return Error(Syntax(at: t.at))
+        return Error(Syntax(at: tat))
+    }
+    while list.len(p.tree.param_names) < int.widen(p.tree.params) {
+        list.push(mut p.tree.param_names, ast.NONE)
     }
     let id = ast.intern(mut p.tree, list.slice(p.sql, from, end))
     list.push(mut p.tree.param_names, id)
@@ -784,109 +721,113 @@ fn variable(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
 }
 
 fn operand(mut p: Parser) -> Result[u32, pager.Fault] {
-    let t = peek(p)
-    match t.sort {
-        Whole | Decimal => {
-            advance(mut p)
-            Ok(number_node(mut p, t))
-        },
-        Str => {
-            advance(mut p)
-            let s = unquoted(mut p, t)
-            Ok(ast.add(mut p.tree, Text(at: s.at, len: s.len)))
-        },
-        HexBlob => {
-            advance(mut p)
-            hex_blob(mut p, t)
-        },
-        Variable => {
-            advance(mut p)
-            variable(mut p, t)
-        },
-        Mark => marked(mut p, t),
-        Name => worded(mut p, t),
-        Quoted => reference(mut p),
-        End | Bad => Error(wrong(p)),
+    let t = p.t0
+    let s = t.meta & 0xff
+    if s == lex.SORT_NAME {
+        worded(mut p, t)
+    } else if s == lex.SORT_VARIABLE {
+        advance(mut p)
+        variable(mut p, t)
+    } else if s == lex.SORT_WHOLE || s == lex.SORT_DECIMAL {
+        advance(mut p)
+        Ok(number_node(mut p, t))
+    } else if s == lex.SORT_STR {
+        advance(mut p)
+        let sp = unquoted(mut p, t)
+        Ok(ast.add(mut p.tree, Text(at: sp.at, len: sp.len)))
+    } else if s == lex.SORT_MARK {
+        marked(mut p, t)
+    } else if s == lex.SORT_QUOTED {
+        reference(mut p)
+    } else if s == lex.SORT_HEXBLOB {
+        advance(mut p)
+        hex_blob(mut p, t)
+    } else {
+        Error(wrong(p))
     }
 }
 
 fn marked(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
     advance(mut p)
-    if t.mark == Minus {
-        let digit = peek(p)
-        if digit.sort == Whole {
-            if number.parse_int(numeral(p, digit)).code == 3 {
+    let m = t.meta >> 16
+    if m == lex.M_MINUS {
+        let digit = p.t0
+        if (digit.meta & 0xff) == lex.SORT_WHOLE {
+            if number.parse_int(numeral(p, digit.span)).code == 3 {
                 advance(mut p)
                 return Ok(ast.add(mut p.tree, Int(value: int.I64_MIN)))
             }
         }
         let a = climb(mut p, 11)?
         if let Int(value) = ast.node(p.tree, a) {
-            if value > 0 && digit.sort != Mark {
+            if value > 0 && (digit.meta & 0xff) != lex.SORT_MARK {
                 return Ok(ast.add(mut p.tree, Int(value: -value)))
             }
         }
         return Ok(signed(mut p, Negate, a))
     }
-    if t.mark == PlusMark {
+    if m == lex.M_PLUS {
         let a = climb(mut p, 11)?
         return Ok(signed(mut p, Plus, a))
     }
-    if t.mark == Tilde {
+    if m == lex.M_TILDE {
         let a = climb(mut p, 11)?
         return Ok(unary(mut p, Invert, a))
     }
-    if t.mark == OpenParen {
+    if m == lex.M_OPEN_PAREN {
         if starts_select(p) {
             let s = select(mut p)?
-            expect(mut p, CloseParen)?
+            expect(mut p, lex.M_CLOSE_PAREN)?
             return Ok(ast.add(mut p.tree, Scalar(select: s)))
         }
         let e = expression(mut p)?
-        if is_mark(p, CommaMark) {
+        if is_mark(p, lex.M_COMMA) {
             return Error(Unsupported(Expression))
         }
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
         return Ok(e)
     }
-    Error(Syntax(at: t.at))
+    Error(Syntax(at: int.truncate(t.span)))
 }
 
 fn worded(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
-    if t.word == NotWord {
-        advance(mut p)
-        let a = climb(mut p, 3)?
-        return Ok(unary(mut p, Not, a))
+    let w = t.meta >> 8
+    if w != 0 {
+        if w == lex.W_NOT {
+            advance(mut p)
+            let a = climb(mut p, 3)?
+            return Ok(unary(mut p, Not, a))
+        }
+        if w == lex.W_NULL {
+            advance(mut p)
+            return Ok(ast.add(mut p.tree, Null))
+        }
+        if w == lex.W_EXISTS {
+            advance(mut p)
+            expect(mut p, lex.M_OPEN_PAREN)?
+            let s = select(mut p)?
+            expect(mut p, lex.M_CLOSE_PAREN)?
+            return Ok(ast.add(mut p.tree, Exists(select: s)))
+        }
+        if w == lex.W_CAST && (peek1(mut p).meta >> 16) == lex.M_OPEN_PAREN {
+            advance(mut p)
+            advance(mut p)
+            let a = expression(mut p)?
+            expect_word(mut p, lex.W_AS)?
+            let declared = type_name(mut p)
+            expect(mut p, lex.M_CLOSE_PAREN)?
+            let to = affinity(ast.span(p.tree, declared))
+            return Ok(ast.add(mut p.tree, Cast(a: a, affinity: to)))
+        }
+        if w == lex.W_CASE {
+            advance(mut p)
+            return case_when(mut p)
+        }
+        if w == lex.W_RAISE {
+            return Error(Unsupported(Expression))
+        }
     }
-    if t.word == NullWord {
-        advance(mut p)
-        return Ok(ast.add(mut p.tree, Null))
-    }
-    if t.word == ExistsWord {
-        advance(mut p)
-        expect(mut p, OpenParen)?
-        let s = select(mut p)?
-        expect(mut p, CloseParen)?
-        return Ok(ast.add(mut p.tree, Exists(select: s)))
-    }
-    if t.word == CastWord && ahead(p, 1).mark == OpenParen {
-        advance(mut p)
-        advance(mut p)
-        let a = expression(mut p)?
-        expect_word(mut p, As)?
-        let declared = type_name(mut p)
-        expect(mut p, CloseParen)?
-        let to = affinity(ast.span(p.tree, declared))
-        return Ok(ast.add(mut p.tree, Cast(a: a, affinity: to)))
-    }
-    if t.word == CaseWord {
-        advance(mut p)
-        return case_when(mut p)
-    }
-    if t.word == Raise {
-        return Error(Unsupported(Expression))
-    }
-    if ahead(p, 1).mark == OpenParen && (!reserved(t.word) || t.word == ReplaceWord) {
+    if (peek1(mut p).meta >> 16) == lex.M_OPEN_PAREN && (!reserved(w) || w == lex.W_REPLACE) {
         return function(mut p)
     }
     reference(mut p)
@@ -894,13 +835,13 @@ fn worded(mut p: Parser, t: lex.Token) -> Result[u32, pager.Fault] {
 
 fn case_when(mut p: Parser) -> Result[u32, pager.Fault] {
     let mut base = ast.NONE
-    if !is_word(p, When) {
+    if !is_word(p, lex.W_WHEN) {
         base = expression(mut p)?
     }
     let mut arms: List[u32] = list.new()
-    while word(mut p, When) {
+    while word(mut p, lex.W_WHEN) {
         let test = expression(mut p)?
-        expect_word(mut p, Then)?
+        expect_word(mut p, lex.W_THEN)?
         let value = expression(mut p)?
         list.push(mut arms, test)
         list.push(mut arms, value)
@@ -908,60 +849,63 @@ fn case_when(mut p: Parser) -> Result[u32, pager.Fault] {
     if list.is_empty(arms) {
         return Error(wrong(p))
     }
-    if word(mut p, Else) {
+    if word(mut p, lex.W_ELSE) {
         let otherwise = expression(mut p)?
         list.push(mut arms, otherwise)
     }
-    expect_word(mut p, End)?
+    expect_word(mut p, lex.W_END)?
     let at = ast.links(mut p.tree, arms)
     Ok(ast.add(mut p.tree, Case(base: base, at: at, len: ast.size(arms))))
 }
 
 fn function(mut p: Parser) -> Result[u32, pager.Fault] {
-    let t = peek(p)
+    let t = p.t0
     advance(mut p)
     let label = new_name(mut p, t)
-    expect(mut p, OpenParen)?
+    expect(mut p, lex.M_OPEN_PAREN)?
     let mut args: List[u32] = list.new()
-    let star = mark(mut p, StarMark)
+    let star = mark(mut p, lex.M_STAR)
     let mut distinct = false
-    if !star && !is_mark(p, CloseParen) {
-        distinct = word(mut p, Distinct)
+    if !star && !is_mark(p, lex.M_CLOSE_PAREN) {
+        distinct = word(mut p, lex.W_DISTINCT)
         if !distinct {
-            let _ = word(mut p, All)
+            let _ = word(mut p, lex.W_ALL)
         }
         expressions(mut p, mut args)?
-        if is_word(p, Order) {
+        if is_word(p, lex.W_ORDER) {
             return Error(Unsupported(Expression))
         }
     }
-    expect(mut p, CloseParen)?
+    expect(mut p, lex.M_CLOSE_PAREN)?
     let mut filter = ast.NONE
-    if is_word(p, Filter) && ahead(p, 1).mark == OpenParen {
+    if is_word(p, lex.W_FILTER) && (peek1(mut p).meta >> 16) == lex.M_OPEN_PAREN {
         advance(mut p)
         advance(mut p)
-        expect_word(mut p, Where)?
+        expect_word(mut p, lex.W_WHERE)?
         filter = expression(mut p)?
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
     }
-    if is_word(p, Over) {
+    if is_word(p, lex.W_OVER) {
         return Error(Unsupported(Expression))
     }
     Ok(call(mut p, label, args, distinct, star, filter))
 }
 
 fn reference(mut p: Parser) -> Result[u32, pager.Fault] {
-    let t = peek(p)
+    let t = p.t0
     let first = name(mut p)?
-    if !is_mark(p, Dot) {
-        return Ok(ast.add(mut p.tree, Name(table: ast.NONE, name: first, quoted: t.sort == Quoted)))
+    if !is_mark(p, lex.M_DOT) {
+        return Ok(ast.add(
+            mut p.tree,
+            Name(table: ast.NONE, name: first, quoted: (t.meta & 0xff) == lex.SORT_QUOTED),
+        ))
     }
     advance(mut p)
     let mut table = first
     let mut column = name(mut p)?
-    if mark(mut p, Dot) {
+    if mark(mut p, lex.M_DOT) {
         if !ast.same_name(ast.name(p.tree, first), b"main") {
-            return Error(Unknown(at: t.at))
+            return Error(Unknown(at: int.truncate(t.span)))
         }
         table = column
         column = name(mut p)?
@@ -971,24 +915,22 @@ fn reference(mut p: Parser) -> Result[u32, pager.Fault] {
 
 fn type_name(mut p: Parser) -> ast.Span {
     let mut parts: Bytes = list.new()
-    while (peek(p).sort == Name && !reserved(peek(p).word) && peek(p).word != Generated)
-        || peek(p).sort == Quoted
-        || peek(p).sort == Str {
-        let t = peek(p)
+    while can_name(p.t0) && (p.t0.meta >> 8) != lex.W_GENERATED {
+        let t = p.t0
         advance(mut p)
         if !list.is_empty(parts) {
             list.push(mut parts, b' ')
         }
-        list.append(mut parts, list.slice(p.sql, int.widen(t.at), int.widen(t.end)))
+        list.append(mut parts, list.slice(p.sql, t.span & 0xffff_ffff, t.span >> 32))
     }
-    if !list.is_empty(parts) && mark(mut p, OpenParen) {
+    if !list.is_empty(parts) && mark(mut p, lex.M_OPEN_PAREN) {
         list.push(mut parts, b'(')
-        while !is_mark(p, CloseParen) && peek(p).sort != End {
-            let t = peek(p)
+        while !is_mark(p, lex.M_CLOSE_PAREN) && p.t0.meta != lex.SORT_END {
+            let t = p.t0
             advance(mut p)
-            list.append(mut parts, list.slice(p.sql, int.widen(t.at), int.widen(t.end)))
+            list.append(mut parts, list.slice(p.sql, t.span & 0xffff_ffff, t.span >> 32))
         }
-        let _ = mark(mut p, CloseParen)
+        let _ = mark(mut p, lex.M_CLOSE_PAREN)
         list.push(mut parts, b')')
     }
     let at = ast.size(p.tree.text)
@@ -1034,8 +976,8 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
         return Error(wrong(p))
     }
     let mut ctes: List[ast.Cte] = list.new()
-    if word(mut p, With) {
-        let _ = word(mut p, Recursive)
+    if word(mut p, lex.W_WITH) {
+        let _ = word(mut p, lex.W_RECURSIVE)
         loop {
             let cte = common_table(mut p)?
             for x in ctes {
@@ -1044,7 +986,7 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
                 }
             }
             list.push(mut ctes, cte)
-            if !mark(mut p, CommaMark) {
+            if !mark(mut p, lex.M_COMMA) {
                 break
             }
         }
@@ -1052,7 +994,7 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
     let mut cores: List[ast.Core] = list.new()
     let mut op: ast.Compound = Single
     loop {
-        if word(mut p, Values) {
+        if word(mut p, lex.W_VALUES) {
             let mut rows: List[ast.Core] = list.new()
             values(mut p, op, mut rows)?
             if list.len(rows) > 1 && op != Single {
@@ -1071,32 +1013,32 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
             let c = core(mut p, op)?
             list.push(mut cores, c)
         }
-        if word(mut p, UnionWord) {
-            op = if word(mut p, All) {
+        if word(mut p, lex.W_UNION) {
+            op = if word(mut p, lex.W_ALL) {
                 UnionAll
             } else {
                 Union
             }
-        } else if word(mut p, ExceptWord) {
+        } else if word(mut p, lex.W_EXCEPT) {
             op = Except
-        } else if word(mut p, IntersectWord) {
+        } else if word(mut p, lex.W_INTERSECT) {
             op = Intersect
         } else {
             break
         }
     }
     let mut order: List[ast.Term] = list.new()
-    if word(mut p, Order) {
-        expect_word(mut p, By)?
+    if word(mut p, lex.W_ORDER) {
+        expect_word(mut p, lex.W_BY)?
         terms(mut p, mut order)?
     }
     let mut limit = ast.NONE
     let mut offset = ast.NONE
-    if word(mut p, Limit) {
+    if word(mut p, lex.W_LIMIT) {
         limit = expression(mut p)?
-        if word(mut p, Offset) {
+        if word(mut p, lex.W_OFFSET) {
             offset = expression(mut p)?
-        } else if mark(mut p, CommaMark) {
+        } else if mark(mut p, lex.M_COMMA) {
             offset = limit
             limit = expression(mut p)?
         }
@@ -1134,14 +1076,14 @@ pub fn select(mut p: Parser) -> Result[u32, pager.Fault] {
 fn common_table(mut p: Parser) -> Result[ast.Cte, pager.Fault] {
     let label = name(mut p)?
     let mut columns: List[u32] = list.new()
-    if mark(mut p, OpenParen) {
+    if mark(mut p, lex.M_OPEN_PAREN) {
         names(mut p, mut columns)?
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
     }
-    expect_word(mut p, As)?
-    let open_body = word(mut p, NotWord)
+    expect_word(mut p, lex.W_AS)?
+    let open_body = word(mut p, lex.W_NOT)
     let mut hint: ast.Hint = Free
-    if peek(p).sort == Name {
+    if (p.t0.meta & 0xff) == lex.SORT_NAME {
         advance(mut p)
         hint = if open_body {
             Loose
@@ -1149,22 +1091,24 @@ fn common_table(mut p: Parser) -> Result[ast.Cte, pager.Fault] {
             Fenced
         }
     }
-    let from = peek(p).end
-    expect(mut p, OpenParen)?
+    let from: u32 = int.truncate(p.t0.span >> 32)
+    expect(mut p, lex.M_OPEN_PAREN)?
     let mut open: u32 = 1
     let mut end = from
     loop {
-        let t = peek(p)
-        if t.sort == End || t.sort == Bad {
+        let t = p.t0
+        let s = t.meta & 0xff
+        if s == lex.SORT_END || s == lex.SORT_BAD {
             return Error(wrong(p))
         }
         advance(mut p)
-        if t.mark == OpenParen {
+        let m = t.meta >> 16
+        if m == lex.M_OPEN_PAREN {
             open += 1
-        } else if t.mark == CloseParen {
+        } else if m == lex.M_CLOSE_PAREN {
             open -= 1
             if open == 0 {
-                end = t.at
+                end = int.truncate(t.span)
                 break
             }
         }
@@ -1189,7 +1133,7 @@ fn names(mut p: Parser, mut out: List[u32]) -> Result[(), pager.Fault] {
     loop {
         let n = name(mut p)?
         list.push(mut out, n)
-        if !mark(mut p, CommaMark) {
+        if !mark(mut p, lex.M_COMMA) {
             return Ok(())
         }
     }
@@ -1198,21 +1142,21 @@ fn names(mut p: Parser, mut out: List[u32]) -> Result[(), pager.Fault] {
 fn terms(mut p: Parser, mut out: List[ast.Term]) -> Result[(), pager.Fault] {
     loop {
         let e = expression(mut p)?
-        let descending = word(mut p, Desc)
+        let descending = word(mut p, lex.W_DESC)
         if !descending {
-            let _ = word(mut p, Asc)
+            let _ = word(mut p, lex.W_ASC)
         }
         let mut nulls: u8 = 0
-        if word(mut p, Nulls) {
-            if word(mut p, FirstWord) {
+        if word(mut p, lex.W_NULLS) {
+            if word(mut p, lex.W_FIRST) {
                 nulls = 1
             } else {
-                expect_word(mut p, LastWord)?
+                expect_word(mut p, lex.W_LAST)?
                 nulls = 2
             }
         }
         list.push(mut out, ast.Term(expr: e, descending: descending, nulls: nulls, item: ast.NONE))
-        if !mark(mut p, CommaMark) {
+        if !mark(mut p, lex.M_COMMA) {
             return Ok(())
         }
     }
@@ -1225,10 +1169,10 @@ fn values(
 ) -> Result[(), pager.Fault] {
     let mut op = first
     loop {
-        expect(mut p, OpenParen)?
+        expect(mut p, lex.M_OPEN_PAREN)?
         let mut row: List[u32] = list.new()
         expressions(mut p, mut row)?
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
         let at = ast.size(p.tree.items)
         for e in row {
             list.push(
@@ -1257,41 +1201,41 @@ fn values(
             ),
         )
         op = UnionAll
-        if !mark(mut p, CommaMark) {
+        if !mark(mut p, lex.M_COMMA) {
             return Ok(())
         }
     }
 }
 
 fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
-    expect_word(mut p, Select)?
-    let distinct = word(mut p, Distinct)
+    expect_word(mut p, lex.W_SELECT)?
+    let distinct = word(mut p, lex.W_DISTINCT)
     if !distinct {
-        let _ = word(mut p, All)
+        let _ = word(mut p, lex.W_ALL)
     }
     let mut items: List[ast.Item] = list.with_capacity(8)
     loop {
         let one = item(mut p)?
         list.push(mut items, one)
-        if !mark(mut p, CommaMark) {
+        if !mark(mut p, lex.M_COMMA) {
             break
         }
     }
     let mut sources: List[ast.Source] = list.new()
-    if word(mut p, From) {
+    if word(mut p, lex.W_FROM) {
         from_clause(mut p, mut sources)?
     }
     let mut filter = ast.NONE
-    if word(mut p, Where) {
+    if word(mut p, lex.W_WHERE) {
         filter = expression(mut p)?
     }
     let mut group: List[u32] = list.new()
-    if word(mut p, Group) {
-        expect_word(mut p, By)?
+    if word(mut p, lex.W_GROUP) {
+        expect_word(mut p, lex.W_BY)?
         expressions(mut p, mut group)?
     }
     let mut having = ast.NONE
-    if word(mut p, Having) {
+    if word(mut p, lex.W_HAVING) {
         having = expression(mut p)?
     }
     let items_at = ast.size(p.tree.items)
@@ -1321,7 +1265,36 @@ fn core(mut p: Parser, op: ast.Compound) -> Result[ast.Core, pager.Fault] {
 }
 
 fn item(mut p: Parser) -> Result[ast.Item, pager.Fault] {
-    if mark(mut p, StarMark) {
+    let t0 = p.t0
+    let m0 = t0.meta
+    if (m0 & 0xff) == lex.SORT_NAME {
+        let w0 = m0 >> 8
+        if w0 == 0 || (w0 > lex.LAST_RESERVED && w0 != lex.W_RAISE) {
+            let t1 = peek1(mut p)
+            let m1 = t1.meta
+            if (m1 >> 16) == lex.M_COMMA || (m1 >> 8) == lex.W_FROM {
+                let from: u64 = t0.span & 0xffff_ffff
+                let end: u64 = t0.span >> 32
+                let at = ast.size(p.tree.text)
+                list.append(mut p.tree.text, list.slice(p.sql, from, end))
+                list.push(mut p.tree.names, ast.Span(at: at, len: int.truncate(end - from)))
+                let nid = ast.size(p.tree.names) - 1
+                list.push(mut p.tree.nodes, Name(table: ast.NONE, name: nid, quoted: false))
+                let e = ast.size(p.tree.nodes) - 1
+                p.prev_end = int.truncate(end)
+                p.t0 = t1
+                p.has_t1 = false
+                return Ok(ast.Item(
+                    expr: e,
+                    alias: ast.NONE,
+                    label: nid,
+                    owner: ast.NONE,
+                    seen: Own,
+                ))
+            }
+        }
+    }
+    if mark(mut p, lex.M_STAR) {
         let star = ast.add(mut p.tree, Star(table: ast.NONE))
         return Ok(ast.Item(
             expr: star,
@@ -1331,7 +1304,9 @@ fn item(mut p: Parser) -> Result[ast.Item, pager.Fault] {
             seen: Own,
         ))
     }
-    if can_name(peek(p)) && ahead(p, 1).mark == Dot && ahead(p, 2).mark == StarMark {
+    if can_name(p.t0)
+        && (peek1(mut p).meta >> 16) == lex.M_DOT
+        && (peek2(mut p).meta >> 16) == lex.M_STAR {
         let table = name(mut p)?
         advance(mut p)
         advance(mut p)
@@ -1344,24 +1319,38 @@ fn item(mut p: Parser) -> Result[ast.Item, pager.Fault] {
             seen: Own,
         ))
     }
-    let from: u64 = int.widen(peek(p).at)
+    let from: u64 = p.t0.span & 0xffff_ffff
     let e = expression(mut p)?
-    let to: u64 = int.widen(p.tokens[p.at - 1].end)
+    let to: u64 = int.widen(p.prev_end)
     let alias = alias(mut p)?
-    let label = ast.intern(mut p.tree, list.slice(p.sql, from, to))
+    let mut label = ast.NONE
+    if alias == ast.NONE {
+        if let Name(table, name: n, quoted) = ast.node(p.tree, e) {
+            if table == ast.NONE
+                && !quoted
+                && int.widen(p.tree.names[int.widen(n)].len) == to - from {
+                label = n
+            } else {
+                label = ast.intern(mut p.tree, list.slice(p.sql, from, to))
+            }
+        } else {
+            label = ast.intern(mut p.tree, list.slice(p.sql, from, to))
+        }
+    }
     Ok(ast.Item(expr: e, alias: alias, label: label, owner: ast.NONE, seen: Own))
 }
 
 fn alias(mut p: Parser) -> Result[u32, pager.Fault] {
-    if word(mut p, As) {
+    if word(mut p, lex.W_AS) {
         return name(mut p)
     }
-    let t = peek(p)
+    let t = p.t0
+    let w = t.meta >> 8
     if can_name(t)
-        && !join_word(t.word)
-        && t.word != Indexed
-        && t.word != Offset
-        && t.word != With {
+        && !join_word(w)
+        && w != lex.W_INDEXED
+        && w != lex.W_OFFSET
+        && w != lex.W_WITH {
         return name(mut p)
     }
     Ok(ast.NONE)
@@ -1375,38 +1364,39 @@ fn from_clause(mut p: Parser, mut out: List[ast.Source]) -> Result[(), pager.Fau
             let mut s = found
             s.join = join
             s.natural = natural
-            if word(mut p, On) {
+            if word(mut p, lex.W_ON) {
                 s.on = expression(mut p)?
-            } else if word(mut p, Using) {
-                expect(mut p, OpenParen)?
+            } else if word(mut p, lex.W_USING) {
+                expect(mut p, lex.M_OPEN_PAREN)?
                 let mut columns: List[u32] = list.new()
                 names(mut p, mut columns)?
-                expect(mut p, CloseParen)?
+                expect(mut p, lex.M_CLOSE_PAREN)?
                 s.using_at = ast.links(mut p.tree, columns)
                 s.using_len = ast.size(columns)
             }
             list.push(mut out, s)
         }
         natural = false
-        if mark(mut p, CommaMark) {
+        if mark(mut p, lex.M_COMMA) {
             join = Comma
-        } else if word(mut p, Join) {
+        } else if word(mut p, lex.W_JOIN) {
             join = Inner
-        } else if join_word(peek(p).word) && peek(p).sort == Name {
+        } else if (p.t0.meta & 0xff) == lex.SORT_NAME && join_word(p.t0.meta >> 8) {
             join = Inner
-            while !word(mut p, Join) {
-                let t = peek(p)
+            while !word(mut p, lex.W_JOIN) {
+                let t = p.t0
+                let w = (t.meta >> 8) & 0xff
                 advance(mut p)
-                if t.word == Natural {
+                if w == lex.W_NATURAL {
                     natural = true
-                } else if t.word == LeftWord {
+                } else if w == lex.W_LEFT {
                     join = Left
-                } else if t.word == CrossWord {
+                } else if w == lex.W_CROSS {
                     join = Cross
-                } else if t.word == Right || t.word == Full {
+                } else if w == lex.W_RIGHT || w == lex.W_FULL {
                     return Error(Unsupported(Statement))
-                } else if t.word != InnerWord && t.word != Outer {
-                    return Error(Syntax(at: t.at))
+                } else if w != lex.W_INNER && w != lex.W_OUTER {
+                    return Error(Syntax(at: int.truncate(t.span)))
                 }
             }
         } else {
@@ -1417,7 +1407,7 @@ fn from_clause(mut p: Parser, mut out: List[ast.Source]) -> Result[(), pager.Fau
 
 // A join in parentheses that comes first and has no name of its own goes straight into out.
 fn source(mut p: Parser, mut out: List[ast.Source]) -> Result[Option[ast.Source], pager.Fault] {
-    if mark(mut p, OpenParen) {
+    if mark(mut p, lex.M_OPEN_PAREN) {
         let mut inner = plain_source(ast.NONE)
         let mut sources: List[ast.Source] = list.new()
         if starts_select(p) {
@@ -1426,13 +1416,13 @@ fn source(mut p: Parser, mut out: List[ast.Source]) -> Result[Option[ast.Source]
         } else {
             from_clause(mut p, mut sources)?
         }
-        expect(mut p, CloseParen)?
+        expect(mut p, lex.M_CLOSE_PAREN)?
         let label = alias(mut p)?
         let count = ast.size(sources)
         if count == 1 {
             inner = sources[0]
         } else if count > 1 {
-            if list.is_empty(out) && label == ast.NONE && !is_word(p, On) && !is_word(p, Using) {
+            if list.is_empty(out) && label == ast.NONE && !is_word(p, lex.W_ON) && !is_word(p, lex.W_USING) {
                 list.append(mut out, sources)
                 return Ok(None)
             }
@@ -1446,25 +1436,25 @@ fn source(mut p: Parser, mut out: List[ast.Source]) -> Result[Option[ast.Source]
         return Ok(Some(inner))
     }
     let mut table = name(mut p)?
-    let qualified = mark(mut p, Dot)
+    let qualified = mark(mut p, lex.M_DOT)
     if qualified {
         if !ast.same_name(ast.name(p.tree, table), b"main") {
-            return Error(Unknown(at: peek(p).at))
+            return Error(Unknown(at: int.truncate(p.t0.span)))
         }
         table = name(mut p)?
     }
-    if is_mark(p, OpenParen) {
+    if is_mark(p, lex.M_OPEN_PAREN) {
         return Error(Unsupported(Statement))
     }
     let mut s = plain_source(table)
     s.qualified = qualified
     s.alias = alias(mut p)?
-    if is_word(p, NotWord) && ahead(p, 1).word == Indexed {
-        let _ = word(mut p, NotWord)
-        let _ = word(mut p, Indexed)
+    if is_word(p, lex.W_NOT) && (peek1(mut p).meta >> 8) == lex.W_INDEXED {
+        let _ = word(mut p, lex.W_NOT)
+        let _ = word(mut p, lex.W_INDEXED)
         s.index = ast.UNINDEXED
-    } else if word(mut p, Indexed) {
-        expect_word(mut p, By)?
+    } else if word(mut p, lex.W_INDEXED) {
+        expect_word(mut p, lex.W_BY)?
         s.index = name(mut p)?
     }
     Ok(Some(s))
@@ -1473,7 +1463,7 @@ fn source(mut p: Parser, mut out: List[ast.Source]) -> Result[Option[ast.Source]
 pub fn statement(mut p: Parser) -> Result[u32, pager.Fault] {
     if !starts_select(p) {
         return Error(
-            if peek(p).sort == Name {
+            if (p.t0.meta & 0xff) == lex.SORT_NAME {
                 Unsupported(Statement)
             } else {
                 wrong(p)
@@ -1481,8 +1471,8 @@ pub fn statement(mut p: Parser) -> Result[u32, pager.Fault] {
         )
     }
     let s = select(mut p)?
-    while mark(mut p, Semicolon) {}
-    if peek(p).sort != End {
+    while mark(mut p, lex.M_SEMICOLON) {}
+    if p.t0.meta != lex.SORT_END {
         Error(wrong(p))
     } else {
         Ok(s)
@@ -1520,16 +1510,16 @@ fn definition() -> Definition {
 }
 
 fn if_not_exists(mut p: Parser) -> Result[(), pager.Fault] noalloc {
-    if word(mut p, If) {
-        expect_word(mut p, NotWord)?
-        expect_word(mut p, ExistsWord)?
+    if word(mut p, lex.W_IF) {
+        expect_word(mut p, lex.W_NOT)?
+        expect_word(mut p, lex.W_EXISTS)?
     }
     Ok(())
 }
 
 fn qualified(mut p: Parser) -> Result[u32, pager.Fault] {
     let first = name(mut p)?
-    if mark(mut p, Dot) {
+    if mark(mut p, lex.M_DOT) {
         name(mut p)
     } else {
         Ok(first)
@@ -1538,33 +1528,33 @@ fn qualified(mut p: Parser) -> Result[u32, pager.Fault] {
 
 pub fn create(mut p: Parser) -> Result[Definition, pager.Fault] {
     let mut d = definition()
-    expect_word(mut p, Create)?
-    let _ = word(mut p, Temp) || word(mut p, Temporary)
-    if word(mut p, Table) {
+    expect_word(mut p, lex.W_CREATE)?
+    let _ = word(mut p, lex.W_TEMP) || word(mut p, lex.W_TEMPORARY)
+    if word(mut p, lex.W_TABLE) {
         if_not_exists(mut p)?
         d.name = qualified(mut p)?
         create_table(mut p, mut d)?
         return Ok(d)
     }
-    if word(mut p, ViewWord) {
+    if word(mut p, lex.W_VIEW) {
         if_not_exists(mut p)?
         d.name = qualified(mut p)?
-        if mark(mut p, OpenParen) {
+        if mark(mut p, lex.M_OPEN_PAREN) {
             names(mut p, mut d.names)?
-            expect(mut p, CloseParen)?
+            expect(mut p, lex.M_CLOSE_PAREN)?
         }
-        expect_word(mut p, As)?
+        expect_word(mut p, lex.W_AS)?
         d.select = statement(mut p)?
         return Ok(d)
     }
-    let _ = word(mut p, Unique)
-    if word(mut p, IndexWord) {
+    let _ = word(mut p, lex.W_UNIQUE)
+    if word(mut p, lex.W_INDEX) {
         if_not_exists(mut p)?
         d.name = qualified(mut p)?
-        expect_word(mut p, On)?
+        expect_word(mut p, lex.W_ON)?
         d.table = name(mut p)?
         indexed(mut p, mut d.parts)?
-        if word(mut p, Where) {
+        if word(mut p, lex.W_WHERE) {
             d.partial = expression(mut p)?
         }
         return Ok(d)
@@ -1573,7 +1563,7 @@ pub fn create(mut p: Parser) -> Result[Definition, pager.Fault] {
 }
 
 fn indexed(mut p: Parser, mut out: List[Indexed]) -> Result[(), pager.Fault] {
-    expect(mut p, OpenParen)?
+    expect(mut p, lex.M_OPEN_PAREN)?
     loop {
         let e = expression(mut p)?
         let mut part = Indexed(name: ast.NONE, collation: ast.NONE, descending: false, expr: e)
@@ -1589,41 +1579,41 @@ fn indexed(mut p: Parser, mut out: List[Indexed]) -> Result[(), pager.Fault] {
             list.push(mut p.tree.names, ast.Span(at: at, len: len))
             part.name = ast.size(p.tree.names) - 1
         }
-        part.descending = word(mut p, Desc)
+        part.descending = word(mut p, lex.W_DESC)
         if !part.descending {
-            let _ = word(mut p, Asc)
+            let _ = word(mut p, lex.W_ASC)
         }
         list.push(mut out, part)
-        if !mark(mut p, CommaMark) {
+        if !mark(mut p, lex.M_COMMA) {
             break
         }
     }
-    expect(mut p, CloseParen)
+    expect(mut p, lex.M_CLOSE_PAREN)
 }
 
 fn create_table(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
-    if word(mut p, As) {
+    if word(mut p, lex.W_AS) {
         return Error(Unsupported(Statement))
     }
-    expect(mut p, OpenParen)?
+    expect(mut p, lex.M_OPEN_PAREN)?
     loop {
         if table_constraint(p) {
             constraint(mut p, mut d)?
         } else {
             column(mut p, mut d)?
         }
-        if !mark(mut p, CommaMark) && !table_constraint(p) {
+        if !mark(mut p, lex.M_COMMA) && !table_constraint(p) {
             break
         }
     }
-    expect(mut p, CloseParen)?
+    expect(mut p, lex.M_CLOSE_PAREN)?
     loop {
-        if word(mut p, Without) {
-            expect_word(mut p, Rowid)?
+        if word(mut p, lex.W_WITHOUT) {
+            expect_word(mut p, lex.W_ROWID)?
             d.without_rowid = true
-        } else if word(mut p, Strict) {
+        } else if word(mut p, lex.W_STRICT) {
             d.strict = true
-        } else if !mark(mut p, CommaMark) {
+        } else if !mark(mut p, lex.M_COMMA) {
             break
         }
     }
@@ -1631,15 +1621,15 @@ fn create_table(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
 }
 
 fn table_constraint(p: Parser) -> bool noalloc {
-    is_word(p, Constraint)
-        || is_word(p, Primary)
-        || is_word(p, Unique)
-        || is_word(p, Check)
-        || is_word(p, Foreign)
+    is_word(p, lex.W_CONSTRAINT)
+        || is_word(p, lex.W_PRIMARY)
+        || is_word(p, lex.W_UNIQUE)
+        || is_word(p, lex.W_CHECK)
+        || is_word(p, lex.W_FOREIGN)
 }
 
 fn conflict_clause(mut p: Parser) noalloc {
-    if is_word(p, On) && ahead(p, 1).word == Conflict {
+    if is_word(p, lex.W_ON) && (peek1(mut p).meta >> 8) == lex.W_CONFLICT {
         advance(mut p)
         advance(mut p)
         advance(mut p)
@@ -1647,16 +1637,18 @@ fn conflict_clause(mut p: Parser) noalloc {
 }
 
 fn skip_group(mut p: Parser) -> Result[(), pager.Fault] noalloc {
-    expect(mut p, OpenParen)?
+    expect(mut p, lex.M_OPEN_PAREN)?
     let mut open: u32 = 1
     while open > 0 {
-        let t = peek(p)
-        if t.sort == End || t.sort == Bad {
+        let t = p.t0
+        let s = t.meta & 0xff
+        if s == lex.SORT_END || s == lex.SORT_BAD {
             return Error(wrong(p))
         }
-        if t.mark == OpenParen {
+        let m = t.meta >> 16
+        if m == lex.M_OPEN_PAREN {
             open += 1
-        } else if t.mark == CloseParen {
+        } else if m == lex.M_CLOSE_PAREN {
             open -= 1
         }
         advance(mut p)
@@ -1665,14 +1657,14 @@ fn skip_group(mut p: Parser) -> Result[(), pager.Fault] noalloc {
 }
 
 fn constraint(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
-    if word(mut p, Constraint) {
+    if word(mut p, lex.W_CONSTRAINT) {
         let _ = name(mut p)?
     }
-    let primary = is_word(p, Primary)
-    if primary || is_word(p, Unique) {
+    let primary = is_word(p, lex.W_PRIMARY)
+    if primary || is_word(p, lex.W_UNIQUE) {
         advance(mut p)
         if primary {
-            expect_word(mut p, KeyWord)?
+            expect_word(mut p, lex.W_KEY)?
         }
         let at = ast.size(d.parts)
         let auto = keyed(mut p, mut d.parts)?
@@ -1683,11 +1675,11 @@ fn constraint(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
         conflict_clause(mut p)
         return Ok(())
     }
-    if word(mut p, Check) {
+    if word(mut p, lex.W_CHECK) {
         return skip_group(mut p)
     }
-    expect_word(mut p, Foreign)?
-    expect_word(mut p, KeyWord)?
+    expect_word(mut p, lex.W_FOREIGN)?
+    expect_word(mut p, lex.W_KEY)?
     skip_group(mut p)?
     references(mut p)
 }
@@ -1698,34 +1690,37 @@ fn keyed(mut p: Parser, mut parts: List[Indexed]) -> Result[bool, pager.Fault] {
 }
 
 fn references(mut p: Parser) -> Result[(), pager.Fault] {
-    expect_word(mut p, References)?
+    expect_word(mut p, lex.W_REFERENCES)?
     let _ = name(mut p)?
-    if is_mark(p, OpenParen) {
+    if is_mark(p, lex.M_OPEN_PAREN) {
         skip_group(mut p)?
     }
-    while word(mut p, On) || word(mut p, MatchWord) || word(mut p, Deferrable) || is_deferral(p) {
-        while peek(p).sort == Name && !column_word(peek(p).word) {
+    while word(mut p, lex.W_ON)
+        || word(mut p, lex.W_MATCH)
+        || word(mut p, lex.W_DEFERRABLE)
+        || is_deferral(mut p) {
+        while (p.t0.meta & 0xff) == lex.SORT_NAME && !column_word(p.t0.meta >> 8) {
             advance(mut p)
         }
     }
     Ok(())
 }
 
-fn is_deferral(p: Parser) -> bool noalloc {
-    is_word(p, NotWord) && ahead(p, 1).word == Deferrable
+fn is_deferral(mut p: Parser) -> bool noalloc {
+    is_word(p, lex.W_NOT) && (peek1(mut p).meta >> 8) == lex.W_DEFERRABLE
 }
 
-fn column_word(w: lex.Word) -> bool noalloc {
-    w == On
-        || w == Constraint
-        || w == Primary
-        || w == Unique
-        || w == Check
-        || w == DefaultWord
-        || w == CollateWord
-        || w == References
-        || w == NotWord
-        || w == Generated
+fn column_word(w: u64) -> bool noalloc {
+    w == lex.W_ON
+        || w == lex.W_CONSTRAINT
+        || w == lex.W_PRIMARY
+        || w == lex.W_UNIQUE
+        || w == lex.W_CHECK
+        || w == lex.W_DEFAULT
+        || w == lex.W_COLLATE
+        || w == lex.W_REFERENCES
+        || w == lex.W_NOT
+        || w == lex.W_GENERATED
 }
 
 fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
@@ -1734,17 +1729,17 @@ fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
     c.declared = type_name(mut p)
     let index = ast.size(d.columns)
     loop {
-        if word(mut p, Constraint) {
+        if word(mut p, lex.W_CONSTRAINT) {
             let _ = name(mut p)?
-        } else if word(mut p, Primary) {
-            expect_word(mut p, KeyWord)?
+        } else if word(mut p, lex.W_PRIMARY) {
+            expect_word(mut p, lex.W_KEY)?
             c.primary = true
-            c.descending = word(mut p, Desc)
+            c.descending = word(mut p, lex.W_DESC)
             if !c.descending {
-                let _ = word(mut p, Asc)
+                let _ = word(mut p, lex.W_ASC)
             }
             conflict_clause(mut p)
-            let auto = word(mut p, Autoincrement)
+            let auto = word(mut p, lex.W_AUTOINCREMENT)
             let at = ast.size(d.parts)
             list.push(
                 mut d.parts,
@@ -1754,7 +1749,7 @@ fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
                 mut d.constraints,
                 Constraint(primary: true, at: at, len: 1, autoincrement: auto),
             )
-        } else if word(mut p, Unique) {
+        } else if word(mut p, lex.W_UNIQUE) {
             c.unique = true
             conflict_clause(mut p)
             let at = ast.size(d.parts)
@@ -1766,26 +1761,29 @@ fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
                 mut d.constraints,
                 Constraint(primary: false, at: at, len: 1, autoincrement: false),
             )
-        } else if is_word(p, NotWord) && ahead(p, 1).word == NullWord {
+        } else if is_word(p, lex.W_NOT) && (peek1(mut p).meta >> 8) == lex.W_NULL {
             advance(mut p)
             advance(mut p)
             c.required = true
             conflict_clause(mut p)
-        } else if word(mut p, NullWord) {
+        } else if word(mut p, lex.W_NULL) {
             conflict_clause(mut p)
-        } else if word(mut p, Check) {
+        } else if word(mut p, lex.W_CHECK) {
             skip_group(mut p)?
-        } else if word(mut p, DefaultWord) {
-            let t = peek(p)
-            c.default = if mark(mut p, OpenParen) {
+        } else if word(mut p, lex.W_DEFAULT) {
+            let t = p.t0
+            let ts = t.meta & 0xff
+            c.default = if mark(mut p, lex.M_OPEN_PAREN) {
                 let e = expression(mut p)?
-                expect(mut p, CloseParen)?
+                expect(mut p, lex.M_CLOSE_PAREN)?
                 e
-            } else if t.sort == Quoted || (t.sort == Name && t.word != NullWord) {
+            } else if ts == lex.SORT_QUOTED
+                || (ts == lex.SORT_NAME && (t.meta >> 8) != lex.W_NULL) {
                 advance(mut p)
                 let s = unquoted(mut p, t)
                 let b = ast.span(p.tree, s)
-                if t.sort == Name && (ast.same_name(b, b"true") || ast.same_name(b, b"false")) {
+                if ts == lex.SORT_NAME
+                    && (ast.same_name(b, b"true") || ast.same_name(b, b"false")) {
                     let value: i64 = if s.len == 4 {
                         1
                     } else {
@@ -1798,22 +1796,22 @@ fn column(mut p: Parser, mut d: Definition) -> Result[(), pager.Fault] {
             } else {
                 operand(mut p)?
             }
-            if p.number.at >= t.at {
-                let digits = numeral(p, p.number)
+            if (p.number_span & 0xffff_ffff) >= (t.span & 0xffff_ffff) {
+                let digits = numeral(p, p.number_span)
                 c.numeral = ast.Span(at: ast.size(p.tree.text), len: ast.size(digits))
                 list.append(mut p.tree.text, digits)
             }
-        } else if word(mut p, CollateWord) {
+        } else if word(mut p, lex.W_COLLATE) {
             c.collation = collation(mut p)?
-        } else if is_word(p, References) {
+        } else if is_word(p, lex.W_REFERENCES) {
             references(mut p)?
-        } else if word(mut p, Generated) {
-            expect_word(mut p, Always)?
+        } else if word(mut p, lex.W_GENERATED) {
+            expect_word(mut p, lex.W_ALWAYS)?
             c.generated = true
-        } else if word(mut p, As) {
+        } else if word(mut p, lex.W_AS) {
             c.generated = true
             skip_group(mut p)?
-            let _ = word(mut p, Stored) || word(mut p, Virtual)
+            let _ = word(mut p, lex.W_STORED) || word(mut p, lex.W_VIRTUAL)
         } else {
             break
         }

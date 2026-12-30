@@ -280,20 +280,41 @@ pub fn name(t: Tree, id: u32) -> View[Bytes] in t noalloc {
 }
 
 pub fn same_name(a: Bytes, b: Bytes) -> bool noalloc {
-    if list.len(a) != list.len(b) {
+    let n = list.len(a)
+    if n != list.len(b) {
         return false
     }
     // Names of one table that are equally long often differ only at the end.
-    let n = list.len(a)
-    if n > 0 && (a[n - 1] ^ b[n - 1]) & 0xdf != 0 {
+    if n > 0 && ((a[n - 1] ^ b[n - 1]) & 0xdf) != 0 {
         return false
     }
-    for i in 0 .. list.len(a) {
-        if record.fold(a[i]) != record.fold(b[i]) {
-            return false
+    for i in 0 .. n {
+        let x = a[i]
+        let y = b[i]
+        if x != y {
+            if (x ^ y) != 32 {
+                return false
+            }
+            let low = x | 32
+            if low < b'a' || low > b'z' {
+                return false
+            }
         }
     }
     true
+}
+
+pub fn hash_name(b: Bytes) -> u32 noalloc {
+    let mut h: u32 = 2166136261
+    for x in b {
+        let low: u8 = if x >= b'A' && x <= b'Z' {
+            x | 32
+        } else {
+            x
+        }
+        h = int.wrapping_mul(h ^ int.widen(low), 16777619)
+    }
+    h
 }
 
 pub fn links(mut t: Tree, ids: List[u32]) -> u32 {

@@ -11,53 +11,107 @@ type Scope {
     hoisted: u32
 }
 
+const EMPTY_SCOPE: Scope = Scope(
+    from_at: 0,
+    from_len: 0,
+    items_at: 0,
+    items_len: 0,
+    aliases: false,
+    filtering: false,
+    plain: false,
+    hoisted: 0,
+)
+
 type Resolver {
-    scopes: List[Scope],
+    scopes_fast: Inline[Scope, 4],
+    scopes_len: u64,
+    scopes_extra: List[Scope],
     ctes: List[u32],
-    depth: u32
+    depth: u32,
+    max_depth: u32
+}
+
+fn resolver_new(depth: u32) -> Resolver {
+    Resolver(
+        scopes_fast: [EMPTY_SCOPE, EMPTY_SCOPE, EMPTY_SCOPE, EMPTY_SCOPE],
+        scopes_len: 0,
+        scopes_extra: list.new(),
+        ctes: list.new(),
+        depth: depth,
+        max_depth: depth,
+    )
+}
+
+fn scope_get(r: Resolver, i: u64) -> Scope noalloc {
+    if i < 4 {
+        r.scopes_fast[i]
+    } else {
+        r.scopes_extra[i - 4]
+    }
+}
+
+fn scope_set(mut r: Resolver, i: u64, sc: Scope) noalloc {
+    if i < 4 {
+        r.scopes_fast[i] = sc
+    } else {
+        r.scopes_extra[i - 4] = sc
+    }
+}
+
+fn push_scope(mut r: Resolver, sc: Scope) {
+    let n = r.scopes_len
+    if n < 4 {
+        r.scopes_fast[n] = sc
+    } else {
+        list.push(mut r.scopes_extra, sc)
+    }
+    r.scopes_len = n + 1
+}
+
+fn pop_scope(mut r: Resolver) -> Scope noalloc {
+    let n = r.scopes_len - 1
+    r.scopes_len = n
+    if n < 4 {
+        r.scopes_fast[n]
+    } else {
+        option.unwrap_or(list.pop(mut r.scopes_extra), EMPTY_SCOPE)
+    }
 }
 
 const DEEPEST: u32 = 100
 
 pub fn columns(t: ast.Tree, s: schema.Schema, source: u32) -> u32 noalloc {
-    let x = t.sources[int.widen(source)]
-    if x.table == ast.NONE {
-        x.outputs_len
+    let tid = t.sources[int.widen(source)].table
+    if tid == ast.NONE {
+        t.sources[int.widen(source)].outputs_len
     } else {
-        schema.table(s, x.table).columns_len
+        s.tables[int.widen(tid)].columns_len
     }
 }
 
 fn named(t: ast.Tree, s: schema.Schema, source: u32, column: u32) -> Bytes {
-    let x = t.sources[int.widen(source)]
+    let tid = t.sources[int.widen(source)].table
     let mut out: Bytes = list.new()
-    if x.table == ast.NONE {
-        list.append(mut out, ast.name(t, t.outputs[int.widen(x.outputs_at + column)].name))
+    if tid == ast.NONE {
+        let base = t.sources[int.widen(source)].outputs_at
+        list.append(mut out, ast.name(t, t.outputs[int.widen(base + column)].name))
     } else {
-        list.append(
-            mut out,
-            schema.text(s, schema.column(s, schema.table(s, x.table), column).name),
-        )
+        let base = s.tables[int.widen(tid)].columns_at
+        list.append(mut out, schema.text(s, s.columns[int.widen(base + column)].name))
     }
     out
 }
 
-fn is_named(t: ast.Tree, s: schema.Schema, source: u32, column: u32, name: Bytes) -> bool noalloc {
-    let x = t.sources[int.widen(source)]
-    if x.table == ast.NONE {
-        let o = t.outputs[int.widen(x.outputs_at + column)]
-        return o.seen != Key && ast.same_name(ast.name(t, o.name), name)
-    }
-    ast.same_name(schema.text(s, schema.column(s, schema.table(s, x.table), column).name), name)
-}
-
 fn find_column(t: ast.Tree, s: schema.Schema, source: u32, name: Bytes) -> u32 noalloc {
-    let x = t.sources[int.widen(source)]
-    if x.table != ast.NONE {
-        return option.unwrap_or(schema.find_column(s, schema.table(s, x.table), name), ast.NONE)
+    let tid = t.sources[int.widen(source)].table
+    if tid != ast.NONE {
+        return option.unwrap_or(schema.find_column(s, tid, name), ast.NONE)
     }
-    for i in 0u32 .. columns(t, s, source) {
-        if is_named(t, s, source, i, name) {
+    let base = t.sources[int.widen(source)].outputs_at
+    let len = t.sources[int.widen(source)].outputs_len
+    for i in 0u32 .. len {
+        let o = t.outputs[int.widen(base + i)]
+        if o.seen != Key && ast.same_name(ast.name(t, o.name), name) {
             return i
         }
     }
@@ -65,8 +119,8 @@ fn find_column(t: ast.Tree, s: schema.Schema, source: u32, name: Bytes) -> u32 n
 }
 
 pub fn has_rowid(t: ast.Tree, s: schema.Schema, source: u32) -> bool noalloc {
-    let x = t.sources[int.widen(source)]
-    x.table != ast.NONE && schema.table(s, x.table).primary == ast.NONE
+    let tid = t.sources[int.widen(source)].table
+    tid != ast.NONE && s.tables[int.widen(tid)].primary == ast.NONE
 }
 
 fn answers(t: ast.Tree, s: schema.Schema, source: u32, table: u32) -> bool noalloc {
@@ -113,14 +167,17 @@ fn seek(
     table: u32,
     name: Bytes,
 ) -> (u32, u32, bool) noalloc {
-    if is_nested(t, source) {
-        let x = t.sources[int.widen(source)]
+    let si: u64 = int.widen(source)
+    let x_select = t.sources[si].select
+    if x_select != ast.NONE && t.cores[int.widen(t.selects[int.widen(x_select)].cores_at)].nested {
         let mut column = ast.NONE
         let mut count: u32 = 0
         let mut key = ast.NONE
         let mut keys: u32 = 0
-        for i in 0u32 .. x.outputs_len {
-            let o = t.outputs[int.widen(x.outputs_at + i)]
+        let out_at = t.sources[si].outputs_at
+        let out_len = t.sources[si].outputs_len
+        for i in 0u32 .. out_len {
+            let o = t.outputs[int.widen(out_at + i)]
             if o.seen == Key {
                 if belongs(t, o, table) {
                     key = i
@@ -143,18 +200,42 @@ fn seek(
             return (key, keys, true)
         }
     }
-    if !answers(t, s, source, table) {
-        return (ast.NONE, 0, false)
+    if table != ast.NONE {
+        let wanted = ast.name(t, table)
+        let x_alias = t.sources[si].alias
+        if x_alias != ast.NONE {
+            if !ast.same_name(ast.name(t, x_alias), wanted) {
+                return (ast.NONE, 0, false)
+            }
+        } else {
+            let x_name = t.sources[si].name
+            if x_name == ast.NONE || !ast.same_name(ast.name(t, x_name), wanted) {
+                return (ast.NONE, 0, false)
+            }
+        }
     }
-    let c = find_column(t, s, source, name)
-    if c != ast.NONE {
-        return (c, 1, false)
+    let x_table = t.sources[si].table
+    if x_table != ast.NONE {
+        match schema.find_column(s, x_table, name) {
+            Some(c) => return (c, 1, false),
+            None => {
+                return if s.tables[int.widen(x_table)].primary == ast.NONE {
+                    (schema.ROWID, 1, true)
+                } else {
+                    (ast.NONE, 0, false)
+                }
+            },
+        }
     }
-    if has_rowid(t, s, source) {
-        (schema.ROWID, 1, true)
-    } else {
-        (ast.NONE, 0, false)
+    let out_at = t.sources[si].outputs_at
+    let out_len = t.sources[si].outputs_len
+    for i in 0u32 .. out_len {
+        let o = t.outputs[int.widen(out_at + i)]
+        if o.seen != Key && ast.same_name(ast.name(t, o.name), name) {
+            return (i, 1, false)
+        }
     }
+    (ast.NONE, 0, false)
 }
 
 fn look_up(
@@ -165,11 +246,43 @@ fn look_up(
     id: u32,
     quoted: bool,
 ) -> Result[Option[ast.Node], pager.Fault] noalloc {
-    let name = ast.name(t, id)
-    let mut level = list.len(r.scopes)
+    let ns = t.names[int.widen(id)]
+    let name = list.slice(t.text, int.widen(ns.at), int.widen(ns.at + ns.len))
+    let mut level = r.scopes_len
     while level > 0 {
         level -= 1
-        let scope = r.scopes[level]
+        let scope = scope_get(r, level)
+        if scope.from_len == 1 && table == ast.NONE {
+            let source = scope.from_at
+            let si: u64 = int.widen(source)
+            let tid = t.sources[si].table
+            if tid != ast.NONE && t.sources[si].select == ast.NONE {
+                match schema.find_column(s, tid, name) {
+                    Some(c) => {
+                        let col = if s.tables[int.widen(tid)].rowid == c {
+                            schema.ROWID
+                        } else {
+                            c
+                        }
+                        return Ok(Some(Column(source: source, column: col)))
+                    },
+                    None => {
+                        if s.tables[int.widen(tid)].primary == ast.NONE && is_rowid(name) {
+                            return Ok(Some(Column(source: source, column: schema.ROWID)))
+                        }
+                    },
+                }
+                if scope.aliases {
+                    for i in 0u32 .. scope.items_len {
+                        let item = t.items[int.widen(scope.items_at + i)]
+                        if item.alias != ast.NONE && ast.same_name(ast.name(t, item.alias), name) {
+                            return Ok(Some(ast.node(t, item.expr)))
+                        }
+                    }
+                }
+                continue
+            }
+        }
         let mut count: u32 = 0
         let mut tables: u32 = 0
         let mut at = ast.NONE
@@ -195,8 +308,8 @@ fn look_up(
             return Error(Schema)
         }
         if count == 1 {
-            let x = t.sources[int.widen(at)]
-            if x.table != ast.NONE && schema.table(s, x.table).rowid == column {
+            let tid = t.sources[int.widen(at)].table
+            if tid != ast.NONE && s.tables[int.widen(tid)].rowid == column {
                 column = schema.ROWID
             }
             return Ok(Some(Column(source: at, column: column)))
@@ -225,54 +338,88 @@ fn look_up(
     Ok(None)
 }
 
-fn function_of(name: Bytes, args: u32, star: bool) -> Option[ast.Function] {
-    let mut lower: Bytes = list.new()
-    for b in name {
-        list.push(mut lower, record.fold(b))
-    }
+fn function_of(name: Bytes, args: u32, star: bool) -> Option[ast.Function] noalloc {
     if star {
-        return if list.compare_bytes(lower, b"count") == Equal {
+        return if ast.same_name(name, b"count") {
             Some(Count)
         } else {
             None
         }
     }
-    let (f, least, most): (ast.Function, u32, u32) = match lower {
-        b"count" => (Count, 0, 1),
-        b"sum" => (Sum, 1, 1),
-        b"total" => (Total, 1, 1),
-        b"avg" => (Avg, 1, 1),
-        b"min" => (Min, 1, 99),
-        b"max" => (Max, 1, 99),
-        b"group_concat" | b"string_agg" => (GroupConcat, 1, 2),
-        b"coalesce" => (Coalesce, 2, 99),
-        b"ifnull" => (IfNull, 2, 2),
-        b"nullif" => (NullIf, 2, 2),
-        b"iif" | b"if" => (Iif, 2, 99),
-        b"abs" => (Abs, 1, 1),
-        b"length" => (Length, 1, 1),
-        b"octet_length" => (OctetLength, 1, 1),
-        b"substr" | b"substring" => (Substr, 2, 3),
-        b"lower" => (Lower, 1, 1),
-        b"upper" => (Upper, 1, 1),
-        b"like" => (Like, 2, 3),
-        b"glob" => (Glob, 2, 2),
-        b"typeof" => (TypeOf, 1, 1),
-        b"round" => (Round, 1, 2),
-        b"printf" | b"format" => (Printf, 0, 99),
-        b"instr" => (Instr, 2, 2),
-        b"trim" => (Trim, 1, 2),
-        b"ltrim" => (LeftTrim, 1, 2),
-        b"rtrim" => (RightTrim, 1, 2),
-        b"replace" => (Replace, 3, 3),
-        b"hex" => (Hex, 1, 1),
-        b"quote" => (Quote, 1, 1),
-        b"unicode" => (Unicode, 1, 1),
-        b"char" => (Char, 0, 99),
-        b"sign" => (Sign, 1, 1),
-        b"likely" | b"unlikely" => (Likely, 1, 1),
-        b"likelihood" => (Likely, 2, 2),
-        _ => return None,
+    let n = list.len(name)
+    if n < 2 || n > 12 {
+        return None
+    }
+    let (f, least, most): (ast.Function, u32, u32) = if n <= 8 {
+        let mut w: u64 = 0
+        for b in name {
+            if b == 0 {
+                return None
+            }
+            w = (w << 8) | int.widen(record.fold(b))
+        }
+        match w {
+            0x6966 => (Iif, 2, 99),
+            0x616273 => (Abs, 1, 1),
+            0x617667 => (Avg, 1, 1),
+            0x686578 => (Hex, 1, 1),
+            0x696966 => (Iif, 2, 99),
+            0x6d6178 => (Max, 1, 99),
+            0x6d696e => (Min, 1, 99),
+            0x73756d => (Sum, 1, 1),
+            0x63686172 => (Char, 0, 99),
+            0x676c6f62 => (Glob, 2, 2),
+            0x6c696b65 => (Like, 2, 3),
+            0x7369676e => (Sign, 1, 1),
+            0x7472696d => (Trim, 1, 2),
+            0x636f756e74 => (Count, 0, 1),
+            0x696e737472 => (Instr, 2, 2),
+            0x6c6f776572 => (Lower, 1, 1),
+            0x6c7472696d => (LeftTrim, 1, 2),
+            0x71756f7465 => (Quote, 1, 1),
+            0x726f756e64 => (Round, 1, 2),
+            0x727472696d => (RightTrim, 1, 2),
+            0x746f74616c => (Total, 1, 1),
+            0x7570706572 => (Upper, 1, 1),
+            0x666f726d6174 => (Printf, 0, 99),
+            0x69666e756c6c => (IfNull, 2, 2),
+            0x6c656e677468 => (Length, 1, 1),
+            0x6c696b656c79 => (Likely, 1, 1),
+            0x6e756c6c6966 => (NullIf, 2, 2),
+            0x7072696e7466 => (Printf, 0, 99),
+            0x737562737472 => (Substr, 2, 3),
+            0x747970656f66 => (TypeOf, 1, 1),
+            0x7265706c616365 => (Replace, 3, 3),
+            0x756e69636f6465 => (Unicode, 1, 1),
+            0x636f616c65736365 => (Coalesce, 2, 99),
+            0x756e6c696b656c79 => (Likely, 1, 1),
+            _ => return None,
+        }
+    } else {
+        let mut w1: u64 = 0
+        for i in 0u64 .. 8 {
+            let b = name[i]
+            if b == 0 {
+                return None
+            }
+            w1 = (w1 << 8) | int.widen(record.fold(b))
+        }
+        let mut w2: u64 = 0
+        for i in 8u64 .. n {
+            let b = name[i]
+            if b == 0 {
+                return None
+            }
+            w2 = (w2 << 8) | int.widen(record.fold(b))
+        }
+        match w1 {
+            0x67726f75705f636f => if w2 == 0x6e636174 { (GroupConcat, 1, 2) } else { return None },
+            0x6c696b656c69686f => if w2 == 0x6f64 { (Likely, 2, 2) } else { return None },
+            0x6f637465745f6c65 => if w2 == 0x6e677468 { (OctetLength, 1, 1) } else { return None },
+            0x737472696e675f61 => if w2 == 0x6767 { (GroupConcat, 1, 2) } else { return None },
+            0x737562737472696e => if w2 == 0x67 { (Substr, 2, 3) } else { return None },
+            _ => return None,
+        }
     }
     if args < least || args > most {
         None
@@ -291,8 +438,8 @@ pub fn is_aggregate(c: ast.Call) -> bool noalloc {
 }
 
 fn filtering(r: Resolver) -> bool noalloc {
-    for x in r.scopes {
-        if !x.filtering {
+    for i in 0 .. r.scopes_len {
+        if !scope_get(r, i).filtering {
             return false
         }
     }
@@ -306,12 +453,12 @@ pub fn nullable(t: ast.Tree, s: schema.Schema, id: u32) -> bool noalloc {
     }
     let n = ast.node(t, at)
     if let Column(source, column) = n {
-        let x = t.sources[int.widen(source)]
-        if x.table == ast.NONE || x.join == Left {
+        let tid = t.sources[int.widen(source)].table
+        if tid == ast.NONE || t.sources[int.widen(source)].join == Left {
             return true
         }
         return column != schema.ROWID
-            && !schema.column(s, schema.table(s, x.table), column).required
+            && !s.columns[int.widen(s.tables[int.widen(tid)].columns_at + column)].required
     }
     if let Int(value: _) | Real(value: _) | Text(at: _, len: _) | Blob(at: _, len: _) = n {
         false
@@ -364,7 +511,7 @@ fn expression(
         Name(table, name, quoted) => {
             match look_up(t, s, r, table, name, quoted)? {
                 Some(n) => {
-                    ast.put(mut t, id, n)
+                    t.nodes[int.widen(id)] = n
                     if let Column(source: _, column: _) = n {
                         return Ok(())
                     }
@@ -452,11 +599,13 @@ fn expression(
                     return Error(Misuse)
                 }
                 match owner(t, r, id) {
-                    Some((level, source)) if level + 1 < list.len(r.scopes) => {
-                        if r.scopes[list.len(r.scopes) - 1].plain {
+                    Some((level, source)) if level + 1 < r.scopes_len => {
+                        if scope_get(r, r.scopes_len - 1).plain {
                             return Error(Misuse)
                         }
-                        r.scopes[level].hoisted += 1
+                        let mut sc = scope_get(r, level)
+                        sc.hoisted += 1
+                        scope_set(mut r, level, sc)
                         let mark = ast.add(mut t, Column(source: source, column: 0))
                         t.calls[int.widen(call)].owner = mark
                     },
@@ -501,18 +650,22 @@ fn many(
 
 // Sets whether an aggregate may not stand here, and returns what was set before.
 fn closed(mut r: Resolver, now: bool) -> bool noalloc {
-    let n = list.len(r.scopes)
+    let n = r.scopes_len
     if n == 0 {
         return false
     }
-    core.replace(mut r.scopes[n - 1].plain, now)
+    let mut sc = scope_get(r, n - 1)
+    let was = sc.plain
+    sc.plain = now
+    scope_set(mut r, n - 1, sc)
+    was
 }
 
 fn hoisted(r: Resolver) -> u32 noalloc {
-    if list.is_empty(r.scopes) {
+    if r.scopes_len == 0 {
         0
     } else {
-        r.scopes[list.len(r.scopes) - 1].hoisted
+        scope_get(r, r.scopes_len - 1).hoisted
     }
 }
 
@@ -526,8 +679,8 @@ fn owner(t: ast.Tree, r: Resolver, id: u32) -> Option[(u64, u32)] {
             continue
         }
         if let Column(source, column: _) = ast.node(t, e) {
-            for level in 0 .. list.len(r.scopes) {
-                let x = r.scopes[level]
+            for level in 0 .. r.scopes_len {
+                let x = scope_get(r, level)
                 if source >= x.from_at && source < x.from_at + x.from_len {
                     match found {
                         Some((deepest, _)) if deepest >= level => {},
@@ -663,11 +816,12 @@ pub fn column_affinity(t: ast.Tree, s: schema.Schema, source: u32, column: u32) 
     if column >= schema.PRESENT {
         return parse.AS_INTEGER
     }
-    let x = t.sources[int.widen(source)]
-    if x.table == ast.NONE {
-        return t.outputs[int.widen(x.outputs_at + column)].affinity
+    let tid = t.sources[int.widen(source)].table
+    if tid == ast.NONE {
+        let base = t.sources[int.widen(source)].outputs_at
+        return t.outputs[int.widen(base + column)].affinity
     }
-    schema.column(s, schema.table(s, x.table), column).affinity
+    s.columns[int.widen(s.tables[int.widen(tid)].columns_at + column)].affinity
 }
 
 pub fn explicit(t: ast.Tree, id: u32) -> bool noalloc {
@@ -787,11 +941,12 @@ pub fn column_collation(t: ast.Tree, s: schema.Schema, source: u32, column: u32)
     if column >= schema.PRESENT {
         return ast.NONE
     }
-    let x = t.sources[int.widen(source)]
-    if x.table == ast.NONE {
-        return t.outputs[int.widen(x.outputs_at + column)].collation
+    let tid = t.sources[int.widen(source)].table
+    if tid == ast.NONE {
+        let base = t.sources[int.widen(source)].outputs_at
+        return t.outputs[int.widen(base + column)].collation
     }
-    schema.column(s, schema.table(s, x.table), column).collation
+    s.columns[int.widen(s.tables[int.widen(tid)].columns_at + column)].collation
 }
 
 pub fn pair_collation(t: ast.Tree, s: schema.Schema, a: u32, b: u32) -> u32 noalloc {
@@ -839,6 +994,9 @@ pub fn select(
     id: u32,
 ) -> Result[(), pager.Fault] {
     r.depth += 1
+    if r.depth > r.max_depth {
+        r.max_depth = r.depth
+    }
     if r.depth > DEEPEST {
         return Error(TooBig)
     }
@@ -880,21 +1038,20 @@ pub fn select(
         t.selects[int.widen(id)] = joined
         compound_order(mut t, s, mut r, joined)?
     }
-    let outside = list.len(r.scopes)
+    let outside = r.scopes_len
     let mut hidden: List[Scope] = list.new()
-    while list.len(r.scopes) > 0 {
-        match list.pop(mut r.scopes) {
-            Some(x) => list.push(mut hidden, x),
-            None => break,
+    if q.limit != ast.NONE || q.offset != ast.NONE {
+        while r.scopes_len > 0 {
+            list.push(mut hidden, pop_scope(mut r))
         }
-    }
-    let mut none: u32 = 0
-    expression(mut t, s, mut r, q.limit, mut none)?
-    expression(mut t, s, mut r, q.offset, mut none)?
-    while list.len(r.scopes) < outside {
-        match list.pop(mut hidden) {
-            Some(x) => list.push(mut r.scopes, x),
-            None => break,
+        let mut none: u32 = 0
+        expression(mut t, s, mut r, q.limit, mut none)?
+        expression(mut t, s, mut r, q.offset, mut none)?
+        while r.scopes_len < outside {
+            match list.pop(mut hidden) {
+                Some(x) => push_scope(mut r, x),
+                None => break,
+            }
         }
     }
     list.truncate(mut r.ctes, known)
@@ -925,14 +1082,14 @@ fn compound_order(
                 let c = t.cores[int.widen(q.cores_at + i)]
                 position = alias_position(t, c, inner)
                 if position == 0 {
-                    list.push(mut r.scopes, scope(c, false))
+                    push_scope(mut r, scope(c, false))
                     let trial = duplicate(mut t, inner)
                     let mut none: u32 = 0
                     let good = match expression(mut t, s, mut r, trial, mut none) {
                         Ok(_) => true,
                         Error(_) => false,
                     }
-                    let _ = list.pop(mut r.scopes)
+                    let _ = pop_scope(mut r)
                     if good {
                         position = matching_item(t, c, trial)
                     }
@@ -1281,30 +1438,34 @@ fn core(
         join_columns(mut t, s, c.from_at, i)?
     }
     expand(mut t, s, mut c)?
-    list.push(mut r.scopes, scope(c, false))
+    push_scope(mut r, scope(c, false))
     let mut aggregates: u32 = 0
     for i in 0u32 .. c.items_len {
         let e = t.items[int.widen(c.items_at + i)].expr
         expression(mut t, s, mut r, e, mut aggregates)?
     }
-    let top = list.len(r.scopes) - 1
+    let top = r.scopes_len - 1
     // Only the result list and GROUP BY make a query an aggregate one.
-    c.aggregate = aggregates > 0 || r.scopes[top].hoisted > 0 || c.group_len > 0
+    let mut top_sc = scope_get(r, top)
+    c.aggregate = aggregates > 0 || top_sc.hoisted > 0 || c.group_len > 0
     if c.having != ast.NONE && !c.aggregate {
         return Error(Misuse)
     }
-    r.scopes[top].aliases = true
-    r.scopes[top].filtering = true
-    r.scopes[top].plain = !c.aggregate
+    top_sc.aliases = true
+    top_sc.filtering = true
+    top_sc.plain = !c.aggregate
+    scope_set(mut r, top, top_sc)
     let mut none: u32 = 0
-    let before = r.scopes[top].hoisted
+    let before = top_sc.hoisted
     for i in 0u32 .. c.from_len {
         let on = t.sources[int.widen(c.from_at + i)].on
         expression(mut t, s, mut r, on, mut none)?
     }
     expression(mut t, s, mut r, c.filter, mut none)?
-    r.scopes[top].filtering = false
-    r.scopes[top].plain = false
+    top_sc = scope_get(r, top)
+    top_sc.filtering = false
+    top_sc.plain = false
+    scope_set(mut r, top, top_sc)
     if none > 0 {
         return Error(Misuse)
     }
@@ -1323,7 +1484,7 @@ fn core(
         }
         none += count_aggregates(t, ast.link(t, c.group_at, i))
     }
-    if none > 0 || r.scopes[top].hoisted != before {
+    if none > 0 || scope_get(r, top).hoisted != before {
         return Error(Misuse)
     }
     expression(mut t, s, mut r, c.having, mut aggregates)?
@@ -1337,10 +1498,10 @@ fn core(
             t.terms[slot].item = item
         }
     }
-    if !c.aggregate && (aggregates > 0 || r.scopes[top].hoisted > 0) {
+    if !c.aggregate && (aggregates > 0 || scope_get(r, top).hoisted > 0) {
         return Error(Misuse)
     }
-    let _ = list.pop(mut r.scopes)
+    let _ = pop_scope(mut r)
     t.cores[place] = c
     Ok(())
 }
@@ -1449,7 +1610,7 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
             t.ctes[int.widen(found)].uses += 1
             let mut sql: Bytes = list.new()
             list.append(mut sql, ast.span(t, cte.body))
-            inner = embedded(mut t, sql, false)?.0
+            inner = embedded(mut t, take sql, false)?.0
             given_at = cte.columns_at
             given_len = cte.columns_len
             let mut hidden: List[u32] = list.new()
@@ -1474,26 +1635,46 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
             let Some(table) = schema.find(s, ast.name(t, x.name)) else {
                 return Error(Unknown(at: 0))
             }
-            let found_table = schema.table(s, table)
-            if !found_table.supported {
+            let tid: u64 = int.widen(table)
+            if !s.tables[tid].supported {
                 return Error(Unsupported(Statement))
             }
-            if !found_table.is_view {
+            if !s.tables[tid].is_view {
                 t.sources[at].table = table
                 if x.index < ast.UNINDEXED {
-                    t.sources[at].index = find_index(s, found_table, ast.name(t, x.index))?
+                    t.sources[at].index = find_index(s, table, ast.name(t, x.index))?
                 }
                 return Ok(())
             }
             t.sources[at].view = table
+            let view_id = s.tables[tid].view
+            if view_id != ast.NONE {
+                let v = s.views[int.widen(view_id)]
+                if v.resolved {
+                    if r.depth + v.depth > DEEPEST {
+                        return Error(TooBig)
+                    }
+                    if r.depth + v.depth > r.max_depth {
+                        r.max_depth = r.depth + v.depth
+                    }
+                    let (body, out_at, out_len) = splice_view(mut t, v)
+                    t.sources[at].select = body
+                    t.sources[at].outputs_at = out_at
+                    t.sources[at].outputs_len = out_len
+                    return Ok(())
+                }
+            }
             let mut sql: Bytes = list.new()
-            list.append(mut sql, schema.text(s, found_table.sql))
-            let (body, names_at, names_len) = embedded(mut t, sql, true)?
+            list.append(mut sql, schema.text(s, s.tables[tid].sql))
+            let (body, names_at, names_len) = embedded(mut t, take sql, true)?
             inner = body
             given_at = names_at
             given_len = names_len
-            let mut fresh = Resolver(scopes: list.new(), ctes: list.new(), depth: r.depth)
+            let mut fresh = resolver_new(r.depth)
             select(mut t, s, mut fresh, inner)?
+            if fresh.max_depth > r.max_depth {
+                r.max_depth = fresh.max_depth
+            }
         }
         t.sources[at].select = inner
     } else {
@@ -1502,9 +1683,13 @@ fn source(mut t: ast.Tree, s: schema.Schema, mut r: Resolver, id: u32) -> Result
     outputs(mut t, s, id, inner, given_at, given_len)
 }
 
-fn embedded(mut t: ast.Tree, sql: Bytes, is_view: bool) -> Result[(u32, u32, u32), pager.Fault] {
+fn embedded(
+    mut t: ast.Tree,
+    take sql: Bytes,
+    is_view: bool,
+) -> Result[(u32, u32, u32), pager.Fault] {
     let held = core.replace(mut t, ast.tree())
-    let mut p = parse.parser(sql, take held)
+    let mut p = parse.parser(take sql, take held)
     if is_view {
         let made = parse.create(mut p)
         t = core.replace(mut p.tree, ast.tree())
@@ -1621,14 +1806,13 @@ pub fn item_expr(t: ast.Tree, q: ast.Select, core: u32, i: u32) -> u32 noalloc {
     t.items[int.widen(t.cores[int.widen(q.cores_at + core)].items_at + i)].expr
 }
 
-pub fn outputs(
+fn build_outputs(
     mut t: ast.Tree,
     s: schema.Schema,
-    id: u32,
     inner: u32,
     given_at: u32,
     given_len: u32,
-) -> Result[(), pager.Fault] {
+) -> Result[(u32, u32), pager.Fault] {
     let q = t.selects[int.widen(inner)]
     let c = t.cores[int.widen(q.cores_at)]
     if given_len != 0 && given_len != c.items_len {
@@ -1669,23 +1853,342 @@ pub fn outputs(
             ),
         )
     }
+    Ok((at, c.items_len))
+}
+
+pub fn outputs(
+    mut t: ast.Tree,
+    s: schema.Schema,
+    id: u32,
+    inner: u32,
+    given_at: u32,
+    given_len: u32,
+) -> Result[(), pager.Fault] {
+    let (at, len) = build_outputs(mut t, s, inner, given_at, given_len)?
     t.sources[int.widen(id)].outputs_at = at
-    t.sources[int.widen(id)].outputs_len = c.items_len
+    t.sources[int.widen(id)].outputs_len = len
     Ok(())
+}
+
+fn shift(id: u32, delta: u32) -> u32 noalloc {
+    if id == ast.NONE {
+        ast.NONE
+    } else {
+        id + delta
+    }
+}
+
+fn copy_links(mut t: ast.Tree, src: List[u32], at: u32, len: u32, delta: u32) -> u32 {
+    if len == 0 {
+        return 0
+    }
+    let dst = ast.size(t.links)
+    for i in 0u32 .. len {
+        let x = src[int.widen(at + i)]
+        list.push(mut t.links, shift(x, delta))
+    }
+    dst
+}
+
+fn splice_view(mut t: ast.Tree, v: schema.SavedView) -> (u32, u32, u32) {
+    let d_text = ast.size(t.text)
+    let d_name = ast.size(t.names)
+    let d_node = ast.size(t.nodes)
+    let d_call = ast.size(t.calls)
+    let d_term = ast.size(t.terms)
+    let d_item = ast.size(t.items)
+    let d_out = ast.size(t.outputs)
+    let d_src = ast.size(t.sources)
+    let d_core = ast.size(t.cores)
+    let d_sel = ast.size(t.selects)
+    let d_cte = ast.size(t.ctes)
+    list.append(mut t.text, v.tree.text)
+    list.reserve(mut t.names, list.len(t.names) + list.len(v.tree.names))
+    for sp in v.tree.names {
+        list.push(
+            mut t.names,
+            if sp.len == ast.NONE {
+                ast.NOWHERE
+            } else {
+                ast.Span(at: sp.at + d_text, len: sp.len)
+            },
+        )
+    }
+    list.reserve(mut t.nodes, list.len(t.nodes) + list.len(v.tree.nodes))
+    for n in v.tree.nodes {
+        let moved: ast.Node = match n {
+            Null | Int(..) | Real(..) | Param(..) => n,
+            Text(at, len) => Text(at: at + d_text, len: len),
+            Blob(at, len) => Blob(at: at + d_text, len: len),
+            Name(table, name, quoted) => {
+                Name(table: shift(table, d_name), name: shift(name, d_name), quoted: quoted)
+            },
+            Star(table) => Star(table: shift(table, d_name)),
+            Column(source, column) => Column(source: shift(source, d_src), column: column),
+            Unary(op, a) => Unary(op: op, a: shift(a, d_node)),
+            Binary(op, a, b) => Binary(op: op, a: shift(a, d_node), b: shift(b, d_node)),
+            Between(a, low, high) => Between(
+                a: shift(a, d_node),
+                low: shift(low, d_node),
+                high: shift(high, d_node),
+            ),
+            InList(a, at, len) => InList(
+                a: shift(a, d_node),
+                at: copy_links(mut t, v.tree.links, at, len, d_node),
+                len: len,
+            ),
+            InSelect(a, select) => InSelect(a: shift(a, d_node), select: shift(select, d_sel)),
+            Exists(select) => Exists(select: shift(select, d_sel)),
+            Scalar(select) => Scalar(select: shift(select, d_sel)),
+            Case(base, at, len) => Case(
+                base: shift(base, d_node),
+                at: copy_links(mut t, v.tree.links, at, len, d_node),
+                len: len,
+            ),
+            Call(call) => Call(call: call + d_call),
+            Cast(a, affinity) => Cast(a: shift(a, d_node), affinity: affinity),
+            Collate(a, collation) => Collate(a: shift(a, d_node), collation: collation),
+            Register(at, like) => Register(at: at, like: shift(like, d_node)),
+            Present(mark, a) => Present(mark: shift(mark, d_node), a: shift(a, d_node)),
+            Fixed(a, b) => Fixed(a: shift(a, d_node), b: shift(b, d_node)),
+        }
+        list.push(mut t.nodes, moved)
+    }
+    if !list.is_empty(v.tree.calls) {
+        list.reserve(mut t.calls, list.len(t.calls) + list.len(v.tree.calls))
+        for c in v.tree.calls {
+            list.push(
+                mut t.calls,
+                ast.Call(
+                    name: shift(c.name, d_name),
+                    function: c.function,
+                    at: copy_links(mut t, v.tree.links, c.at, c.len, d_node),
+                    len: c.len,
+                    distinct: c.distinct,
+                    star: c.star,
+                    filter: shift(c.filter, d_node),
+                    owner: shift(c.owner, d_node),
+                ),
+            )
+        }
+    }
+    if !list.is_empty(v.tree.terms) {
+        list.reserve(mut t.terms, list.len(t.terms) + list.len(v.tree.terms))
+        for x in v.tree.terms {
+            list.push(
+                mut t.terms,
+                ast.Term(
+                    expr: shift(x.expr, d_node),
+                    descending: x.descending,
+                    nulls: x.nulls,
+                    item: x.item,
+                ),
+            )
+        }
+    }
+    list.reserve(mut t.items, list.len(t.items) + list.len(v.tree.items))
+    for x in v.tree.items {
+        list.push(
+            mut t.items,
+            ast.Item(
+                expr: shift(x.expr, d_node),
+                alias: shift(x.alias, d_name),
+                label: shift(x.label, d_name),
+                owner: shift(x.owner, d_name),
+                seen: x.seen,
+            ),
+        )
+    }
+    list.reserve(mut t.outputs, list.len(t.outputs) + list.len(v.tree.outputs))
+    for x in v.tree.outputs {
+        list.push(
+            mut t.outputs,
+            ast.Output(
+                name: shift(x.name, d_name),
+                affinity: x.affinity,
+                collation: x.collation,
+                owner: shift(x.owner, d_name),
+                seen: x.seen,
+            ),
+        )
+    }
+    list.reserve(mut t.sources, list.len(t.sources) + list.len(v.tree.sources))
+    for x in v.tree.sources {
+        list.push(
+            mut t.sources,
+            ast.Source(
+                name: shift(x.name, d_name),
+                alias: shift(x.alias, d_name),
+                select: shift(x.select, d_sel),
+                join: x.join,
+                natural: x.natural,
+                on: shift(x.on, d_node),
+                using_at: copy_links(mut t, v.tree.links, x.using_at, x.using_len, d_name),
+                using_len: x.using_len,
+                table: x.table,
+                outputs_at: if x.outputs_len > 0 {
+                    x.outputs_at + d_out
+                } else {
+                    0
+                },
+                outputs_len: x.outputs_len,
+                index: x.index,
+                cte: shift(x.cte, d_cte),
+                view: x.view,
+                qualified: x.qualified,
+                pushed: x.pushed,
+                exists: x.exists,
+                early: shift(x.early, d_node),
+                gathered: x.gathered,
+            ),
+        )
+    }
+    list.reserve(mut t.cores, list.len(t.cores) + list.len(v.tree.cores))
+    for x in v.tree.cores {
+        list.push(
+            mut t.cores,
+            ast.Core(
+                op: x.op,
+                distinct: x.distinct,
+                values: x.values,
+                nested: x.nested,
+                items_at: if x.items_len > 0 {
+                    x.items_at + d_item
+                } else {
+                    0
+                },
+                items_len: x.items_len,
+                from_at: if x.from_len > 0 {
+                    x.from_at + d_src
+                } else {
+                    0
+                },
+                from_len: x.from_len,
+                filter: shift(x.filter, d_node),
+                group_at: copy_links(mut t, v.tree.links, x.group_at, x.group_len, d_node),
+                group_len: x.group_len,
+                having: shift(x.having, d_node),
+                late: shift(x.late, d_node),
+                aggregate: x.aggregate,
+                complex: x.complex,
+            ),
+        )
+    }
+    list.reserve(mut t.selects, list.len(t.selects) + list.len(v.tree.selects))
+    for x in v.tree.selects {
+        list.push(
+            mut t.selects,
+            ast.Select(
+                cores_at: if x.cores_len > 0 {
+                    x.cores_at + d_core
+                } else {
+                    0
+                },
+                cores_len: x.cores_len,
+                order_at: if x.order_len > 0 {
+                    x.order_at + d_term
+                } else {
+                    0
+                },
+                order_len: x.order_len,
+                limit: shift(x.limit, d_node),
+                offset: shift(x.offset, d_node),
+                ctes_at: if x.ctes_len > 0 {
+                    x.ctes_at + d_cte
+                } else {
+                    0
+                },
+                ctes_len: x.ctes_len,
+                collations_at: if x.cores_len > 1 {
+                    copy_links(
+                        mut t,
+                        v.tree.links,
+                        x.collations_at,
+                        v.tree.cores[int.widen(x.cores_at)].items_len,
+                        0,
+                    )
+                } else {
+                    0
+                },
+                lone: x.lone,
+            ),
+        )
+    }
+    if !list.is_empty(v.tree.ctes) {
+        list.reserve(mut t.ctes, list.len(t.ctes) + list.len(v.tree.ctes))
+        for x in v.tree.ctes {
+            list.push(
+                mut t.ctes,
+                ast.Cte(
+                    name: shift(x.name, d_name),
+                    body: if x.body.len == ast.NONE {
+                        ast.NOWHERE
+                    } else {
+                        ast.Span(at: x.body.at + d_text, len: x.body.len)
+                    },
+                    columns_at: copy_links(
+                        mut t,
+                        v.tree.links,
+                        x.columns_at,
+                        x.columns_len,
+                        d_name,
+                    ),
+                    columns_len: x.columns_len,
+                    hint: x.hint,
+                    after: shift(x.after, d_cte),
+                    open: x.open,
+                    select: shift(x.select, d_sel),
+                    uses: x.uses,
+                ),
+            )
+        }
+    }
+    let out_at = if v.outputs_len > 0 {
+        v.outputs_at + d_out
+    } else {
+        0
+    }
+    (v.select + d_sel, out_at, v.outputs_len)
+}
+
+pub fn views(mut s: schema.Schema) {
+    let n = list.len(s.views)
+    for vi in 0 .. n {
+        let sel = s.views[vi].select
+        if sel == ast.NONE {
+            continue
+        }
+        let names_at = s.views[vi].names_at
+        let names_len = s.views[vi].names_len
+        let mut vt = core.replace(mut s.views[vi].tree, ast.tree())
+        if vt.params != 0 {
+            continue
+        }
+        let mut r = resolver_new(0)
+        if let Ok(_) = select(mut vt, s, mut r, sel) {
+            if let Ok((out_at, out_len)) = build_outputs(mut vt, s, sel, names_at, names_len) {
+                s.views[vi].tree = take vt
+                s.views[vi].outputs_at = out_at
+                s.views[vi].outputs_len = out_len
+                s.views[vi].depth = r.max_depth
+                s.views[vi].resolved = true
+            }
+        }
+    }
 }
 
 fn find_index(
     s: schema.Schema,
-    table: schema.Table,
+    table_id: u32,
     name: Bytes,
 ) -> Result[u32, pager.Fault] noalloc {
-    let mut id = table.indexes
+    let mut id = s.tables[int.widen(table_id)].indexes
     while id != ast.NONE {
-        let x = schema.index(s, id)
-        if x.usable && ast.same_name(schema.text(s, x.name), name) {
+        let idx: u64 = int.widen(id)
+        if s.indexes[idx].usable && ast.same_name(schema.text(s, s.indexes[idx].name), name) {
             return Ok(id)
         }
-        id = x.next
+        id = s.indexes[idx].next
     }
     Error(Schema)
 }
@@ -1706,6 +2209,44 @@ fn bare(t: ast.Tree, id: u32) -> u32 noalloc {
     at
 }
 
+pub fn append_output_name(t: ast.Tree, s: schema.Schema, item: ast.Item, mut out: Bytes) {
+    if item.alias != ast.NONE {
+        let sp = t.names[int.widen(item.alias)]
+        list.append(mut out, list.slice(t.text, int.widen(sp.at), int.widen(sp.at + sp.len)))
+        return
+    }
+    let Column(source, column) = ast.node(t, item.expr) else {
+        if item.label == ast.NONE {
+            list.append(mut out, b"?column?")
+        } else {
+            let sp = t.names[int.widen(item.label)]
+            list.append(mut out, list.slice(t.text, int.widen(sp.at), int.widen(sp.at + sp.len)))
+        }
+        return
+    }
+    let tid = t.sources[int.widen(source)].table
+    if column != schema.ROWID {
+        if tid == ast.NONE {
+            let base = t.sources[int.widen(source)].outputs_at
+            let sp = t.names[int.widen(t.outputs[int.widen(base + column)].name)]
+            list.append(mut out, list.slice(t.text, int.widen(sp.at), int.widen(sp.at + sp.len)))
+        } else {
+            let base = s.tables[int.widen(tid)].columns_at
+            let sp = s.columns[int.widen(base + column)].name
+            list.append(mut out, list.slice(s.text, int.widen(sp.at), int.widen(sp.at + sp.len)))
+        }
+        return
+    }
+    let rid = s.tables[int.widen(tid)].rowid
+    if rid == ast.NONE {
+        list.append(mut out, b"rowid")
+    } else {
+        let base = s.tables[int.widen(tid)].columns_at
+        let sp = s.columns[int.widen(base + rid)].name
+        list.append(mut out, list.slice(s.text, int.widen(sp.at), int.widen(sp.at + sp.len)))
+    }
+}
+
 pub fn output_name(mut t: ast.Tree, s: schema.Schema, item: ast.Item) -> u32 {
     if item.alias != ast.NONE {
         return item.alias
@@ -1717,23 +2258,23 @@ pub fn output_name(mut t: ast.Tree, s: schema.Schema, item: ast.Item) -> u32 {
             item.label
         }
     }
+    let tid = t.sources[int.widen(source)].table
     if column != schema.ROWID {
-        let x = t.sources[int.widen(source)]
-        if x.table == ast.NONE {
-            return t.outputs[int.widen(x.outputs_at + column)].name
+        if tid == ast.NONE {
+            let base = t.sources[int.widen(source)].outputs_at
+            return t.outputs[int.widen(base + column)].name
         }
-        return ast.intern(
-            mut t,
-            schema.text(s, schema.column(s, schema.table(s, x.table), column).name),
-        )
+        let base = s.tables[int.widen(tid)].columns_at
+        return ast.intern(mut t, schema.text(s, s.columns[int.widen(base + column)].name))
     }
     let mut b: Bytes = list.new()
     {
-        let table = schema.table(s, t.sources[int.widen(source)].table)
-        if table.rowid == ast.NONE {
+        let rid = s.tables[int.widen(tid)].rowid
+        if rid == ast.NONE {
             list.append(mut b, b"rowid")
         } else {
-            list.append(mut b, schema.text(s, schema.column(s, table, table.rowid).name))
+            let base = s.tables[int.widen(tid)].columns_at
+            list.append(mut b, schema.text(s, s.columns[int.widen(base + rid)].name))
         }
     }
     ast.intern(mut t, b)
@@ -1791,8 +2332,8 @@ fn join_columns(mut t: ast.Tree, s: schema.Schema, from: u32, i: u32) -> Result[
 }
 
 fn column_node(mut t: ast.Tree, s: schema.Schema, source: u32, column: u32) -> u32 {
-    let x = t.sources[int.widen(source)]
-    let alias = x.table != ast.NONE && schema.table(s, x.table).rowid == column
+    let tid = t.sources[int.widen(source)].table
+    let alias = tid != ast.NONE && s.tables[int.widen(tid)].rowid == column
     ast.add(
         mut t,
         Column(
@@ -1942,7 +2483,7 @@ fn expand(mut t: ast.Tree, s: schema.Schema, mut c: ast.Core) -> Result[(), page
 }
 
 pub fn statement(mut t: ast.Tree, s: schema.Schema, id: u32) -> Result[(), pager.Fault] {
-    let mut r = Resolver(scopes: list.new(), ctes: list.new(), depth: 0)
+    let mut r = resolver_new(0)
     select(mut t, s, mut r, id)
 }
 
@@ -2346,9 +2887,19 @@ pub fn merge(mut t: ast.Tree, s: schema.Schema, core_id: u32, at: u32, left: boo
     c.from_at = start
     c.from_len = old.from_len + d.from_len - 1
     t.cores[int.widen(core_id)] = c
-    for i in 0 .. list.len(t.nodes) {
+    let n = list.len(t.nodes)
+    let old_end = old.from_at + old.from_len
+    let d_end = d.from_at + d.from_len
+    let mut first_hit = n
+    let mut last_hit: u64 = 0
+    for i in 0 .. n {
         if let Column(source, column) = t.nodes[i] {
-            if source >= old.from_at && source < old.from_at + old.from_len && source != id {
+            if source == id {
+                if first_hit == n {
+                    first_hit = i
+                }
+                last_hit = i
+            } else if source >= old.from_at && source < old_end {
                 let k = source - old.from_at
                 t.nodes[i] = Column(
                     source: start
@@ -2359,13 +2910,16 @@ pub fn merge(mut t: ast.Tree, s: schema.Schema, core_id: u32, at: u32, left: boo
                         },
                     column: column,
                 )
-            } else if source >= d.from_at && source < d.from_at + d.from_len {
+            } else if source >= d.from_at && source < d_end {
                 t.nodes[i] = Column(source: start + at + source - d.from_at, column: column)
             }
         }
     }
-    let mark = ast.add(mut t, Column(source: start + at, column: schema.PRESENT))
-    for i in 0 .. list.len(t.nodes) {
+    if first_hit == n {
+        return ()
+    }
+    let mut mark = ast.NONE
+    for i in first_hit .. last_hit + 1 {
         if let Column(source, column) = t.nodes[i] {
             if source != id {
                 continue
@@ -2375,12 +2929,15 @@ pub fn merge(mut t: ast.Tree, s: schema.Schema, core_id: u32, at: u32, left: boo
                 continue
             }
             let e = t.items[int.widen(d.items_at + column)].expr
-            let how = collation(t, s, e)
             if let Column(source: _, column: _) = t.nodes[int.widen(e)] {
                 t.nodes[i] = t.nodes[int.widen(e)]
                 continue
             }
+            let how = collation(t, s, e)
             let inner = if left {
+                if mark == ast.NONE {
+                    mark = ast.add(mut t, Column(source: start + at, column: schema.PRESENT))
+                }
                 ast.add(mut t, Present(mark: mark, a: e))
             } else {
                 e

@@ -386,3 +386,259 @@ fn fuzz_damaged_files_end_cleanly(f: Foreign[sqlite.Sqlite], d: Dir) waits {
         assert(t.caught > 0 && t.whole > 0)
     }
 }
+
+/// oracle: C SQLite 3.54.1 across schema changes, view replacement, and table drops.
+@test
+fn schema_change_between_statements_matches_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let base = "schema-change.db"
+    let mut c = result.unwrap(sqlite.open(f, d, base))
+    result.unwrap(sqlite.exec(
+        mut c,
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INT, b TEXT); INSERT INTO t VALUES (1, 10, 'one'), (2, 20, 'two'); CREATE VIEW v AS SELECT id, 'A' AS kind, b AS label FROM t UNION ALL SELECT id, 'B' AS kind, b AS label FROM t",
+    ))
+    let mut e = result
+        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
+    let mut s_mid = result.unwrap(pure.engine.prepare(e, b"SELECT id, a, b FROM t ORDER BY id"))
+    assert(result.unwrap(pure.engine.step(mut e, mut s_mid)))
+    assert(pure.engine.integer(s_mid, 0) == 1 && pure.engine.integer(s_mid, 1) == 10)
+    assert(pure.engine.column_name(s_mid, 0) == b"id")
+    assert(pure.engine.column_name(s_mid, 1) == b"a")
+    assert(pure.engine.column_name(s_mid, 2) == b"b")
+
+    let mut s_old = result.unwrap(pure.engine.prepare(e, b"SELECT id, kind, label FROM v ORDER BY id, kind"))
+    assert(result.unwrap(pure.engine.step(mut e, mut s_old)))
+    assert(pure.engine.column_name(s_old, 1) == b"kind")
+    pure.engine.reset(mut e, mut s_old)
+
+    result.unwrap(sqlite.exec(
+        mut c,
+        "ALTER TABLE t ADD COLUMN c TEXT DEFAULT 'dflt'; ALTER TABLE t ADD COLUMN long_column_name_extra INT DEFAULT 7; DROP VIEW v; CREATE VIEW v AS SELECT id, 'X' AS kind, c AS label FROM t UNION ALL SELECT id, 'Y' AS kind, b AS label FROM t; CREATE TABLE extra_tbl(id INTEGER PRIMARY KEY, v0 INT, v1 INT, v2 INT, v3 INT, v4 INT, v5 INT, v6 INT, v7 INT, v8 INT, v9 INT, v10 INT, v11 INT, v12 INT, v13 INT); INSERT INTO extra_tbl VALUES (1,0,1,2,3,4,5,6,7,8,9,10,11,12,13)",
+    ))
+    result.unwrap(pure.engine.refresh(mut e))
+    assert(ended(pure.engine.step(mut e, mut s_mid)) == "interrupted")
+    // Reset statement transparently renews against the new schema without stale names.
+    let mut renewed = peer.none()
+    result.unwrap(peer.gather(mut e, mut s_old, mut renewed))
+    assert(renewed.count == 4)
+    assert(pure.engine.column_name(s_old, 2) == b"label")
+    pure.engine.reset(mut e, mut s_old)
+
+    let mut pair = peer.Pair(c: take c, e: take e, stale: false)
+    let mut rows = peer.none()
+    for sql in [
+        "SELECT id, a, b, c, long_column_name_extra FROM t ORDER BY id",
+        "SELECT ID, A, B, C, LONG_COLUMN_NAME_EXTRA FROM T ORDER BY ID",
+        "SELECT id, kind, label FROM v ORDER BY id, kind",
+        "SELECT id, v0, v7, v8, v13 FROM extra_tbl WHERE id = 1",
+        "SELECT ID, V0, V7, V8, V13 FROM EXTRA_TBL WHERE ID = 1",
+        "SELECT v12, v13, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9 FROM extra_tbl",
+    ] {
+        expect_same(mut pair, sql, mut rows)
+    }
+
+    result.unwrap(sqlite.exec(mut pair.c, "DROP VIEW v; DROP TABLE t"))
+    result.unwrap(pure.engine.refresh(mut pair.e))
+    assert(string.starts_with(ended(pure.engine.step(mut pair.e, mut s_old)), "unknown name at "))
+    pair.stale = false
+    expect_same(mut pair, "SELECT a FROM t", mut rows)
+    expect_same(mut pair, "SELECT id FROM v", mut rows)
+    expect_same(mut pair, "SELECT v13 FROM extra_tbl WHERE v12 = 12", mut rows)
+}
+
+/// oracle: C SQLite 3.54.1 on 2,000 columns, 64 joined tables, 1,000-term chains,
+/// 10,000-value IN lists, >4 nested scopes, and >4 composite index terms.
+@test
+fn wide_and_deep_queries_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let base = "scale.db"
+    let mut c = result.unwrap(sqlite.open(f, d, base))
+
+    // 1. 2,000-column table
+    let mut ddl = "CREATE TABLE wide("
+    let mut ins1 = "INSERT INTO wide VALUES ("
+    let mut ins2 = "INSERT INTO wide VALUES ("
+    for i in 0u64 .. 2000 {
+        if i > 0 {
+            string.push(mut ddl, ",")
+            string.push(mut ins1, ",")
+            string.push(mut ins2, ",")
+        }
+        string.push(mut ddl, "c\(i) INT")
+        string.push(mut ins1, "\(i)")
+        string.push(mut ins2, "\(i + 10000)")
+    }
+    string.push(mut ddl, ")")
+    string.push(mut ins1, ")")
+    string.push(mut ins2, ")")
+    result.unwrap(sqlite.exec(mut c, ddl))
+    result.unwrap(sqlite.exec(mut c, ins1))
+    result.unwrap(sqlite.exec(mut c, ins2))
+
+    // 2. 64 small tables for a 64-way join
+    let mut jddl = string.new()
+    for i in 0u64 .. 64 {
+        string.push(mut jddl, "CREATE TABLE j\(i)(k INT PRIMARY KEY, v INT); INSERT INTO j\(i) VALUES (1, \(i));")
+    }
+    result.unwrap(sqlite.exec(mut c, jddl))
+
+    // 3. Table for 1,000-term chains, 10,000-value IN list, >4 scopes, and 6-column index
+    result.unwrap(sqlite.exec(
+        mut c,
+        "CREATE TABLE chain(id INTEGER PRIMARY KEY, x INT); WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<100) INSERT INTO chain SELECT i, i*2 FROM s; CREATE TABLE idx6(a INT, b INT, c INT, d INT, e INT, f INT, g TEXT); INSERT INTO idx6 VALUES (1,2,3,4,5,6,'hit'),(1,2,3,4,5,7,'miss'); CREATE INDEX wide_idx ON idx6(a,b,c,d,e,f)",
+    ))
+
+    let e = result
+        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 20))
+    let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+    let mut rows = peer.none()
+
+    // 2,000 columns: selective, wide, and column_name past inline-8
+    expect_same(mut pair, "SELECT c0, c1, c7, c8, c999, c1999 FROM wide ORDER BY c0", mut rows)
+    expect_same(mut pair, "SELECT * FROM wide ORDER BY c0", mut rows)
+    let s_wide = result.unwrap(pure.engine.prepare(pair.e, b"SELECT * FROM wide"))
+    assert(pure.engine.columns(s_wide) == 2000)
+    assert(pure.engine.column_name(s_wide, 0) == b"c0")
+    assert(pure.engine.column_name(s_wide, 7) == b"c7")
+    assert(pure.engine.column_name(s_wide, 8) == b"c8")
+    assert(pure.engine.column_name(s_wide, 999) == b"c999")
+    assert(pure.engine.column_name(s_wide, 1999) == b"c1999")
+
+    // 64 joined tables
+    let mut jsql = "SELECT t0.v, t31.v, t63.v FROM j0 AS t0"
+    for i in 1u64 .. 64 {
+        string.push(mut jsql, " INNER JOIN j\(i) AS t\(i) ON t\(i).k = t\(i - 1).k")
+    }
+    expect_same(mut pair, jsql, mut rows)
+
+    // 1,000 terms in an AND chain (grouped to stay under SQLite's 1000-depth limit) and flat 500-term chain
+    let mut and_sql = "SELECT id, x FROM chain WHERE (x >= 2"
+    for g in 0u64 .. 25 {
+        if g > 0 {
+            string.push(mut and_sql, ") AND (")
+        }
+        let start = if g == 0 {
+            1u64
+        } else {
+            0u64
+        }
+        for j in start .. 40 {
+            if j > 0 || g == 0 {
+                string.push(mut and_sql, " AND ")
+            }
+            string.push(mut and_sql, "x < \(10000 + g * 40 + j)")
+        }
+    }
+    string.push(mut and_sql, ") ORDER BY id LIMIT 10")
+    expect_same(mut pair, and_sql, mut rows)
+
+    let mut flat_and = "SELECT id, x FROM chain WHERE x >= 2"
+    for i in 1u64 .. 500 {
+        string.push(mut flat_and, " AND x < \(10000 + i)")
+    }
+    string.push(mut flat_and, " ORDER BY id LIMIT 10")
+    expect_same(mut pair, flat_and, mut rows)
+
+    let mut or_sql = "SELECT id, x FROM chain WHERE (x = 2"
+    for g in 0u64 .. 25 {
+        if g > 0 {
+            string.push(mut or_sql, ") OR (")
+        }
+        let start = if g == 0 {
+            1u64
+        } else {
+            0u64
+        }
+        for j in start .. 40 {
+            if j > 0 || g == 0 {
+                string.push(mut or_sql, " OR ")
+            }
+            let idx = g * 40 + j + 1
+            string.push(mut or_sql, "x = \(idx * 2)")
+        }
+    }
+    string.push(mut or_sql, ") ORDER BY id LIMIT 10")
+    expect_same(mut pair, or_sql, mut rows)
+
+    // 10,000 values in IN (...)
+    let mut in_sql = "SELECT count(*), sum(x) FROM chain WHERE id IN (1"
+    for i in 2u64 .. 10001 {
+        string.push(mut in_sql, ",\(i)")
+    }
+    string.push(mut in_sql, ")")
+    expect_same(mut pair, in_sql, mut rows)
+
+    // >4 nested correlated scopes and >4 composite index terms
+    expect_same(
+        mut pair,
+        "SELECT t0.id FROM chain AS t0 WHERE t0.id IN (SELECT t1.id FROM chain AS t1 WHERE t1.id IN (SELECT t2.id FROM chain AS t2 WHERE t2.id IN (SELECT t3.id FROM chain AS t3 WHERE t3.id IN (SELECT t4.id FROM chain AS t4 WHERE t4.id IN (SELECT t5.id FROM chain AS t5 WHERE t5.id = t0.id AND t5.x <= 10))))) ORDER BY t0.id",
+        mut rows,
+    )
+    expect_same(
+        mut pair,
+        "SELECT g FROM idx6 WHERE a=1 AND b=2 AND c=3 AND d=4 AND e=5 AND f=6",
+        mut rows,
+    )
+}
+
+/// oracle: C SQLite 3.54.1 on top-K sorting, signed integer decoding, UNION ALL merges,
+/// multi-byte rowid range scans, and column names past inline-8.
+@test
+fn sort_merge_rowid_and_names_match_sqlite(f: Foreign[sqlite.Sqlite], d: Dir) waits {
+    let base = "sort-merge.db"
+    let mut c = result.unwrap(sqlite.open(f, d, base))
+    result.unwrap(sqlite.exec(
+        mut c,
+        "CREATE TABLE nums(id INTEGER PRIMARY KEY, v INT, r REAL, label TEXT); INSERT INTO nums VALUES (1,0,0.0,'z'),(2,1,1.5,'a'),(3,-1,-1.5,'b'),(4,127,2.5,'c'),(5,-128,-2.5,'d'),(6,32767,10.0,'e'),(7,-32768,-10.0,'f'),(8,8388607,100.0,'g'),(9,-8388608,-100.0,'h'),(10,2147483647,1e50,'i'),(11,-2147483648,-1e50,'j'),(12,140737488355327,1e100,'k'),(13,-140737488355328,-1e100,'l'),(14,9223372036854775807,NULL,'m'),(15,-9223372036854775808,NULL,'n'),(16,NULL,0.0,'o'),(17,127,1.5,'p'),(18,-128,-1.5,'q'),(19,32767,1.5,'r'),(20,32767,-1.5,'s')",
+    ))
+    // Multi-byte rowid boundaries: <128 (1 byte), 128..16383 (2 bytes), >16383 (3 bytes)
+    result.unwrap(sqlite.exec(
+        mut c,
+        "CREATE TABLE r1(id INTEGER PRIMARY KEY, lbl TEXT); CREATE TABLE r2(id INTEGER PRIMARY KEY, lbl TEXT); WITH RECURSIVE s(i) AS (SELECT 120 UNION ALL SELECT i+1 FROM s WHERE i<140) INSERT INTO r1 SELECT i, 'a'||i FROM s; WITH RECURSIVE s(i) AS (SELECT 16375 UNION ALL SELECT i+1 FROM s WHERE i<16395) INSERT INTO r1 SELECT i, 'b'||i FROM s; INSERT INTO r2 SELECT id, 'c'||id FROM r1; CREATE VIEW rv AS SELECT id, 'I' AS kind, lbl FROM r1 UNION ALL SELECT id, 'A' AS kind, lbl FROM r2; CREATE VIEW rv3 AS SELECT id, 'C' AS kind, lbl FROM r1 UNION ALL SELECT id, 'A' AS kind, lbl FROM r2 UNION ALL SELECT id, 'B' AS kind, lbl FROM r1",
+    ))
+
+    let e = result
+        .unwrap(pure.engine.open(result.unwrap(std.file.open(d, base, Read)), 1 << 18))
+    let mut pair = peer.Pair(c: take c, e: take e, stale: true)
+    let mut rows = peer.none()
+
+    for sql in [
+        "SELECT id, v, r, label FROM nums ORDER BY id",
+        "SELECT id, v FROM nums ORDER BY v ASC LIMIT 5",
+        "SELECT id, v FROM nums ORDER BY v DESC LIMIT 5",
+        "SELECT id, v FROM nums ORDER BY v DESC, id ASC LIMIT 8",
+        "SELECT id, v FROM nums ORDER BY v ASC, id DESC LIMIT 8",
+        "SELECT id, v FROM nums ORDER BY v DESC LIMIT 0",
+        "SELECT id, v FROM nums ORDER BY v ASC LIMIT 1",
+        "SELECT id, v FROM nums ORDER BY v DESC LIMIT 50",
+        "SELECT id, r FROM nums ORDER BY r ASC LIMIT 6",
+        "SELECT id, r FROM nums ORDER BY r DESC LIMIT 6",
+        "SELECT id, r FROM nums ORDER BY r DESC, id ASC LIMIT 8",
+        "SELECT id, lbl FROM r1 WHERE id >= 125 AND id < 135 ORDER BY id",
+        "SELECT id, lbl FROM r1 WHERE id > 125 AND id <= 135 ORDER BY id",
+        "SELECT id, lbl FROM r1 WHERE id >= 16380 AND id < 16390 ORDER BY id",
+        "SELECT id, lbl FROM r1 WHERE id >= 16380 AND id < 16390 ORDER BY id DESC",
+        "SELECT id, kind, lbl FROM rv WHERE id >= 125 AND id < 135 ORDER BY id, kind",
+        "SELECT id, kind, lbl FROM rv WHERE id >= 16380 AND id < 16390 ORDER BY id, kind",
+        "SELECT id, kind, lbl FROM rv WHERE id >= 16380 AND id < 16390 ORDER BY id DESC, kind DESC",
+        "SELECT id, kind, lbl FROM rv WHERE id >= 125 AND id < 135 ORDER BY id, kind LIMIT 7 OFFSET 3",
+        "SELECT id, kind, lbl FROM rv3 WHERE id >= 125 AND id < 130 ORDER BY id, kind",
+    ] {
+        expect_same(mut pair, sql, mut rows)
+    }
+
+    // Column names across inline-8 and extra slots
+    let s_names = result.unwrap(pure.engine.prepare(
+        pair.e,
+        b"SELECT id, v AS val_alias, r + 1, (true), rowid, label, id, v, r, label AS tenth, id + v, 'lit' FROM nums",
+    ))
+    assert(pure.engine.columns(s_names) == 12)
+    assert(pure.engine.column_name(s_names, 0) == b"id")
+    assert(pure.engine.column_name(s_names, 1) == b"val_alias")
+    assert(pure.engine.column_name(s_names, 2) == b"r + 1")
+    assert(pure.engine.column_name(s_names, 3) == b"(true)")
+    assert(pure.engine.column_name(s_names, 4) == b"id")
+    assert(pure.engine.column_name(s_names, 5) == b"label")
+    assert(pure.engine.column_name(s_names, 8) == b"r")
+    assert(pure.engine.column_name(s_names, 9) == b"tenth")
+    assert(pure.engine.column_name(s_names, 10) == b"id + v")
+    assert(pure.engine.column_name(s_names, 11) == b"'lit'")
+}

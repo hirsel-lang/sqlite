@@ -264,7 +264,26 @@ pub fn put(mut b: Bag, mut text: Bytes, row: u64, column: u64, r: record.Reg, so
 fn order_rows(b: Bag, text: Bytes, x: u32, y: u32, from: u64) -> Order noalloc {
     let i = int.widen(x) * b.width
     let j = int.widen(y) * b.width
-    for k in from .. list.len(b.fields) {
+    let nfields = list.len(b.fields)
+    if from == 0 && nfields > 0 {
+        let a0 = b.cells[i]
+        let b0 = b.cells[j]
+        if a0.tag == record.INTEGER && b0.tag == record.INTEGER {
+            let x0 = record.as_integer(a0)
+            let y0 = record.as_integer(b0)
+            if x0 != y0 {
+                return if (x0 < y0) != b.fields[0].descending {
+                    Less
+                } else {
+                    Greater
+                }
+            }
+            if nfields == 1 {
+                return Equal
+            }
+        }
+    }
+    for k in from .. nfields {
         match record.order(b.cells[i + k], text, b.cells[j + k], text, b.fields[k].collation) {
             Equal => {},
             Less => return if b.fields[k].descending {
@@ -573,16 +592,55 @@ fn sort_run(b: Bag, text: Bytes, mut run: List[u32], from: u64) {
 fn sink(mut b: Bag, text: Bytes, from: u64) noalloc {
     let n = list.len(b.heap)
     let row = b.heap[from]
+    let width = b.width
+    let nfields = list.len(b.fields)
+    let desc0 = nfields > 0 && b.fields[0].descending
+    let row0 = b.cells[int.widen(row) * width]
+    let row_int = nfields > 0 && row0.tag == record.INTEGER
+    let row_val = record.as_integer(row0)
     let mut at = from
     while at * 2 + 1 < n {
         let mut child = at * 2 + 1
-        if child + 1 < n && after(b, text, b.heap[child + 1], b.heap[child]) {
-            child += 1
+        let c1 = b.heap[child]
+        let mut best_cell = b.cells[int.widen(c1) * width]
+        if child + 1 < n {
+            let c2 = b.heap[child + 1]
+            let cell2 = b.cells[int.widen(c2) * width]
+            let right_after = if nfields > 0 && cell2.tag == record.INTEGER && best_cell.tag == record.INTEGER {
+                let v2 = record.as_integer(cell2)
+                let v1 = record.as_integer(best_cell)
+                if v2 != v1 {
+                    (v2 > v1) != desc0
+                } else if nfields == 1 {
+                    c2 > c1
+                } else {
+                    after(b, text, c2, c1)
+                }
+            } else {
+                after(b, text, c2, c1)
+            }
+            if right_after {
+                child += 1
+                best_cell = cell2
+            }
         }
-        if !after(b, text, b.heap[child], row) {
+        let child_row = b.heap[child]
+        let child_after = if row_int && best_cell.tag == record.INTEGER {
+            let cv = record.as_integer(best_cell)
+            if cv != row_val {
+                (cv > row_val) != desc0
+            } else if nfields == 1 {
+                child_row > row
+            } else {
+                after(b, text, child_row, row)
+            }
+        } else {
+            after(b, text, child_row, row)
+        }
+        if !child_after {
             break
         }
-        b.heap[at] = b.heap[child]
+        b.heap[at] = child_row
         at = child
     }
     b.heap[at] = row

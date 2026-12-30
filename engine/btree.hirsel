@@ -29,7 +29,7 @@ pub type Cursor {
     slot: u64,
     most: u64,
     least: u64,
-    tail: u64,
+    rowid: i64,
     body: u64,
     size: u64,
     local: u64,
@@ -79,7 +79,7 @@ pub fn cursor(p: pager.Pager, root: u32, table: bool) -> Cursor noalloc {
         slot: 0,
         most: most,
         least: least,
-        tail: 0,
+        rowid: 0,
         body: 0,
         size: 0,
         local: 0,
@@ -146,7 +146,8 @@ pub fn local_size(c: Cursor, usable: u64, size: u64) -> u64 noalloc {
 
 fn settle(p: pager.Pager, mut c: Cursor) -> bool noalloc {
     let offset: u16 = list.word_be(p.mem, c.array + (c.slot << 1))
-    let mut at = c.base + c.lead + int.widen(offset)
+    let start = c.base + c.lead + int.widen(offset)
+    let mut at = start
     let word: u64 = list.word_be(p.mem, at)
     let mut size = word >> 56
     let mut rest = word << 8
@@ -154,28 +155,31 @@ fn settle(p: pager.Pager, mut c: Cursor) -> bool noalloc {
     if size >= 128 {
         let low = rest >> 56
         if low >= 128 {
-            return settle_long(p, mut c, at - 1)
+            return settle_long(p, mut c, start)
         }
         size = ((size & 127) << 7) | low
         rest = rest << 8
         at += 1
     }
-    if has(c, TABLE) {
-        c.tail = at
-        let n = record.reach(rest)
-        if n > 6 {
-            return settle_long(
-                p,
-                mut c,
-                c.tail -
-                    if size < 128 {
-                        1
-                    } else {
-                        2
-                    },
-            )
+    if (c.flags & TABLE) != 0 {
+        let b0 = rest >> 56
+        if b0 < 128 {
+            c.rowid = int.truncate(b0)
+            at += 1
+        } else {
+            let b1 = (rest >> 48) & 255
+            if b1 < 128 {
+                c.rowid = int.truncate(((b0 & 127) << 7) | b1)
+                at += 2
+            } else {
+                let (x, used) = record.short(rest)
+                if used == 0 {
+                    return settle_long(p, mut c, start)
+                }
+                c.rowid = int.truncate(x)
+                at += used
+            }
         }
-        at += n
     }
     c.size = size
     c.body = at
@@ -187,10 +191,10 @@ cold fn settle_long(p: pager.Pager, mut c: Cursor, at: u64) -> bool noalloc {
     let (size, after) = record.varint(p.mem, at)
     c.size = size
     c.local = size
-    c.tail = after
     c.body = after
     if has(c, TABLE) {
-        let (_, body) = record.varint(p.mem, after)
+        let (id, body) = record.varint(p.mem, after)
+        c.rowid = int.truncate(id)
         c.body = body
     }
     if size <= c.most {
@@ -208,16 +212,8 @@ fn settle_spill(p: pager.Pager, mut c: Cursor) -> bool noalloc {
     c.body + c.local + 4 <= c.end
 }
 
-pub fn rowid(p: pager.Pager, c: Cursor) -> i64 noalloc {
-    if !has(c, TABLE) {
-        return 0
-    }
-    let (x, used) = record.short(list.word_be(p.mem, c.tail))
-    if used != 0 {
-        return int.truncate(x)
-    }
-    let (long, _) = record.varint(p.mem, c.tail)
-    int.truncate(long)
+pub fn rowid(c: Cursor) -> i64 noalloc {
+    c.rowid
 }
 
 fn arrive(p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] noalloc {
@@ -308,11 +304,61 @@ fn rightmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] wai
 }
 
 pub fn step(p: pager.Pager, mut c: Cursor) -> bool noalloc {
-    if !has(c, LEAF) || c.slot + 1 >= c.cells || !has(c, LIVE) {
+    if (c.flags & (LEAF | LIVE)) != (LEAF | LIVE) || c.slot + 1 >= c.cells {
         return false
     }
-    c.slot += 1
-    if settle(p, mut c) {
+    let next_slot = c.slot + 1
+    let offset: u16 = list.word_be(p.mem, c.array + (next_slot << 1))
+    let start = c.base + c.lead + int.widen(offset)
+    let mut at = start
+    let word: u64 = list.word_be(p.mem, at)
+    let mut size = word >> 56
+    let mut rest = word << 8
+    at += 1
+    if size >= 128 {
+        let low = rest >> 56
+        if low >= 128 {
+            c.slot = next_slot
+            if settle_long(p, mut c, start) {
+                return true
+            }
+            c.slot -= 1
+            return false
+        }
+        size = ((size & 127) << 7) | low
+        rest = rest << 8
+        at += 1
+    }
+    if (c.flags & TABLE) != 0 {
+        let b0 = rest >> 56
+        if b0 < 128 {
+            c.rowid = int.truncate(b0)
+            at += 1
+        } else {
+            let b1 = (rest >> 48) & 255
+            if b1 < 128 {
+                c.rowid = int.truncate(((b0 & 127) << 7) | b1)
+                at += 2
+            } else {
+                let (x, used) = record.short(rest)
+                if used == 0 {
+                    c.slot = next_slot
+                    if settle_long(p, mut c, start) {
+                        return true
+                    }
+                    c.slot -= 1
+                    return false
+                }
+                c.rowid = int.truncate(x)
+                at += used
+            }
+        }
+    }
+    c.slot = next_slot
+    c.size = size
+    c.body = at
+    c.local = size
+    if size <= c.most && at + size <= c.end || size > c.most && settle_spill(p, mut c) {
         return true
     }
     c.slot -= 1
@@ -457,7 +503,7 @@ fn lower_plain(p: pager.Pager, c: Cursor, key: i64) -> u64 noalloc {
 
 pub fn seek_rowid(mut p: pager.Pager, mut c: Cursor, key: i64) -> Result[bool, pager.Fault] waits {
     if has(c, LIVE) && has(c, LEAF) {
-        if rowid(p, c) == key {
+        if c.rowid == key {
             return Ok(true)
         }
         let f = c.frame
@@ -483,7 +529,7 @@ fn land(p: pager.Pager, mut c: Cursor, key: i64) -> Result[bool, pager.Fault] no
         return Ok(false)
     }
     let _ = arrive(p, mut c)?
-    Ok(rowid(p, c) == key)
+    Ok(c.rowid == key)
 }
 
 pub type Bound = AtLeast | Above | AtMost | Below

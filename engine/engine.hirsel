@@ -6,12 +6,18 @@ pub type Database {
     version: u64
 }
 
+type Ends {
+    fast: Inline[u32, 8],
+    len: u32,
+    extra: List[u32]
+}
+
 pub type Statement {
     sql: Bytes,
+    sql_len: u64,
     program: vdbe.Program,
     vm: vdbe.Machine,
-    names: Bytes,
-    ends: List[u64],
+    ends: Ends,
     version: u64,
     started: bool,
     row: bool
@@ -19,7 +25,8 @@ pub type Statement {
 
 pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Database, pager.Fault] waits {
     let mut p = pager.open(take file, cache_bytes)?
-    let s = schema.load(mut p)?
+    let mut s = schema.load(mut p)?
+    resolve.views(mut s)
     Ok(Database(pager: take p, schema: take s, version: 0))
 }
 
@@ -49,7 +56,9 @@ pub fn refresh(mut db: Database) -> Result[bool, pager.Fault] waits {
     db.version += 1
     match schema.load(mut db.pager) {
         Ok(s) => {
-            db.schema = s
+            let mut loaded = s
+            resolve.views(mut loaded)
+            db.schema = take loaded
             Ok(true)
         },
         Error(f) => {
@@ -67,42 +76,51 @@ pub fn free_pages(mut db: Database) -> Result[u32, pager.Fault] waits {
 
 fn compile(
     db: Database,
-    sql: Bytes,
-    mut names: Bytes,
-    mut ends: List[u64],
+    mut sql: Bytes,
+    sql_len: u64,
+    mut ends: Ends,
 ) -> Result[vdbe.Program, pager.Fault] {
-    let mut p = parse.parser(sql, ast.tree())
-    let id = parse.statement(mut p)?
+    list.truncate(mut sql, sql_len)
+    let owned = core.replace(mut sql, list.new())
+    let mut p = parse.parser(take owned, ast.tree())
+    let parsed = parse.statement(mut p)
+    sql = core.replace(mut p.sql, list.new())
+    let id = parsed?
     let mut t = core.replace(mut p.tree, ast.tree())
     resolve.statement(mut t, db.schema, id)?
     let q = t.selects[int.widen(id)]
     let c = t.cores[int.widen(q.cores_at)]
-    list.clear(mut names)
-    list.clear(mut ends)
-    list.reserve(mut names, 16 * int.widen(c.items_len))
-    list.reserve(mut ends, int.widen(c.items_len))
+    ends.len = c.items_len
+    list.clear(mut ends.extra)
+    if c.items_len > 8 {
+        list.reserve(mut ends.extra, int.widen(c.items_len - 8))
+    }
     for i in 0u32 .. c.items_len {
         let item = t.items[int.widen(c.items_at + i)]
-        let name = resolve.output_name(mut t, db.schema, item)
-        list.append(mut names, ast.name(t, name))
-        list.push(mut ends, list.len(names))
+        resolve.append_output_name(t, db.schema, item, mut sql)
+        let pos = ast.size(sql)
+        if i < 8 {
+            ends.fast[int.widen(i)] = pos
+        } else {
+            list.push(mut ends.extra, pos)
+        }
     }
     plan.rewrite(mut t, db.schema, id)?
     code.compile(mut t, db.schema, id)
 }
 
 pub fn prepare(db: Database, sql: Bytes) -> Result[Statement, pager.Fault] {
-    let mut names: Bytes = list.new()
-    let mut ends: List[u64] = list.new()
-    let program = compile(db, sql, mut names, mut ends)?
-    let vm = vdbe.machine(db.pager, program)
-    let mut text: Bytes = list.new()
+    let mut ends = Ends(fast: [0, 0, 0, 0, 0, 0, 0, 0], len: 0, extra: list.new())
+    let sql_len = list.len(sql)
+    let mut text: Bytes = list.with_capacity(sql_len + 64)
     list.append(mut text, sql)
+    let program = compile(db, mut text, sql_len, mut ends)?
+    let vm = vdbe.machine(db.pager, program)
     Ok(Statement(
         sql: text,
+        sql_len: sql_len,
         program: take program,
         vm: take vm,
-        names: names,
         ends: ends,
         version: db.version,
         started: false,
@@ -127,9 +145,9 @@ pub fn step(mut db: Database, mut s: Statement) -> Result[bool, pager.Fault] wai
 }
 
 fn renew(db: Database, mut s: Statement) -> Result[(), pager.Fault] {
-    let program = compile(db, s.sql, mut s.names, mut s.ends)?
+    let program = compile(db, mut s.sql, s.sql_len, mut s.ends)?
     let mut vm = vdbe.machine(db.pager, program)
-    vdbe.inherit(mut vm, s.vm)
+    vdbe.inherit(mut vm, program.params, s.vm, s.program.params)
     s.program = program
     s.vm = vm
     s.version = db.version
@@ -169,41 +187,41 @@ pub fn bind_blob(mut s: Statement, i: u32, x: Bytes) -> bool {
 }
 
 fn bind(mut s: Statement, i: u32, r: record.Reg, x: Bytes) -> bool {
-    i > 0 && !s.started && vdbe.bind(mut s.vm, int.widen(i - 1), r, x)
+    i > 0 && !s.started && vdbe.bind(mut s.vm, s.program.params, int.widen(i - 1), r, x)
 }
 
 pub fn clear_bindings(mut s: Statement) {
     if !s.started {
-        vdbe.unbind(mut s.vm)
+        vdbe.unbind(mut s.vm, s.program.params)
     }
 }
 
 pub fn columns(s: Statement) -> u32 noalloc {
-    ast.size(s.ends)
+    s.ends.len
 }
 
 pub fn column_name(s: Statement, i: u32) -> View[Bytes] in s {
     let at: u64 = int.widen(i)
-    list.slice(
-        s.names,
-        if at == 0 {
-            0
-        } else {
-            s.ends[at - 1]
-        },
-        s.ends[at],
-    )
-}
-
-fn cell(s: Statement, i: u32) -> record.Reg noalloc {
-    if !s.row || i >= s.vm.len {
-        return record.EMPTY
+    let start: u64 = if at == 0 {
+        s.sql_len
+    } else if at <= 8 {
+        int.widen(s.ends.fast[at - 1])
+    } else {
+        int.widen(s.ends.extra[at - 9])
     }
-    s.vm.regs[int.widen(s.program.lists[int.widen(s.vm.at + i)])]
+    let end: u64 = if at < 8 {
+        int.widen(s.ends.fast[at])
+    } else {
+        int.widen(s.ends.extra[at - 8])
+    }
+    list.slice(s.sql, start, end)
 }
 
 pub fn kind(s: Statement, i: u32) -> Kind noalloc {
-    let tag = cell(s, i).tag
+    if !s.row || i >= s.vm.len {
+        return Null
+    }
+    let tag = s.vm.regs[int.widen(s.program.lists[int.widen(s.vm.at + i)])].tag
     if tag == record.NULL {
         Null
     } else if tag == record.INTEGER {
@@ -218,7 +236,10 @@ pub fn kind(s: Statement, i: u32) -> Kind noalloc {
 }
 
 pub fn integer(s: Statement, i: u32) -> i64 noalloc {
-    let r = cell(s, i)
+    if !s.row || i >= s.vm.len {
+        return 0
+    }
+    let r = s.vm.regs[int.widen(s.program.lists[int.widen(s.vm.at + i)])]
     if r.tag == record.INTEGER {
         record.as_integer(r)
     } else {
@@ -227,7 +248,10 @@ pub fn integer(s: Statement, i: u32) -> i64 noalloc {
 }
 
 pub fn real(s: Statement, i: u32) -> f64 noalloc {
-    let r = cell(s, i)
+    if !s.row || i >= s.vm.len {
+        return 0.0
+    }
+    let r = s.vm.regs[int.widen(s.program.lists[int.widen(s.vm.at + i)])]
     if r.tag == record.REAL {
         record.as_real(r)
     } else {
@@ -236,8 +260,11 @@ pub fn real(s: Statement, i: u32) -> f64 noalloc {
 }
 
 pub fn append(db: Database, s: Statement, i: u32, mut out: Bytes) {
-    let r = cell(s, i)
+    if !s.row || i >= s.vm.len {
+        return
+    }
+    let r = s.vm.regs[int.widen(s.program.lists[int.widen(s.vm.at + i)])]
     if r.tag != record.NULL {
-        vdbe.append_bytes(db.pager.mem, s.vm.heaps, r, mut out)
+        vdbe.append_bytes(db.pager.mem, s.program.consts, s.vm.heaps, r, mut out)
     }
 }

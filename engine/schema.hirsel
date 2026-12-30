@@ -42,13 +42,27 @@ pub type Index {
     measured: bool
 }
 
+pub type SavedView {
+    tree: ast.Tree,
+    select: u32,
+    names_at: u32,
+    names_len: u32,
+    outputs_at: u32,
+    outputs_len: u32,
+    depth: u32,
+    resolved: bool
+}
+
 pub type Table {
     name: ast.Span,
     root: u32,
     is_view: bool,
+    view: u32,
     sql: ast.Span,
     columns_at: u32,
     columns_len: u32,
+    col_hash_at: u32,
+    col_hash_mask: u32,
     rowid: u32,
     indexes: u32,
     primary: u32,
@@ -64,7 +78,13 @@ pub type Schema {
     columns: List[Column],
     indexes: List[Index],
     parts: List[Part],
-    rows: List[i64]
+    rows: List[i64],
+    views: List[SavedView],
+    table_hash: List[u32],
+    table_mask: u32,
+    col_hash: List[u32],
+    table_words: List[u64],
+    col_words: List[u64]
 }
 
 pub fn empty() -> Schema {
@@ -75,7 +95,41 @@ pub fn empty() -> Schema {
         indexes: list.new(),
         parts: list.new(),
         rows: list.new(),
+        views: list.new(),
+        table_hash: list.new(),
+        table_mask: 0,
+        col_hash: list.new(),
+        table_words: list.new(),
+        col_words: list.new(),
     )
+}
+
+fn fold_key(name: Bytes) -> u64 noalloc {
+    let n = list.len(name)
+    let mut k: u64 = if n <= 7 {
+        n << 56
+    } else {
+        0xff00_0000_0000_0000
+    }
+    let lim = if n < 7 {
+        n
+    } else {
+        7
+    }
+    let mut shift: u64 = 0
+    for i in 0 .. lim {
+        let x = name[i]
+        let low: u64 = int.widen(
+            if x >= b'A' && x <= b'Z' {
+                x | 32
+            } else {
+                x
+            },
+        )
+        k = k | (low << shift)
+        shift += 8
+    }
+    k
 }
 
 pub fn text(s: Schema, at: ast.Span) -> View[Bytes] in s noalloc {
@@ -99,24 +153,278 @@ pub fn part(s: Schema, x: Index, i: u32) -> Part noalloc {
 }
 
 pub fn find(s: Schema, name: Bytes) -> Option[u32] noalloc {
-    if ast.same_name(name, b"sqlite_schema") {
+    let nlen = list.len(name)
+    if nlen == 13 && ast.same_name(name, b"sqlite_schema") {
         return Some(0)
     }
-    for i in 0 .. list.len(s.tables) {
-        if ast.same_name(text(s, s.tables[i].name), name) {
-            return Some(int.truncate(i))
+    let q_key = fold_key(name)
+    let nlen32: u32 = int.truncate(nlen)
+    let count = list.len(s.tables)
+    if count <= 12 {
+        if nlen <= 7 {
+            for i in 0 .. count {
+                if s.table_words[i] == q_key {
+                    return Some(int.truncate(i))
+                }
+            }
+            return None
         }
+        for i in 0 .. count {
+            if s.table_words[i] != q_key {
+                continue
+            }
+            let sp = s.tables[i].name
+            if sp.len != nlen32 {
+                continue
+            }
+            let at: u64 = int.widen(sp.at)
+            let mut ok = true
+            for j in 7 .. nlen {
+                let x = s.text[at + j]
+                let y = name[j]
+                if x != y {
+                    if (x ^ y) != 32 {
+                        ok = false
+                        break
+                    }
+                    let low = x | 32
+                    if low < b'a' || low > b'z' {
+                        ok = false
+                        break
+                    }
+                }
+            }
+            if ok {
+                return Some(int.truncate(i))
+            }
+        }
+        return None
     }
-    None
+    let mask = s.table_mask
+    let mut h: u32 = 2166136261
+    for j in 0 .. nlen {
+        let x = name[j]
+        let low: u8 = if x >= b'A' && x <= b'Z' {
+            x | 32
+        } else {
+            x
+        }
+        h = int.wrapping_mul(h ^ int.widen(low), 16777619)
+    }
+    let mut slot = h & mask
+    loop {
+        let id = s.table_hash[int.widen(slot)]
+        if id == ast.NONE {
+            return None
+        }
+        let idx: u64 = int.widen(id)
+        if s.table_words[idx] == q_key {
+            if nlen <= 7 {
+                return Some(id)
+            }
+            let sp = s.tables[idx].name
+            if sp.len == nlen32 {
+                let at: u64 = int.widen(sp.at)
+                let mut ok = true
+                for j in 7 .. nlen {
+                    let x = s.text[at + j]
+                    let y = name[j]
+                    if x != y {
+                        if (x ^ y) != 32 {
+                            ok = false
+                            break
+                        }
+                        let low = x | 32
+                        if low < b'a' || low > b'z' {
+                            ok = false
+                            break
+                        }
+                    }
+                }
+                if ok {
+                    return Some(id)
+                }
+            }
+        }
+        slot = (slot + 1) & mask
+    }
 }
 
-pub fn find_column(s: Schema, t: Table, name: Bytes) -> Option[u32] noalloc {
+pub fn find_column(s: Schema, table_id: u32, name: Bytes) -> Option[u32] noalloc {
+    let tid: u64 = int.widen(table_id)
+    let len = s.tables[tid].columns_len
+    if len == 0 {
+        return None
+    }
+    let nlen = list.len(name)
+    let q_key = fold_key(name)
+    let nlen32: u32 = int.truncate(nlen)
+    let base: u64 = int.widen(s.tables[tid].columns_at)
+    if len <= 12 {
+        let stop = base + int.widen(len)
+        if nlen <= 7 {
+            let mut k = base
+            while k < stop {
+                if s.col_words[k] == q_key {
+                    return Some(int.truncate(k - base))
+                }
+                k += 1
+            }
+            return None
+        }
+        let mut k = base
+        while k < stop {
+            if s.col_words[k] == q_key {
+                let sp = s.columns[k].name
+                if sp.len == nlen32 {
+                    let at: u64 = int.widen(sp.at)
+                    let mut ok = true
+                    for j in 7 .. nlen {
+                        let x = s.text[at + j]
+                        let y = name[j]
+                        if x != y {
+                            if (x ^ y) != 32 {
+                                ok = false
+                                break
+                            }
+                            let low = x | 32
+                            if low < b'a' || low > b'z' {
+                                ok = false
+                                break
+                            }
+                        }
+                    }
+                    if ok {
+                        return Some(int.truncate(k - base))
+                    }
+                }
+            }
+            k += 1
+        }
+        return None
+    }
+    let hash_at = s.tables[tid].col_hash_at
+    let mask = s.tables[tid].col_hash_mask
+    let mut h: u32 = 2166136261
+    for j in 0 .. nlen {
+        let x = name[j]
+        let low: u8 = if x >= b'A' && x <= b'Z' {
+            x | 32
+        } else {
+            x
+        }
+        h = int.wrapping_mul(h ^ int.widen(low), 16777619)
+    }
+    let mut slot = h & mask
+    loop {
+        let i = s.col_hash[int.widen(hash_at + slot)]
+        if i == ast.NONE {
+            return None
+        }
+        let k = base + int.widen(i)
+        if s.col_words[k] == q_key {
+            if nlen <= 7 {
+                return Some(i)
+            }
+            let sp = s.columns[k].name
+            if sp.len == nlen32 {
+                let at: u64 = int.widen(sp.at)
+                let mut ok = true
+                for j in 7 .. nlen {
+                    let x = s.text[at + j]
+                    let y = name[j]
+                    if x != y {
+                        if (x ^ y) != 32 {
+                            ok = false
+                            break
+                        }
+                        let low = x | 32
+                        if low < b'a' || low > b'z' {
+                            ok = false
+                            break
+                        }
+                    }
+                }
+                if ok {
+                    return Some(i)
+                }
+            }
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
+fn insert_table_slot(s: Schema, mut hash: List[u32], mask: u32, id: u32) noalloc {
+    let name = text(s, s.tables[int.widen(id)].name)
+    let mut slot = ast.hash_name(name) & mask
+    loop {
+        let cur = hash[int.widen(slot)]
+        if cur == ast.NONE {
+            hash[int.widen(slot)] = id
+            return
+        }
+        if ast.same_name(text(s, s.tables[int.widen(cur)].name), name) {
+            return
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
+fn index_table(mut s: Schema, id: u32) {
+    let kw = fold_key(text(s, s.tables[int.widen(id)].name))
+    list.push(mut s.table_words, kw)
+    let count = list.len(s.tables)
+    if count * 2 >= list.len(s.table_hash) {
+        let mut cap: u64 = 16
+        while cap <= count * 2 {
+            cap = cap << 1
+        }
+        let mask: u32 = int.truncate(cap - 1)
+        let mut next: List[u32] = list.with_capacity(cap)
+        list.fill(mut next, cap, ast.NONE)
+        for i in 0 .. count {
+            insert_table_slot(s, mut next, mask, int.truncate(i))
+        }
+        s.table_hash = take next
+        s.table_mask = mask
+        return
+    }
+    let mut held = core.replace(mut s.table_hash, list.new())
+    insert_table_slot(s, mut held, s.table_mask, id)
+    s.table_hash = take held
+}
+
+fn index_columns(mut s: Schema, mut t: Table) {
+    if t.columns_len <= 12 {
+        t.col_hash_at = 0
+        t.col_hash_mask = 0
+        return
+    }
+    let count: u64 = int.widen(t.columns_len)
+    let mut cap: u64 = 4
+    while cap <= count * 2 {
+        cap = cap << 1
+    }
+    let at = ast.size(s.col_hash)
+    let mask: u32 = int.truncate(cap - 1)
+    list.fill(mut s.col_hash, cap, ast.NONE)
     for i in 0u32 .. t.columns_len {
-        if ast.same_name(text(s, column(s, t, i).name), name) {
-            return Some(i)
+        let name = text(s, column(s, t, i).name)
+        let mut slot = ast.hash_name(name) & mask
+        loop {
+            let cur = s.col_hash[int.widen(at + slot)]
+            if cur == ast.NONE {
+                s.col_hash[int.widen(at + slot)] = i
+                break
+            }
+            if ast.same_name(text(s, column(s, t, cur).name), name) {
+                break
+            }
+            slot = (slot + 1) & mask
         }
     }
-    None
+    t.col_hash_at = at
+    t.col_hash_mask = mask
 }
 
 fn keep(mut s: Schema, b: Bytes) -> ast.Span {
@@ -385,9 +693,12 @@ pub fn load(mut p: pager.Pager) -> Result[Schema, pager.Fault] waits {
 }
 
 fn master(mut s: Schema) {
-    let sql: Bytes =
-        b"CREATE TABLE sqlite_master(type TEXT,name TEXT,tbl_name TEXT,rootpage INT,sql TEXT)"
-    let mut p = parse.parser(sql, ast.tree())
+    let mut sql: Bytes = list.new()
+    list.append(
+        mut sql,
+        b"CREATE TABLE sqlite_master(type TEXT,name TEXT,tbl_name TEXT,rootpage INT,sql TEXT)",
+    )
+    let mut p = parse.parser(take sql, ast.tree())
     match parse.create(mut p) {
         Ok(d) => {
             let name = keep(mut s, b"sqlite_master")
@@ -411,13 +722,14 @@ fn root_of(s: Schema, rows: List[Row], name: Bytes) -> u32 noalloc {
 fn define(mut s: Schema, rows: List[Row], stored: Row, descending: bool) {
     let mut sql: Bytes = list.new()
     list.append(mut sql, text(s, stored.sql))
-    let mut p = parse.parser(sql, ast.tree())
+    let mut p = parse.parser(take sql, ast.tree())
     match parse.create(mut p) {
         Ok(d) => {
             let mut row = stored
             row.name = keep(mut s, ast.name(p.tree, d.name))
             if d.select != ast.NONE {
-                add_view(mut s, d, p.tree, row)
+                let tree = core.replace(mut p.tree, ast.tree())
+                add_view(mut s, d, take tree, row)
             } else if !list.is_empty(d.columns) {
                 add_table(mut s, rows, d, p.tree, row.name, row.root, descending)
             } else {
@@ -431,7 +743,9 @@ fn define(mut s: Schema, rows: List[Row], stored: Row, descending: bool) {
             if stored.name.len != ast.NONE {
                 let mut t = blank(stored.name, stored.sql)
                 t.root = stored.root
+                let id = ast.size(s.tables)
                 list.push(mut s.tables, t)
+                index_table(mut s, id)
             }
         },
     }
@@ -442,9 +756,12 @@ fn blank(name: ast.Span, sql: ast.Span) -> Table noalloc {
         name: name,
         root: 0,
         is_view: false,
+        view: ast.NONE,
         sql: sql,
         columns_at: 0,
         columns_len: 0,
+        col_hash_at: 0,
+        col_hash_mask: 0,
         rowid: ast.NONE,
         indexes: ast.NONE,
         primary: ast.NONE,
@@ -455,7 +772,7 @@ fn blank(name: ast.Span, sql: ast.Span) -> Table noalloc {
     )
 }
 
-fn add_view(mut s: Schema, d: parse.Definition, tree: ast.Tree, row: Row) {
+fn add_view(mut s: Schema, d: parse.Definition, take tree: ast.Tree, row: Row) {
     let mut t = blank(row.name, row.sql)
     t.is_view = true
     t.supported = true
@@ -463,6 +780,8 @@ fn add_view(mut s: Schema, d: parse.Definition, tree: ast.Tree, row: Row) {
     t.columns_len = ast.size(d.names)
     for n in d.names {
         let name = keep(mut s, ast.name(tree, n))
+        let kw = fold_key(text(s, name))
+        list.push(mut s.col_words, kw)
         list.push(
             mut s.columns,
             Column(
@@ -477,7 +796,27 @@ fn add_view(mut s: Schema, d: parse.Definition, tree: ast.Tree, row: Row) {
             ),
         )
     }
+    index_columns(mut s, mut t)
+    let mut held = take tree
+    let names_at = ast.links(mut held, d.names)
+    let names_len = ast.size(d.names)
+    t.view = ast.size(s.views)
+    list.push(
+        mut s.views,
+        SavedView(
+            tree: take held,
+            select: d.select,
+            names_at: names_at,
+            names_len: names_len,
+            outputs_at: 0,
+            outputs_len: 0,
+            depth: 0,
+            resolved: false,
+        ),
+    )
+    let id = ast.size(s.tables)
     list.push(mut s.tables, t)
+    index_table(mut s, id)
 }
 
 fn add_table(
@@ -513,6 +852,8 @@ fn add_table(
         if c.generated {
             t.supported = false
         }
+        let kw = fold_key(text(s, label))
+        list.push(mut s.col_words, kw)
         list.push(
             mut s.columns,
             Column(
@@ -527,13 +868,15 @@ fn add_table(
             ),
         )
     }
+    index_columns(mut s, mut t)
     let id = ast.size(s.tables)
     list.push(mut s.tables, t)
+    index_table(mut s, id)
     let at: u64 = int.widen(id)
     let mut made: u32 = 0
     for k in d.constraints {
         let first = d.parts[int.widen(k.at)]
-        let column = part_column(s, t, d, tree, first)
+        let column = part_column(s, id, d, tree, first)
         if k.primary
             && k.len == 1
             && column < t.columns_len
@@ -551,9 +894,9 @@ fn add_table(
         let parts_at = ast.size(s.parts)
         for i in 0u32 .. k.len {
             let mut x = d.parts[int.widen(k.at + i)]
-            push_part(mut s, t, d, tree, x, descending)
+            push_part(mut s, id, t, d, tree, x, descending)
             if k.primary {
-                let c = part_column(s, t, d, tree, x)
+                let c = part_column(s, id, d, tree, x)
                 if c < t.columns_len {
                     s.columns[int.widen(t.columns_at + c)].primary = true
                 }
@@ -605,7 +948,7 @@ fn automatic(mut s: Schema, table: ast.Span, n: u32) -> ast.Span {
 
 fn part_column(
     s: Schema,
-    t: Table,
+    table_id: u32,
     d: parse.Definition,
     tree: ast.Tree,
     x: parse.Indexed,
@@ -613,7 +956,7 @@ fn part_column(
     if x.name == ast.NONE {
         return EXPRESSION
     }
-    match find_column(s, t, ast.name(tree, x.name)) {
+    match find_column(s, table_id, ast.name(tree, x.name)) {
         Some(c) => c,
         None => EXPRESSION,
     }
@@ -621,13 +964,14 @@ fn part_column(
 
 fn push_part(
     mut s: Schema,
+    table_id: u32,
     t: Table,
     d: parse.Definition,
     tree: ast.Tree,
     x: parse.Indexed,
     descending: bool,
 ) {
-    let c = part_column(s, t, d, tree, x)
+    let c = part_column(s, table_id, d, tree, x)
     let own = if c < t.columns_len {
         column(s, t, c).collation
     } else {
@@ -895,7 +1239,7 @@ fn add_index(
     }
     let at = ast.size(s.parts)
     for x in d.parts {
-        push_part(mut s, t, d, tree, x, descending)
+        push_part(mut s, table_id, t, d, tree, x, descending)
     }
     let unique = is_unique(text(s, row.sql))
     let mut x = new_index(s, table_id, t, row.name, row.root, at, ast.size(d.parts), unique, false)
@@ -908,9 +1252,13 @@ fn add_index(
     extend(mut s, id)
 }
 
-fn is_unique(sql: Bytes) -> bool {
-    let tokens = lex.tokens(sql)
-    list.len(tokens) > 1 && tokens[1].word == Unique
+fn is_unique(sql: Bytes) -> bool noalloc {
+    let mut pos: u64 = 0
+    let first = lex.next(sql, mut pos)
+    if first.meta == lex.SORT_END {
+        return false
+    }
+    (lex.next(sql, mut pos).meta >> 8) == lex.W_UNIQUE
 }
 
 fn find_index(s: Schema, t: Table, name: Bytes) -> u32 noalloc {
