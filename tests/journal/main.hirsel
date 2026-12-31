@@ -39,7 +39,7 @@ fn journal(db: Bytes, super_name: Bytes) -> Bytes {
     take result
 }
 
-pub fn main(d: Dir) -> Result[(), Exit] waits {
+pub fn main(d: Dir) -> Result[(), Exit] {
     let mut db: Bytes = list.new()
     result.unwrap(std.file.read_bounded(d, mut db, "baseline", 1048576))
     result.unwrap(std.file.write(d, "control", journal(db, b"")))

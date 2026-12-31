@@ -59,7 +59,7 @@ fn clone_bytes(src: Bytes) -> Bytes {
     take out
 }
 
-fn read_file_bytes(d: Dir, name: String) -> Bytes waits {
+fn read_file_bytes(d: Dir, name: String) -> Bytes {
     let mut f = result.unwrap(host.open(d, name, Read))
     let mut out: Bytes = list.with_capacity(4096)
     loop {
@@ -73,7 +73,7 @@ fn read_file_bytes(d: Dir, name: String) -> Bytes waits {
     take out
 }
 
-fn write_file_bytes(d: Dir, name: String, data: Bytes) waits {
+fn write_file_bytes(d: Dir, name: String, data: Bytes) {
     let mut f = result.unwrap(host.open(d, name, Write))
     if list.len(data) > 0 {
         result.unwrap(host.write(mut f, data))
@@ -81,11 +81,11 @@ fn write_file_bytes(d: Dir, name: String, data: Bytes) waits {
     result.unwrap(host.close(take f))
 }
 
-fn remove_if_exists(d: Dir, name: String) waits {
+fn remove_if_exists(d: Dir, name: String) {
     let _ = host.remove(d, name)
 }
 
-fn clean_db_files(d: Dir, leaf: String) waits {
+fn clean_db_files(d: Dir, leaf: String) {
     remove_if_exists(d, leaf)
     remove_if_exists(d, "\(leaf)-wal")
     remove_if_exists(d, "\(leaf)-shm")
@@ -111,7 +111,7 @@ fn read_varint(buf: Bytes, start: u64) -> (u64, u64) {
     (val, i)
 }
 
-fn integrity_is_ok(mut db: sqlite.Db) -> Result[bool, sqlite.SqliteError] waits {
+fn integrity_is_ok(mut db: sqlite.Db) -> Result[bool, sqlite.SqliteError] {
     let mut s = sqlite.prepare(mut db, "pragma integrity_check")?
     let mut ok = false
     match sqlite.step(mut s)? {
@@ -138,7 +138,7 @@ fn drain_stmt(
     sql: String,
     mut scratch: Bytes,
     mut rows: sqlite.Rows,
-) -> bool waits {
+) -> bool {
     let mut saw_error = false
     match sqlite.prepare(mut db, sql) {
         Error(_) => {
@@ -194,7 +194,7 @@ fn probe_corrupt_image(
     label: String,
     mut scratch: Bytes,
     mut rows: sqlite.Rows,
-) waits {
+) {
     clean_db_files(d, leaf)
     write_file_bytes(d, leaf, data)
     let mut detected = false
@@ -270,7 +270,7 @@ fn build_seed_db(
     page_size: u64,
     row_count: i64,
     blob_len: u64,
-) -> Result[Bytes, sqlite.SqliteError] waits {
+) -> Result[Bytes, sqlite.SqliteError] {
     clean_db_files(d, leaf)
     let mut db = sqlite.open(f, d, leaf)?
     sqlite.exec(mut db, "pragma page_size = \(page_size); pragma journal_mode = delete;")?
@@ -374,7 +374,7 @@ fn find_overflow_cell(db: Bytes, page_size: u64) -> (u64, u64, u64, u64) {
 fn fuzz_binary_db_header_btree_overflow_records(
     f: Foreign[sqlite.Sqlite],
     d: Dir,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let seed_small = build_seed_db(f, d, "seed512.db", 512, 48, 2500)?
     let seed_4k = build_seed_db(f, d, "seed4k.db", 4096, 30, 12000)?
     let pages_small = list.len(seed_small) / 512
@@ -1168,7 +1168,7 @@ fn probe_wal_case(
     shm_bytes: Option[Bytes],
     mut scratch: Bytes,
     mut rows: sqlite.Rows,
-) waits {
+) {
     clean_db_files(d, leaf)
     write_file_bytes(d, leaf, db_bytes)
     write_file_bytes(d, "\(leaf)-wal", wal_bytes)
@@ -1198,7 +1198,7 @@ fn probe_journal_case(
     expect_code: Option[i32],
     mut scratch: Bytes,
     mut rows: sqlite.Rows,
-) waits {
+) {
     clean_db_files(d, leaf)
     write_file_bytes(d, leaf, db_bytes)
     write_file_bytes(d, "\(leaf)-journal", j_bytes)
@@ -1233,7 +1233,7 @@ fn probe_journal_case(
 fn fuzz_wal_journal_and_leaf_names(
     f: Foreign[sqlite.Sqlite],
     d: Dir,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut scratch: Bytes = list.with_capacity(4096)
     let mut rows = sqlite.rows()
     let seed_wal_leaf = "wseed.db"
@@ -1526,7 +1526,7 @@ fn repeat_wrap(prefix: String, core: String, suffix: String, depth: u64) -> Stri
     take out
 }
 
-fn probe_sql(mut db: sqlite.Db, sql: String, mut scratch: Bytes, mut rows: sqlite.Rows) waits {
+fn probe_sql(mut db: sqlite.Db, sql: String, mut scratch: Bytes, mut rows: sqlite.Rows) {
     let _ = sqlite.exec(mut db, sql)
     match sqlite.prepare(mut db, sql) {
         Error(_) => {},
@@ -1678,7 +1678,7 @@ const TEMPLATES: Inline[
 @test
 fn fuzz_sql_lexer_parser_expr_oracle(
     f: Foreign[sqlite.Sqlite],
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     sqlite.exec(
         mut db,
@@ -2531,7 +2531,7 @@ fn verify_db_matches_oracle(
     check_integrity: bool,
     mut scratch: Bytes,
     mut collected: sqlite.Rows,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let sorted = sort_by_id(expected_rows)
     let mut s = sqlite.prepare(
         mut db,
@@ -2677,7 +2677,7 @@ fn bind_tag(
     mut s: sqlite.Stmt,
     slot: u32,
     tag: Option[String],
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     match tag {
         Some(text) => sqlite.bind_text(mut s, slot, text),
         None => sqlite.bind_null(mut s, slot),
@@ -2698,7 +2698,7 @@ fn run_diff_campaign(
     journal_mode: String,
     steps: u64,
     seed: u64,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     match d {
         Some(dir) => clean_db_files(dir, leaf),
         None => {},
@@ -3075,7 +3075,7 @@ fn run_diff_campaign(
 fn differential_tx_crud_index_recovery_oracle(
     f: Foreign[sqlite.Sqlite],
     d: Dir,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     run_diff_campaign(f, None, "", "", 200, 0x10001u64)?
     run_diff_campaign(f, Some(d), "diff_del.db", "delete", 220, 0x20002u64)?
     run_diff_campaign(f, Some(d), "diff_wal.db", "wal", 220, 0x30003u64)

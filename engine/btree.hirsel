@@ -102,7 +102,7 @@ fn here(p: pager.Pager, c: Cursor) -> pager.Fault noalloc {
     Corrupt(page: page)
 }
 
-fn enter(mut p: pager.Pager, mut c: Cursor, page: u32) -> Result[(), pager.Fault] waits {
+fn enter(mut p: pager.Pager, mut c: Cursor, page: u32) -> Result[(), pager.Fault] {
     let id = pager.fetch(mut p, page)?
     let f: u64 = int.widen(id)
     let kind = p.frames[f].kind
@@ -232,7 +232,7 @@ fn child(p: pager.Pager, c: Cursor, slot: u64) -> u32 noalloc {
     list.word_be(p.mem, c.base + int.widen(offset))
 }
 
-fn descend(mut p: pager.Pager, mut c: Cursor, slot: u64) -> Result[(), pager.Fault] waits {
+fn descend(mut p: pager.Pager, mut c: Cursor, slot: u64) -> Result[(), pager.Fault] {
     let next = child(p, c, slot)
     if c.depth + 1 >= DEPTH {
         return Error(here(p, c))
@@ -250,24 +250,24 @@ fn descend(mut p: pager.Pager, mut c: Cursor, slot: u64) -> Result[(), pager.Fau
     Ok(())
 }
 
-fn start(mut p: pager.Pager, mut c: Cursor) -> Result[(), pager.Fault] waits {
+fn start(mut p: pager.Pager, mut c: Cursor) -> Result[(), pager.Fault] {
     c.depth = 0
     c.steps = 0
     mark(mut c, LIVE, false)
     enter(mut p, mut c, int.truncate(c.root))
 }
 
-pub fn first(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+pub fn first(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     start(mut p, mut c)?
     leftmost(mut p, mut c)
 }
 
-pub fn empty(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+pub fn empty(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     start(mut p, mut c)?
     Ok(has(c, LEAF) && c.cells == 0)
 }
 
-fn leftmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+fn leftmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     while !has(c, LEAF) {
         descend(mut p, mut c, 0)?
     }
@@ -282,12 +282,12 @@ fn leftmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] wait
     arrive(p, mut c)
 }
 
-pub fn last(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+pub fn last(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     start(mut p, mut c)?
     rightmost(mut p, mut c)
 }
 
-fn rightmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+fn rightmost(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     while !has(c, LEAF) {
         let cells = c.cells
         descend(mut p, mut c, cells)?
@@ -365,7 +365,7 @@ pub fn step(p: pager.Pager, mut c: Cursor) -> bool noalloc {
     false
 }
 
-pub fn next(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+pub fn next(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     if !has(c, LIVE) {
         return Ok(false)
     }
@@ -381,7 +381,7 @@ pub fn next(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] wait
     climb(mut p, mut c)
 }
 
-fn climb(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+fn climb(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     while c.depth > 0 {
         c.depth -= 1
         let slot: u64 = int.widen(c.slots[c.depth])
@@ -399,7 +399,7 @@ fn climb(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
     Ok(false)
 }
 
-pub fn prev(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+pub fn prev(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     if !has(c, LIVE) {
         return Ok(false)
     }
@@ -415,7 +415,7 @@ pub fn prev(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] wait
     retreat(mut p, mut c)
 }
 
-fn retreat(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+fn retreat(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     while c.depth > 0 {
         c.depth -= 1
         let slot: u64 = int.widen(c.slots[c.depth])
@@ -501,7 +501,7 @@ fn lower_plain(p: pager.Pager, c: Cursor, key: i64) -> u64 noalloc {
     lo
 }
 
-pub fn seek_rowid(mut p: pager.Pager, mut c: Cursor, key: i64) -> Result[bool, pager.Fault] waits {
+pub fn seek_rowid(mut p: pager.Pager, mut c: Cursor, key: i64) -> Result[bool, pager.Fault] {
     if has(c, LIVE) && has(c, LEAF) {
         if c.rowid == key {
             return Ok(true)
@@ -539,7 +539,7 @@ pub fn seek_range(
     mut c: Cursor,
     key: i64,
     bound: Bound,
-) -> Result[bool, pager.Fault] waits {
+) -> Result[bool, pager.Fault] {
     let exact = seek_rowid(mut p, mut c, key)?
     match bound {
         AtLeast => {
@@ -569,7 +569,7 @@ pub fn seek_range(
     }
 }
 
-fn before(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] waits {
+fn before(mut p: pager.Pager, mut c: Cursor) -> Result[bool, pager.Fault] {
     if has(c, LEAF) {
         if c.slot > 0 {
             c.slot -= 1
@@ -587,7 +587,7 @@ pub fn read_payload(
     from: u64,
     count: u64,
     mut out: Bytes,
-) -> Result[(), pager.Fault] waits {
+) -> Result[(), pager.Fault] {
     if from + count > c.size {
         return Error(here(p, c))
     }
@@ -643,7 +643,7 @@ pub fn order_spilled(
     c: Cursor,
     key: record.Key,
     mut spill: Bytes,
-) -> Result[Order, pager.Fault] waits {
+) -> Result[Order, pager.Fault] {
     let need = record.lead(p.mem, c.body, c.local, c.size, list.len(key.fields))
     if need <= c.local {
         return option_order(record.compare(p.mem, c.body, c.size, key), p, c)
@@ -660,7 +660,7 @@ fn order_cell(
     slot: u64,
     key: record.Key,
     mut spill: Bytes,
-) -> Result[Order, pager.Fault] waits {
+) -> Result[Order, pager.Fault] {
     let mut probe = c
     probe.slot = slot
     if !settle(p, mut probe) {
@@ -919,7 +919,7 @@ pub fn seek_key(
     key: record.Key,
     bound: Bound,
     mut spill: Bytes,
-) -> Result[bool, pager.Fault] waits {
+) -> Result[bool, pager.Fault] {
     let past = match bound {
         AtLeast | Below => false,
         Above | AtMost => true,
@@ -978,7 +978,7 @@ pub fn seek_key(
     }
 }
 
-pub fn count(mut p: pager.Pager, mut c: Cursor) -> Result[u64, pager.Fault] waits {
+pub fn count(mut p: pager.Pager, mut c: Cursor) -> Result[u64, pager.Fault] {
     let mut total: u64 = 0
     if !first(mut p, mut c)? {
         return Ok(0)

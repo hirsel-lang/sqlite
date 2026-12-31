@@ -644,7 +644,7 @@ pub fn fields(mem: Bytes, body: u64, size: u64, mut out: List[record.Reg]) -> bo
     true
 }
 
-pub fn load(mut p: pager.Pager) -> Result[Schema, pager.Fault] waits {
+pub fn load(mut p: pager.Pager) -> Result[Schema, pager.Fault] {
     let mut s = empty()
     let mut raw: Bytes = list.new()
     let mut rows: List[Row] = list.new()
@@ -1272,7 +1272,7 @@ fn find_index(s: Schema, t: Table, name: Bytes) -> u32 noalloc {
     x
 }
 
-fn statistics(mut p: pager.Pager, mut s: Schema) -> Result[(), pager.Fault] waits {
+fn statistics(mut p: pager.Pager, mut s: Schema) -> Result[(), pager.Fault] {
     let Some(id) = find(s, b"sqlite_stat1") else {
         return Ok(())
     }

@@ -195,7 +195,7 @@ pub fn run(
     most: u64,
     mut tally: Tally,
     mut log: String,
-) waits {
+) {
     let mut l = Lines(text: take text, at: 0, number: 0)
     let mut rows = peer.none()
     let mut skip = false

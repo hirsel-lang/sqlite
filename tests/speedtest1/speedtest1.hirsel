@@ -194,7 +194,7 @@ fn finish(mut b: Bench) -> String {
     out
 }
 
-fn run(mut b: Bench, mut s: sqlite.Stmt, columns: u32) -> Result[(), sqlite.SqliteError] waits {
+fn run(mut b: Bench, mut s: sqlite.Stmt, columns: u32) -> Result[(), sqlite.SqliteError] {
     list.clear(mut b.result)
     loop {
         match sqlite.step(mut s)? {
@@ -237,7 +237,7 @@ pub fn main_set(
     c: Clock,
     size: u32,
     verify: bool,
-) -> Result[Report, sqlite.SqliteError] waits {
+) -> Result[Report, sqlite.SqliteError] {
     let mut b = Bench(
         x: 0,
         y: 0,

@@ -7,7 +7,7 @@ pub fn main(
     c: Clock,
     args_: Args,
     output: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let verify = option.unwrap(args.get(args_, 0)) == "verify"
     let size: u32 = int
         .narrow(result.unwrap(std.int.parse_uint(option.unwrap(args.get(args_, 1)), 10)))

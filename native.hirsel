@@ -3,21 +3,21 @@
 pub fn open_memory(
     f: Foreign[sqlite.Sqlite],
     mut e: Bytes,
-) -> Option[foreign.Ptr[sqlite.DbHandle]] waits
+) -> Option[foreign.Ptr[sqlite.DbHandle]]
 
 pub fn exec(
     f: Foreign[sqlite.Sqlite],
     db: foreign.Ptr[sqlite.DbHandle],
     sql: Bytes,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn prepare(
     f: Foreign[sqlite.Sqlite],
     db: foreign.Ptr[sqlite.DbHandle],
     sql: Bytes,
     mut e: Bytes,
-) -> Option[foreign.Ptr[sqlite.StmtHandle]] waits
+) -> Option[foreign.Ptr[sqlite.StmtHandle]]
 
 pub fn bind_i64(
     f: Foreign[sqlite.Sqlite],
@@ -25,7 +25,7 @@ pub fn bind_i64(
     i: u32,
     v: i64,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn bind_f64(
     f: Foreign[sqlite.Sqlite],
@@ -33,7 +33,7 @@ pub fn bind_f64(
     i: u32,
     v: f64,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn bind_blob(
     f: Foreign[sqlite.Sqlite],
@@ -41,7 +41,7 @@ pub fn bind_blob(
     i: u32,
     v: Bytes,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn bind_text(
     f: Foreign[sqlite.Sqlite],
@@ -49,14 +49,14 @@ pub fn bind_text(
     i: u32,
     v: Bytes,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn bind_null(
     f: Foreign[sqlite.Sqlite],
     s: foreign.Ptr[sqlite.StmtHandle],
     i: u32,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn bind_queued(
     f: Foreign[sqlite.Sqlite],
@@ -64,7 +64,7 @@ pub fn bind_queued(
     rewind: u32,
     binds: Bytes,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn step(
     f: Foreign[sqlite.Sqlite],
@@ -73,7 +73,7 @@ pub fn step(
     numbers_as_text: u32,
     binds: Bytes,
     mut out: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn collect(
     f: Foreign[sqlite.Sqlite],
@@ -83,7 +83,7 @@ pub fn collect(
     max: u64,
     mut out: Bytes,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 /// collect on the caller's thread, without waiting. 0 means that it gave up and the
 /// caller runs collect.
@@ -95,17 +95,17 @@ pub fn collect_now(
     max: u64,
     mut out: Bytes,
     mut e: Bytes,
-) -> i32
+) -> i32 nowait
 
 pub fn take_result(
     f: Foreign[sqlite.Sqlite],
     s: foreign.Ptr[sqlite.StmtHandle],
     mut out: Bytes,
-) -> i32 waits
+) -> i32
 
-pub fn column_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> i64 waits
+pub fn column_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> i64
 
-pub fn column_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> f64 waits
+pub fn column_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> f64
 
 pub fn column_copy(
     f: Foreign[sqlite.Sqlite],
@@ -114,26 +114,26 @@ pub fn column_copy(
     mut out: Bytes,
     start: u64,
     mut e: Bytes,
-) -> i64 waits
+) -> i64
 
 pub fn reset(
     f: Foreign[sqlite.Sqlite],
     s: foreign.Ptr[sqlite.StmtHandle],
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
-pub fn finalize(f: Foreign[sqlite.Sqlite], take s: foreign.Ptr[sqlite.StmtHandle]) -> i32 waits
+pub fn finalize(f: Foreign[sqlite.Sqlite], take s: foreign.Ptr[sqlite.StmtHandle]) -> i32
 
-pub fn close(f: Foreign[sqlite.Sqlite], take db: foreign.Ptr[sqlite.DbHandle]) -> i32 waits
+pub fn close(f: Foreign[sqlite.Sqlite], take db: foreign.Ptr[sqlite.DbHandle]) -> i32
 
-pub fn errstr(f: Foreign[sqlite.Sqlite], code: i32, mut e: Bytes)
+pub fn errstr(f: Foreign[sqlite.Sqlite], code: i32, mut e: Bytes) nowait
 
 pub fn open(
     f: Foreign[sqlite.Sqlite],
     d: Dir,
     name: Bytes,
     mut e: Bytes,
-) -> Option[foreign.Ptr[sqlite.DbHandle]] waits
+) -> Option[foreign.Ptr[sqlite.DbHandle]]
 
 pub fn prepare_batch(
     f: Foreign[sqlite.Sqlite],
@@ -141,9 +141,9 @@ pub fn prepare_batch(
     sql: Bytes,
     count: u64,
     mut e: Bytes,
-) -> Option[foreign.Ptr[sqlite.BatchHandle]] waits
+) -> Option[foreign.Ptr[sqlite.BatchHandle]]
 
-pub fn batch_has_rows(f: Foreign[sqlite.Sqlite], batch: foreign.Ptr[sqlite.BatchHandle]) -> u32
+pub fn batch_has_rows(f: Foreign[sqlite.Sqlite], batch: foreign.Ptr[sqlite.BatchHandle]) -> u32 nowait
 
 pub fn run_batch(
     f: Foreign[sqlite.Sqlite],
@@ -152,9 +152,9 @@ pub fn run_batch(
     count: u64,
     mut out: Bytes,
     mut e: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn finalize_batch(
     f: Foreign[sqlite.Sqlite],
     take batch: foreign.Ptr[sqlite.BatchHandle],
-) -> i32 waits
+) -> i32

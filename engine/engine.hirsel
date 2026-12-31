@@ -23,14 +23,14 @@ pub type Statement {
     row: bool
 }
 
-pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Database, pager.Fault] waits {
+pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Database, pager.Fault] {
     let mut p = pager.open(take file, cache_bytes)?
     let mut s = schema.load(mut p)?
     resolve.views(mut s)
     Ok(Database(pager: take p, schema: take s, version: 0))
 }
 
-pub fn open_at(d: Dir, name: String, cache_bytes: u64) -> Result[Database, pager.Fault] waits {
+pub fn open_at(d: Dir, name: String, cache_bytes: u64) -> Result[Database, pager.Fault] {
     let mut first: Bytes = list.with_capacity(1)
     match std.file.open(d, "\(name)-journal", Read) {
         Ok(journal) => {
@@ -49,7 +49,7 @@ pub fn open_at(d: Dir, name: String, cache_bytes: u64) -> Result[Database, pager
     open(take file, cache_bytes)
 }
 
-pub fn refresh(mut db: Database) -> Result[bool, pager.Fault] waits {
+pub fn refresh(mut db: Database) -> Result[bool, pager.Fault] {
     if !pager.refresh(mut db.pager)? {
         return Ok(false)
     }
@@ -70,7 +70,7 @@ pub fn refresh(mut db: Database) -> Result[bool, pager.Fault] waits {
     }
 }
 
-pub fn free_pages(mut db: Database) -> Result[u32, pager.Fault] waits {
+pub fn free_pages(mut db: Database) -> Result[u32, pager.Fault] {
     pager.free_pages(mut db.pager)
 }
 
@@ -128,7 +128,7 @@ pub fn prepare(db: Database, sql: Bytes) -> Result[Statement, pager.Fault] {
     ))
 }
 
-pub fn step(mut db: Database, mut s: Statement) -> Result[bool, pager.Fault] waits {
+pub fn step(mut db: Database, mut s: Statement) -> Result[bool, pager.Fault] {
     if s.version != db.version {
         if s.started {
             return Error(Interrupted)

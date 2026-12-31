@@ -7,7 +7,7 @@ fn fuzz(
     most: u64,
     shown: u64,
     named: bool,
-) waits {
+) {
     let base = "fuzz-\(seed).db"
     let mut c = result.unwrap(sqlite.open(f, d, base))
     let page = 512u64 << (seed % 8)
@@ -63,7 +63,7 @@ fn fuzz(
     }
 }
 
-pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[sqlite.Sqlite], d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] {
     let most: u64 = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 0)), 10))
     if args.get(argv, 1) == Some("fuzz") || args.get(argv, 1) == Some("named") {
         let seed = result.unwrap(std.int.parse_uint(option.unwrap(args.get(argv, 2)), 10))

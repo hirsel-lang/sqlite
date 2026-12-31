@@ -156,14 +156,14 @@ pub fn parse_header(raw: Bytes, file_size: u64) -> Result[Header, Fault] {
     ))
 }
 
-pub fn read_header(mut file: HostFile) -> Result[Header, Fault] waits {
+pub fn read_header(mut file: HostFile) -> Result[Header, Fault] {
     let stat = host.stat_file(mut file) ?=> Io
     let mut raw: Bytes = list.with_capacity(100)
     read_full(mut file, 0, mut raw)?
     parse_header(raw, stat.size)
 }
 
-fn read_full(mut file: HostFile, at: u64, mut out: Bytes) -> Result[(), Fault] waits {
+fn read_full(mut file: HostFile, at: u64, mut out: Bytes) -> Result[(), Fault] {
     while list.len(out) < list.capacity(out) {
         let n = host.read_at(mut file, at + list.len(out), mut out) ?=> Io
         if n == 0 {
@@ -173,7 +173,7 @@ fn read_full(mut file: HostFile, at: u64, mut out: Bytes) -> Result[(), Fault] w
     Ok(())
 }
 
-pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Pager, Fault] waits {
+pub fn open(take file: HostFile, cache_bytes: u64) -> Result[Pager, Fault] {
     let mut file = take file
     let header = read_header(mut file)?
     match header.encoding {
@@ -218,7 +218,7 @@ fn fit_cache(mut p: Pager) {
     p.usable = p.header.usable
 }
 
-pub fn refresh(mut p: Pager) -> Result[bool, Fault] waits {
+pub fn refresh(mut p: Pager) -> Result[bool, Fault] {
     let header = read_header(mut p.file)?
     let resized = header.page_size != p.header.page_size || header.usable != p.header.usable
     if !resized
@@ -248,7 +248,7 @@ pub fn refresh(mut p: Pager) -> Result[bool, Fault] waits {
     Ok(true)
 }
 
-pub fn fetch(mut p: Pager, page: u32) -> Result[u32, Fault] waits {
+pub fn fetch(mut p: Pager, page: u32) -> Result[u32, Fault] {
     let mut f = p.buckets[int.widen(page & p.mask)]
     while f != NONE {
         let at: u64 = int.widen(f)
@@ -276,7 +276,7 @@ pub fn unpin(mut p: Pager, frame: u32) noalloc {
     }
 }
 
-pub fn free_pages(mut p: Pager) -> Result[u32, Fault] waits {
+pub fn free_pages(mut p: Pager) -> Result[u32, Fault] {
     let mut trunk = p.header.freelist_trunk
     let mut seen: u32 = 0
     while trunk != 0 {
@@ -364,7 +364,7 @@ fn pointers_fit(page: Bytes, array: u64, cells: u64, usable: u64) -> bool noallo
     sound
 }
 
-cold fn load(mut p: Pager, page: u32) -> Result[u32, Fault] waits {
+cold fn load(mut p: Pager, page: u32) -> Result[u32, Fault] {
     if page == 0 || page > p.page_count {
         return Error(Corrupt(page: page))
     }

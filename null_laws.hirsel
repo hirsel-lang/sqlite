@@ -13,7 +13,7 @@ fn rows(
     sql: String,
     width: u32,
     expected: List[Cell],
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut s = sqlite.prepare(mut db, sql)?
     let mut at = 0u64
     while at < list.len(expected) {
@@ -53,7 +53,7 @@ fn rows(
 }
 
 @test
-fn upstream_null_semantics(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn upstream_null_semantics(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     // null-1.0
     sqlite.exec(

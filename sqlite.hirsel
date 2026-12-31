@@ -139,7 +139,7 @@ fn check_sql(sql: Bytes) -> Result[(), SqliteError] {
     Ok(())
 }
 
-pub fn open_memory(f: Foreign[Sqlite]) -> Result[Db, SqliteError] waits {
+pub fn open_memory(f: Foreign[Sqlite]) -> Result[Db, SqliteError] {
     let mut e = error_buffer()
     match native.open_memory(f, mut e) {
         None => Error(read_error(e)),
@@ -153,14 +153,14 @@ pub fn open_memory(f: Foreign[Sqlite]) -> Result[Db, SqliteError] waits {
     }
 }
 
-pub fn exec(mut db: Db, sql: String) -> Result[(), SqliteError] waits {
+pub fn exec(mut db: Db, sql: String) -> Result[(), SqliteError] {
     let text = string.as_bytes(sql)
     check_sql(text)?
     let rc = native.exec(db.f, db.p, text, mut db.err)
     status(rc, db.err)
 }
 
-pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError] waits {
+pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError] {
     let text = string.as_bytes(sql)
     check_sql(text)?
     match native.prepare(db.f, db.p, text, mut db.err) {
@@ -207,7 +207,7 @@ fn rewound(s: Stmt) -> bool {
 }
 
 // Hands SQLite the reset and the binds it is owed.
-fn settle(mut s: Stmt) -> Result[(), SqliteError] waits {
+fn settle(mut s: Stmt) -> Result[(), SqliteError] {
     let rewind = rewound(s)
     if !rewind && list.len(s.binds) == 0 {
         return Ok(())
@@ -231,7 +231,7 @@ fn settle(mut s: Stmt) -> Result[(), SqliteError] waits {
 
 // Whether a bind of size bytes can wait for the next step. Only one that SQLite
 // is certain to accept does, so a refusal comes from the bind that earned it.
-fn queue(mut s: Stmt, i: u32, size: u64) -> Result[bool, SqliteError] waits {
+fn queue(mut s: Stmt, i: u32, size: u64) -> Result[bool, SqliteError] {
     check_bind(i)?
     match s.state {
         Ready | Rewound => {},
@@ -255,7 +255,7 @@ fn put_bind(mut binds: Bytes, i: u32, kind: u32, word: u64, data: Bytes) {
     list.append(mut binds, data)
 }
 
-pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits {
+pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] {
     if queue(mut s, i, 0)? {
         put_bind(mut s.binds, i, 1, int.truncate(v), b"")
         return Ok(())
@@ -265,7 +265,7 @@ pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits {
     status(rc, e)
 }
 
-pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] waits {
+pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] {
     if queue(mut s, i, 0)? {
         put_bind(mut s.binds, i, 2, float.to_bits64(v), b"")
         return Ok(())
@@ -275,7 +275,7 @@ pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] waits {
     status(rc, e)
 }
 
-pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] waits {
+pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] {
     if queue(mut s, i, list.len(v))? {
         put_bind(mut s.binds, i, 4, list.len(v), v)
         return Ok(())
@@ -285,7 +285,7 @@ pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] wait
     status(rc, e)
 }
 
-pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] waits {
+pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] {
     let text = string.as_bytes(v)
     if queue(mut s, i, list.len(text))? {
         put_bind(mut s.binds, i, 3, list.len(text), text)
@@ -296,7 +296,7 @@ pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] wait
     status(rc, e)
 }
 
-pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError] waits {
+pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError] {
     if queue(mut s, i, 0)? {
         put_bind(mut s.binds, i, 5, 0, b"")
         return Ok(())
@@ -306,7 +306,7 @@ pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError] waits {
     status(rc, e)
 }
 
-pub fn step(mut s: Stmt) -> Result[Step, SqliteError] waits {
+pub fn step(mut s: Stmt) -> Result[Step, SqliteError] {
     let cells = CELL * int.widen(s.columns)
     if list.len(s.row) < cells {
         let missing = cells - list.len(s.row)
@@ -348,7 +348,7 @@ pub fn rows() -> Rows {
 /// out, and resets s. The result may take max_bytes: 16 for each value, and the
 /// bytes of its text and blobs. A larger one is SqliteError code 18. After an
 /// error out has no rows.
-pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteError] waits {
+pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteError] {
     out.count = 0
     out.columns = s.columns
     match s.state {
@@ -488,12 +488,12 @@ fn kind_of(code: u32) -> Kind {
     }
 }
 
-pub fn column_kind(mut s: Stmt, i: u32) -> Kind waits {
+pub fn column_kind(mut s: Stmt, i: u32) -> Kind {
     let at = cell(s, i)
     kind_at(s.row, at)
 }
 
-pub fn column_i64(mut s: Stmt, i: u32) -> i64 waits {
+pub fn column_i64(mut s: Stmt, i: u32) -> i64 {
     let at = cell(s, i)
     match kind_at(s.row, at) {
         Integer => list.word_le(s.row, at),
@@ -501,7 +501,7 @@ pub fn column_i64(mut s: Stmt, i: u32) -> i64 waits {
     }
 }
 
-pub fn column_f64(mut s: Stmt, i: u32) -> f64 waits {
+pub fn column_f64(mut s: Stmt, i: u32) -> f64 {
     let at = cell(s, i)
     match kind_at(s.row, at) {
         Float => float.from_bits64(list.word_le(s.row, at)),
@@ -509,7 +509,7 @@ pub fn column_f64(mut s: Stmt, i: u32) -> f64 waits {
     }
 }
 
-pub fn column_bytes(mut s: Stmt, i: u32, mut out: Bytes) -> Result[(), SqliteError] waits {
+pub fn column_bytes(mut s: Stmt, i: u32, mut out: Bytes) -> Result[(), SqliteError] {
     let at = cell(s, i)
     let from: u32 = list.word_le(s.row, at + 8)
     let length: u32 = list.word_le(s.row, at + 12)
@@ -569,7 +569,7 @@ fn hold_more(mut s: Stmt, at: u64, size: u64) {
     }
 }
 
-pub fn reset(mut s: Stmt) -> Result[(), SqliteError] waits {
+pub fn reset(mut s: Stmt) -> Result[(), SqliteError] {
     match s.state {
         Ready | Rewound => return Ok(()),
         Finished => {
@@ -583,7 +583,7 @@ pub fn reset(mut s: Stmt) -> Result[(), SqliteError] waits {
     status(rc, s.row)
 }
 
-pub fn close(take db: Db) -> Result[(), SqliteError] waits {
+pub fn close(take db: Db) -> Result[(), SqliteError] {
     let Db(f: f, p: p, err: _) = take db
     let rc = native.close(f, p)
     if rc == 0 {
@@ -593,7 +593,7 @@ pub fn close(take db: Db) -> Result[(), SqliteError] waits {
     }
 }
 
-pub fn finalize(take s: Stmt) -> Result[(), SqliteError] waits {
+pub fn finalize(take s: Stmt) -> Result[(), SqliteError] {
     let Stmt(
         f: f,
         p: p,
@@ -681,7 +681,7 @@ fn valid_leaf(name: Bytes) -> bool {
     true
 }
 
-pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError] waits {
+pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError] {
     let leaf = string.as_bytes(name)
     if !valid_leaf(leaf) {
         return Error(SqliteError(
@@ -727,7 +727,7 @@ pub type Outcome {
 }
 
 /// Prepare reusable statements for a batch. Their indices start at zero.
-pub fn prepare_batch(mut db: Db, statements: List[String]) -> Result[Batch, SqliteError] waits {
+pub fn prepare_batch(mut db: Db, statements: List[String]) -> Result[Batch, SqliteError] {
     let mut room = 0u64
     for statement in statements {
         room += 8 + list.len(string.as_bytes(statement))
@@ -794,7 +794,7 @@ const OUTCOME_HEADER: u64 = 288
 pub fn run_batch(
     mut batch: Batch,
     max_bytes: u64,
-) -> Result[List[Result[Outcome, SqliteError]], SqliteError] waits {
+) -> Result[List[Result[Outcome, SqliteError]], SqliteError] {
     let count = batch.count
     let mut room = 0u64
     if count > 0 {

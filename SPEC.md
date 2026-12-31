@@ -235,7 +235,7 @@ except `errstr` and `collect_now`, and every `e` is an error buffer:
   nothing fallible in between; the error buffer comes after:
 
   ```hirsel unbuilt
-  pub fn close(take db: Db) -> Result[(), SqliteError] waits {
+  pub fn close(take db: Db) -> Result[(), SqliteError] {
     let Db(f: f, p: p) = take db          // db ends without its finalizer
     let rc = native.close(f, p)            // a release: not cancelled, allocates nothing
     if rc == 0 { Ok(()) } else { Error(release_error(f, rc)) }
@@ -268,7 +268,7 @@ its WAL and its `-shm`. Temporary files never reach a directory.
   descriptor table being full, is delivered as `d_fd = -1`, and the callee returns its own
   error.
 - **API.** `pub fn open(f: Foreign[Sqlite], d: Dir, name: String) -> Result[Db, SqliteError]
-  waits`, over `native.open(f, d, name: Bytes, mut e) -> Option[foreign.Ptr[DbHandle]] waits`.
+ `, over `native.open(f, d, name: Bytes, mut e) -> Option[foreign.Ptr[DbHandle]]`.
   `name` is nonempty and at most `sqlite_leaf_max_bytes` bytes. It uses only
   `A`–`Z`, `a`–`z`, `0`–`9`, `.`, `_` and `-`. It does not start
   with `.`, and it does not end with `-journal`, `-wal` or `-shm`. Any other name gives

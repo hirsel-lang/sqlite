@@ -28,9 +28,9 @@ functions over the same calls, `rtree` needs an extension this build lacks, and 
 
 ```hirsel signatures sqlite/native
 // native.hirsel, module native of package sqlite, marked foreign
-pub fn open_memory(f: Foreign[sqlite.Sqlite], mut e: Bytes) -> Option[foreign.Ptr[sqlite.DbHandle]] waits
-pub fn exec(f: Foreign[sqlite.Sqlite], db: foreign.Ptr[sqlite.DbHandle], sql: Bytes, mut e: Bytes) -> i32 waits
-pub fn close(f: Foreign[sqlite.Sqlite], take db: foreign.Ptr[sqlite.DbHandle]) -> i32 waits
+pub fn open_memory(f: Foreign[sqlite.Sqlite], mut e: Bytes) -> Option[foreign.Ptr[sqlite.DbHandle]]
+pub fn exec(f: Foreign[sqlite.Sqlite], db: foreign.Ptr[sqlite.DbHandle], sql: Bytes, mut e: Bytes) -> i32
+pub fn close(f: Foreign[sqlite.Sqlite], take db: foreign.Ptr[sqlite.DbHandle]) -> i32
 ```
 
 ```hirsel in sqlite/native
@@ -49,7 +49,7 @@ fn later() -> fn(Foreign[Sqlite], i32, mut Bytes) { native.errstr }   // refused
 ```
 
 ```hirsel
-pub fn main(out: Stdout, db: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+pub fn main(out: Stdout, db: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
   let mut c = sqlite.open_memory(db)?
   sqlite.exec(mut c, "create table t (x integer)")?
   sqlite.close(take c)
@@ -58,7 +58,7 @@ pub fn main(out: Stdout, db: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlite
 
 ```hirsel in sqlite/sqlite
 // in the wrapper: copy a column of known size out through an exclusive loan
-fn column(f: Foreign[Sqlite], s: foreign.Ptr[StmtHandle], i: u32, size: u64, mut out: Bytes) -> i64 waits {
+fn column(f: Foreign[Sqlite], s: foreign.Ptr[StmtHandle], i: u32, size: u64, mut out: Bytes) -> i64 {
   let mut e: Bytes = error_buffer()
   let start = list.len(out)
   list.fill(mut out, size, 0)
@@ -95,53 +95,53 @@ pub type SqliteError { code: i32, message: String }
 pub type Step = Row | Done
 pub opaque resource type Db: send      // { f: Foreign[Sqlite], p: foreign.Ptr[DbHandle] }; drop calls native.close(d.f, d.p)
 pub opaque resource type Stmt: send    // { f: Foreign[Sqlite], p: foreign.Ptr[StmtHandle] }; drop calls native.finalize(s.f, s.p)
-pub fn open_memory(f: Foreign[Sqlite]) -> Result[Db, SqliteError] waits
-pub fn exec(mut db: Db, sql: String) -> Result[(), SqliteError] waits
-pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError] waits
-pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError] waits
-pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError] waits
-pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError] waits
-pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError] waits
-pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError] waits
-pub fn step(mut s: Stmt) -> Result[Step, SqliteError] waits
+pub fn open_memory(f: Foreign[Sqlite]) -> Result[Db, SqliteError]
+pub fn exec(mut db: Db, sql: String) -> Result[(), SqliteError]
+pub fn prepare(mut db: Db, sql: String) -> Result[Stmt, SqliteError]
+pub fn bind_i64(mut s: Stmt, i: u32, v: i64) -> Result[(), SqliteError]
+pub fn bind_f64(mut s: Stmt, i: u32, v: f64) -> Result[(), SqliteError]
+pub fn bind_bytes(mut s: Stmt, i: u32, v: Bytes) -> Result[(), SqliteError]
+pub fn bind_text(mut s: Stmt, i: u32, v: String) -> Result[(), SqliteError]
+pub fn bind_null(mut s: Stmt, i: u32) -> Result[(), SqliteError]
+pub fn step(mut s: Stmt) -> Result[Step, SqliteError]
 pub opaque type Rows: send             // { count: u64, columns: u32, data: Bytes }
 pub fn rows() -> Rows
-pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteError] waits
+pub fn collect(mut s: Stmt, mut out: Rows, max_bytes: u64) -> Result[(), SqliteError]
 pub fn row_count(r: Rows) -> u64
 pub fn row_kind(r: Rows, row: u64, column: u32) -> Kind
 pub fn row_i64(r: Rows, row: u64, column: u32) -> Option[i64]
 pub fn row_f64(r: Rows, row: u64, column: u32) -> Option[f64]
 pub fn row_bytes(r: Rows, row: u64, column: u32) -> Option[View[Bytes]] in r
-pub fn column_kind(mut s: Stmt, i: u32) -> Kind waits
-pub fn column_i64(mut s: Stmt, i: u32) -> i64 waits
-pub fn column_f64(mut s: Stmt, i: u32) -> f64 waits
-pub fn column_bytes(mut s: Stmt, i: u32, mut out: Bytes) -> Result[(), SqliteError] waits
-pub fn reset(mut s: Stmt) -> Result[(), SqliteError] waits
-pub fn finalize(take s: Stmt) -> Result[(), SqliteError] waits
-pub fn close(take db: Db) -> Result[(), SqliteError] waits
+pub fn column_kind(mut s: Stmt, i: u32) -> Kind
+pub fn column_i64(mut s: Stmt, i: u32) -> i64
+pub fn column_f64(mut s: Stmt, i: u32) -> f64
+pub fn column_bytes(mut s: Stmt, i: u32, mut out: Bytes) -> Result[(), SqliteError]
+pub fn reset(mut s: Stmt) -> Result[(), SqliteError]
+pub fn finalize(take s: Stmt) -> Result[(), SqliteError]
+pub fn close(take db: Db) -> Result[(), SqliteError]
 pub type Kind = Integer | Float | Text | Blob | Null
 ```
 
 ```hirsel signatures sqlite/native
 // native.hirsel, module native of package sqlite, marked foreign
-pub fn open_memory(f: Foreign[sqlite.Sqlite], mut e: Bytes) -> Option[foreign.Ptr[sqlite.DbHandle]] waits
-pub fn exec(f: Foreign[sqlite.Sqlite], db: foreign.Ptr[sqlite.DbHandle], sql: Bytes, mut e: Bytes) -> i32 waits
-pub fn prepare(f: Foreign[sqlite.Sqlite], db: foreign.Ptr[sqlite.DbHandle], sql: Bytes, mut e: Bytes) -> Option[foreign.Ptr[sqlite.StmtHandle]] waits
-pub fn bind_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: i64, mut e: Bytes) -> i32 waits
-pub fn bind_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: f64, mut e: Bytes) -> i32 waits
-pub fn bind_blob(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: Bytes, mut e: Bytes) -> i32 waits
-pub fn bind_text(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: Bytes, mut e: Bytes) -> i32 waits
-pub fn bind_null(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, mut e: Bytes) -> i32 waits
-pub fn bind_queued(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, binds: Bytes, mut e: Bytes) -> i32 waits
-pub fn step(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, numbers_as_text: u32, binds: Bytes, mut out: Bytes) -> i32 waits
-pub fn collect(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, binds: Bytes, max: u64, mut out: Bytes, mut e: Bytes) -> i32 waits
+pub fn open_memory(f: Foreign[sqlite.Sqlite], mut e: Bytes) -> Option[foreign.Ptr[sqlite.DbHandle]]
+pub fn exec(f: Foreign[sqlite.Sqlite], db: foreign.Ptr[sqlite.DbHandle], sql: Bytes, mut e: Bytes) -> i32
+pub fn prepare(f: Foreign[sqlite.Sqlite], db: foreign.Ptr[sqlite.DbHandle], sql: Bytes, mut e: Bytes) -> Option[foreign.Ptr[sqlite.StmtHandle]]
+pub fn bind_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: i64, mut e: Bytes) -> i32
+pub fn bind_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: f64, mut e: Bytes) -> i32
+pub fn bind_blob(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: Bytes, mut e: Bytes) -> i32
+pub fn bind_text(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, v: Bytes, mut e: Bytes) -> i32
+pub fn bind_null(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, mut e: Bytes) -> i32
+pub fn bind_queued(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, binds: Bytes, mut e: Bytes) -> i32
+pub fn step(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, numbers_as_text: u32, binds: Bytes, mut out: Bytes) -> i32
+pub fn collect(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, binds: Bytes, max: u64, mut out: Bytes, mut e: Bytes) -> i32
 pub fn collect_now(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], rewind: u32, binds: Bytes, max: u64, mut out: Bytes, mut e: Bytes) -> i32
-pub fn take_result(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], mut out: Bytes) -> i32 waits
-pub fn column_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> i64 waits
-pub fn column_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> f64 waits
-pub fn column_copy(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, mut out: Bytes, start: u64, mut e: Bytes) -> i64 waits
-pub fn reset(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], mut e: Bytes) -> i32 waits
-pub fn finalize(f: Foreign[sqlite.Sqlite], take s: foreign.Ptr[sqlite.StmtHandle]) -> i32 waits
-pub fn close(f: Foreign[sqlite.Sqlite], take db: foreign.Ptr[sqlite.DbHandle]) -> i32 waits
+pub fn take_result(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], mut out: Bytes) -> i32
+pub fn column_i64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> i64
+pub fn column_f64(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32) -> f64
+pub fn column_copy(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], i: u32, mut out: Bytes, start: u64, mut e: Bytes) -> i64
+pub fn reset(f: Foreign[sqlite.Sqlite], s: foreign.Ptr[sqlite.StmtHandle], mut e: Bytes) -> i32
+pub fn finalize(f: Foreign[sqlite.Sqlite], take s: foreign.Ptr[sqlite.StmtHandle]) -> i32
+pub fn close(f: Foreign[sqlite.Sqlite], take db: foreign.Ptr[sqlite.DbHandle]) -> i32
 pub fn errstr(f: Foreign[sqlite.Sqlite], code: i32, mut e: Bytes)
 ```

@@ -36,7 +36,7 @@ fn argument(text: Bytes, at: u64, end: u64) -> Arg {
 
 const PRIME: u64 = 1099511628211
 
-pub fn main(d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(d: Dir, argv: Args, out: Stdout) -> Result[(), Exit] {
     let file = result.unwrap(std.file.open(d, option.unwrap(args.get(argv, 0)), Read))
     let mut db = result.unwrap(pure.engine.open(take file, number(argv, 1) * 1024))
     let mut text: Bytes = list.new()

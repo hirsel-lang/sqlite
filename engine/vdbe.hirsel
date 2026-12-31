@@ -1286,7 +1286,7 @@ fn spilled(
     wants: List[Want],
     from: u64,
     len: u64,
-) -> Result[(), pager.Fault] waits {
+) -> Result[(), pager.Fault] {
     let k = vm.scans[c].cursor
     let space = vm.spill_base + c
     ensure_slot(mut vm, space)
@@ -1379,7 +1379,7 @@ fn seek_row(
     mut vm: Machine,
     c: u32,
     r: u32,
-) -> Result[bool, pager.Fault] waits {
+) -> Result[bool, pager.Fault] {
     let k = low(c)
     let how: u32 = c >> 16
     let up = how < 2
@@ -1424,7 +1424,7 @@ fn seek_exact(
     mut vm: Machine,
     c: u32,
     r: u32,
-) -> Result[bool, pager.Fault] waits {
+) -> Result[bool, pager.Fault] {
     let x = affine(p.mem, consts, vm.heaps, vm.regs[at(r)], parse.AS_NUMERIC)
     if x.tag != record.INTEGER {
         return Ok(false)
@@ -1456,7 +1456,7 @@ fn make_key(
     }
 }
 
-fn key_bits(mut p: pager.Pager, mut vm: Machine, c: u64, k: u32) -> Result[u32, pager.Fault] waits {
+fn key_bits(mut p: pager.Pager, mut vm: Machine, c: u64, k: u32) -> Result[u32, pager.Fault] {
     let size = vm.scans[c].cursor.size
     if vm.scans[c].cursor.local < size {
         let cursor = vm.scans[c].cursor
@@ -1655,7 +1655,7 @@ fn whole_count(
     }
 }
 
-pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, pager.Fault] waits {
+pub fn run(mut p: pager.Pager, mut vm: Machine, x: Program) -> Result[bool, pager.Fault] {
     let mut pc = vm.pc
     loop {
         let op = x.code[pc]

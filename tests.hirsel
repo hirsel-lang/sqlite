@@ -12,7 +12,7 @@ fn expect_error(e: sqlite.SqliteError, code: i32, text: String) {
 }
 
 @test
-fn fl8_blob_round_trip(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl8_blob_round_trip(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     sqlite.exec(mut db, "create table t(b blob)")?
     let mut insert = sqlite.prepare(mut db, "insert into t values (?1)")?
@@ -71,7 +71,7 @@ fn expect_same(got: Bytes, want: Bytes, what: String) {
 }
 
 // Each value is read from three rows, so it arrives by a fetch and then with its row.
-fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.SqliteError] waits {
+fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     sqlite.exec(mut db, encoding)?
     sqlite.exec(mut db, "create table t(a, b, c)")?
@@ -178,7 +178,7 @@ fn read_back(f: Foreign[sqlite.Sqlite], encoding: String) -> Result[(), sqlite.S
 }
 
 @test
-fn fl8_every_route(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl8_every_route(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     read_back(f, "pragma encoding = 'UTF-8'")?
     read_back(f, "pragma encoding = 'UTF-16le'")
 }
@@ -190,7 +190,7 @@ fn refused(take r: Result[(), sqlite.SqliteError], code: i32, text: String) {
     }
 }
 
-fn expect_value(mut s: sqlite.Stmt, want: i64) -> Result[(), sqlite.SqliteError] waits {
+fn expect_value(mut s: sqlite.Stmt, want: i64) -> Result[(), sqlite.SqliteError] {
     expect_row(sqlite.step(mut s)?)
     if sqlite.column_i64(mut s, 0) != want {
         fail("a binding changed")
@@ -199,7 +199,7 @@ fn expect_value(mut s: sqlite.Stmt, want: i64) -> Result[(), sqlite.SqliteError]
 }
 
 @test
-fn fl19_bind_order(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl19_bind_order(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let range = "column index out of range"
     let misuse = "bad parameter or other API misuse"
     let mut db = sqlite.open_memory(f)?
@@ -255,7 +255,7 @@ fn expect_no_rows(take r: Result[(), sqlite.SqliteError], rows: sqlite.Rows, cod
 const THREE_ROWS: u64 = 105
 
 @test
-fn fl19_collect(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
+fn fl19_collect(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] {
     collect_law(f, d, "a.db", "delete")?
     collect_law(f, d, "b.db", "wal")
 }
@@ -265,7 +265,7 @@ fn collect_law(
     d: Dir,
     leaf: String,
     journal: String,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open(f, d, leaf)?
     sqlite.exec(mut db, "pragma journal_mode = \(journal)")?
     let mut other = sqlite.open(f, d, leaf)?
@@ -330,7 +330,7 @@ fn collect_law(
 }
 
 @test
-fn fl9_finalize_then_close(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl9_finalize_then_close(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let s = sqlite.prepare(mut db, "select 1")?
     sqlite.finalize(take s)?
@@ -338,7 +338,7 @@ fn fl9_finalize_then_close(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlit
 }
 
 @test
-fn fl9_close_then_finalize(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl9_close_then_finalize(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let mut s = sqlite.prepare(mut db, "select 1")?
     sqlite.close(take db)?
@@ -347,21 +347,21 @@ fn fl9_close_then_finalize(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlit
 }
 
 @test
-fn fl9_close_then_drop(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl9_close_then_drop(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let s = sqlite.prepare(mut db, "select 1")?
     sqlite.close(take db)
 }
 
 @test
-fn fl9_drop_both(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl9_drop_both(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let s = sqlite.prepare(mut db, "select 1")?
     Ok(())
 }
 
 @test
-fn fl9_final_release_error(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl9_final_release_error(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let mut s = sqlite.prepare(mut db, "select abs(-9223372036854775808)")?
     match sqlite.step(mut s) {
@@ -388,7 +388,7 @@ fn denied(take r: Result[(), sqlite.SqliteError]) {
 }
 
 @test
-fn fl10_ambient_authority(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl10_ambient_authority(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let mut s = sqlite.prepare(
         mut db,
@@ -419,7 +419,7 @@ fn fl10_ambient_authority(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqlite
 }
 
 @test
-fn fl19_sql_validation(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl19_sql_validation(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     match sqlite.exec(mut db, "create table t(x); \0drop table t") {
         Error(e) => expect_error(e, 1, "sqlite: SQL holds a zero byte"),
@@ -447,12 +447,12 @@ fn fl19_sql_validation(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteErr
     sqlite.close(take db)
 }
 
-fn read_without_row(take s: sqlite.Stmt) -> i64 waits {
+fn read_without_row(take s: sqlite.Stmt) -> i64 {
     let mut stmt = take s
     sqlite.column_i64(mut stmt, 0)
 }
 
-fn read_past_row(take s: sqlite.Stmt) -> i64 waits {
+fn read_past_row(take s: sqlite.Stmt) -> i64 {
     let mut stmt = take s
     sqlite.column_i64(mut stmt, 1)
 }
@@ -486,7 +486,7 @@ fn expect_failure(take outcome: Result[i64, JoinError], expected: String) {
 fn fl19_column_checks(
     f: Foreign[sqlite.Sqlite],
     tasks: Tasks,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let before = sqlite.prepare(mut db, "select 7")?
     let child = task.spawn(tasks, bytes 65536, take before, read_without_row)
@@ -504,7 +504,7 @@ fn fl19_column_checks(
 }
 
 @test
-fn fl20_short_utf8_boundary(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] waits {
+fn fl20_short_utf8_boundary(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.SqliteError] {
     let mut name = string.from("select * from ")
     let mut expected = string.from("no such table: ")
     for _ in 0u64 .. 240u64 {
@@ -520,7 +520,7 @@ fn fl20_short_utf8_boundary(f: Foreign[sqlite.Sqlite]) -> Result[(), sqlite.Sqli
     sqlite.close(take db)
 }
 
-fn count_rows(take work: (sqlite.Stmt, Sender[u8], Sender[()])) -> i64 waits {
+fn count_rows(take work: (sqlite.Stmt, Sender[u8], Sender[()])) -> i64 {
     let (take s, take done, take ready) = take work
     let mut stmt = take s
     result.unwrap(channel.send(ready, ()))
@@ -560,7 +560,7 @@ fn join_success(take outcome: Result[(), JoinError]) {
     }
 }
 
-fn bind_repeatedly(take s: sqlite.Stmt) waits {
+fn bind_repeatedly(take s: sqlite.Stmt) {
     let mut stmt = take s
     for i in 0i64 .. 1000i64 {
         no_error(sqlite.bind_i64(mut stmt, 1, i))
@@ -572,7 +572,7 @@ fn bind_repeatedly(take s: sqlite.Stmt) waits {
     }
 }
 
-fn duplicates(take s: sqlite.Stmt) waits {
+fn duplicates(take s: sqlite.Stmt) {
     let mut stmt = take s
     match sqlite.step(mut stmt) {
         Error(e) => expect_error(e, 2067, "UNIQUE constraint failed: u.x"),
@@ -580,7 +580,7 @@ fn duplicates(take s: sqlite.Stmt) waits {
     }
 }
 
-fn unrelated(take done: Sender[u8]) waits {
+fn unrelated(take done: Sender[u8]) {
     result.unwrap(channel.send(done, 0u8))
 }
 
@@ -588,7 +588,7 @@ fn unrelated(take done: Sender[u8]) waits {
 fn fl21_contention(
     f: Foreign[sqlite.Sqlite],
     tasks: Tasks,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     sqlite.exec(mut db, "create table u(x unique); insert into u values(1)")?
     let count = sqlite.prepare(
@@ -622,7 +622,7 @@ fn fl21_contention(
 }
 
 @test
-fn fl10_random(f: Foreign[sqlite.Sqlite], out: Stdout) -> Result[(), sqlite.SqliteError] waits {
+fn fl10_random(f: Foreign[sqlite.Sqlite], out: Stdout) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open_memory(f)?
     let mut s = sqlite.prepare(mut db, "select random()")?
     expect_row(sqlite.step(mut s)?)
@@ -632,13 +632,13 @@ fn fl10_random(f: Foreign[sqlite.Sqlite], out: Stdout) -> Result[(), sqlite.Sqli
     sqlite.close(take db)
 }
 
-fn file_count(d: Dir) -> u64 waits {
+fn file_count(d: Dir) -> u64 {
     let mut entries = result.unwrap(host.entries(d, None))
     let mut rows: Bytes = list.with_capacity(4096)
     result.unwrap(host.next_entries(mut entries, mut rows))
 }
 
-fn one_int(mut db: sqlite.Db, sql: String) -> Result[i64, sqlite.SqliteError] waits {
+fn one_int(mut db: sqlite.Db, sql: String) -> Result[i64, sqlite.SqliteError] {
     let mut s = sqlite.prepare(mut db, sql)?
     expect_row(sqlite.step(mut s)?)
     let value = sqlite.column_i64(mut s, 0)
@@ -659,7 +659,7 @@ fn expect_cantopen(take opened: Result[sqlite.Db, sqlite.SqliteError]) {
 fn fl11_directory_confinement(
     f: Foreign[sqlite.Sqlite],
     workspace: Dir,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     result.unwrap(host.mkdir(workspace, "sentinel"))
     result.unwrap(host.mkdir(workspace, "left"))
     result.unwrap(host.mkdir(workspace, "right"))
@@ -734,7 +734,7 @@ fn expect_code(take outcome: Result[(), sqlite.SqliteError], code: i32) {
 fn fl22_locks_and_read_only(
     f: Foreign[sqlite.Sqlite],
     d: Dir,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut a = sqlite.open(f, d, "a.db")?
     sqlite.exec(mut a, "create table t(x); insert into t values(19)")?
     let mut b = sqlite.open(f, d, "a.db")?
@@ -762,14 +762,14 @@ fn fl22_locks_and_read_only(
     sqlite.close(take a)
 }
 
-fn try_virtual(take args: (Foreign[sqlite.Sqlite], Dir)) -> i64 waits {
+fn try_virtual(take args: (Foreign[sqlite.Sqlite], Dir)) -> i64 {
     let (f, d) = args
     let _ = sqlite.open(f, host.read_only(d), "a.db")
     0
 }
 
 @test
-fn fl11_virtual_dir_refused(f: Foreign[sqlite.Sqlite], t: Tasks) -> Result[(), ()] waits {
+fn fl11_virtual_dir_refused(f: Foreign[sqlite.Sqlite], t: Tasks) -> Result[(), ()] {
     let (d, served) = provide.dir(bytes 4096)
     let call = task.spawn(t, bytes 65536, (f, d), try_virtual)
     expect_failure(task.join(take call), "foreign call needs a host Dir")
@@ -778,7 +778,7 @@ fn fl11_virtual_dir_refused(f: Foreign[sqlite.Sqlite], t: Tasks) -> Result[(), (
 }
 
 @test
-fn batch_results(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
+fn batch_results(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open(f, d, "writes.db")?
     sqlite.exec(
         mut db,
@@ -856,7 +856,7 @@ fn batch_results(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteE
     sqlite.close(take db)
 }
 
-fn batch_error(mut batch: sqlite.Batch, code: i32) waits {
+fn batch_error(mut batch: sqlite.Batch, code: i32) {
     match sqlite.run_batch(mut batch, 16) {
         Error(e) => if e.code != code {
             fail(string.from(e.message))
@@ -866,7 +866,7 @@ fn batch_error(mut batch: sqlite.Batch, code: i32) waits {
 }
 
 @test
-fn batch_rollback(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] waits {
+fn batch_rollback(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open(f, d, "failed.db")?
     sqlite.exec(
         mut db,
@@ -919,7 +919,7 @@ fn batch_rollback(f: Foreign[sqlite.Sqlite], d: Dir) -> Result[(), sqlite.Sqlite
     sqlite.close(take db)
 }
 
-fn cancellable_batch(take work: (sqlite.Batch, Sender[()])) waits {
+fn cancellable_batch(take work: (sqlite.Batch, Sender[()])) {
     let (take prepared, take ready) = take work
     let mut batch = take prepared
     sqlite.enqueue(mut batch, 0, [IntValue(1)])
@@ -934,7 +934,7 @@ fn batch_cancel(
     f: Foreign[sqlite.Sqlite],
     d: Dir,
     tasks: Tasks,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut db = sqlite.open(f, d, "cancel.db")?
     sqlite.exec(mut db, "create table t(id integer primary key)")?
     let batch = sqlite.prepare_batch(

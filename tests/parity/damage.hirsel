@@ -18,7 +18,7 @@ const QUERIES: Inline[
     "SELECT d.p, a.t FROM d JOIN a ON a.id = d.p ORDER BY 1, 2",
 ]
 
-pub fn image(f: Foreign[sqlite.Sqlite], d: Dir, page: u64) -> Bytes waits {
+pub fn image(f: Foreign[sqlite.Sqlite], d: Dir, page: u64) -> Bytes {
     let mut c = result.unwrap(sqlite.open(f, d, "whole.db"))
     for sql in generate.fixture(page, false) {
         result.unwrap(sqlite.exec(mut c, sql))
@@ -31,7 +31,7 @@ pub fn image(f: Foreign[sqlite.Sqlite], d: Dir, page: u64) -> Bytes waits {
     out
 }
 
-fn put(d: Dir, name: String, image: Bytes) waits {
+fn put(d: Dir, name: String, image: Bytes) {
     result.unwrap(std.file.write(d, name, image))
 }
 
@@ -47,12 +47,12 @@ pub fn set_word(mut image: Bytes, at: u64, x: u32) {
     }
 }
 
-pub fn open(d: Dir, image: Bytes) -> Result[pure.engine.Database, pure.pager.Fault] waits {
+pub fn open(d: Dir, image: Bytes) -> Result[pure.engine.Database, pure.pager.Fault] {
     put(d, "damaged.db", image)
     pure.engine.open(result.unwrap(std.file.open(d, "damaged.db", Read)), 1 << 16)
 }
 
-pub fn read(d: Dir, image: Bytes, sql: String) -> Result[u64, pure.pager.Fault] waits {
+pub fn read(d: Dir, image: Bytes, sql: String) -> Result[u64, pure.pager.Fault] {
     let mut e = open(d, image)?
     let mut rows = peer.none()
     peer.collect(mut e, string.as_bytes(sql), mut rows)?
@@ -89,7 +89,7 @@ pub fn sweep(
     seed: u64,
     count: u64,
     mut log: String,
-) -> Tally waits {
+) -> Tally {
     let page = 512u64 << (seed % 4)
     let whole = image(f, d, page)
     let mut r = generate.random(seed)
@@ -143,7 +143,7 @@ fn peer_read(
     d: Dir,
     sql: String,
     mut rows: sqlite.Rows,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut c = sqlite.open(f, d, "damaged.db")?
     let r = peer.run_peer(mut c, sql, mut rows)
     let _ = sqlite.close(take c)

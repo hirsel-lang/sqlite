@@ -55,7 +55,7 @@ pub fn collect(
     mut e: pure.engine.Database,
     sql: Bytes,
     mut out: Rows,
-) -> Result[(), pure.pager.Fault] waits {
+) -> Result[(), pure.pager.Fault] {
     let mut s = pure.engine.prepare(e, sql)?
     let r = gather(mut e, mut s, mut out)
     pure.engine.reset(mut e, mut s)
@@ -66,7 +66,7 @@ pub fn gather(
     mut e: pure.engine.Database,
     mut s: pure.engine.Statement,
     mut out: Rows,
-) -> Result[(), pure.pager.Fault] waits {
+) -> Result[(), pure.pager.Fault] {
     let width = pure.engine.columns(s)
     out.width = width
     out.count = 0
@@ -158,7 +158,7 @@ pub fn same(c: sqlite.Rows, r: Rows) -> Option[String] {
     None
 }
 
-pub fn renew(mut p: Pair) -> Result[(), pure.pager.Fault] waits {
+pub fn renew(mut p: Pair) -> Result[(), pure.pager.Fault] {
     if p.stale {
         let _ = pure.engine.refresh(mut p.e)?
         p.stale = false
@@ -170,7 +170,7 @@ pub fn run_peer(
     mut c: sqlite.Db,
     sql: String,
     mut rows: sqlite.Rows,
-) -> Result[(), sqlite.SqliteError] waits {
+) -> Result[(), sqlite.SqliteError] {
     let mut s = sqlite.prepare(mut c, sql)?
     let r = sqlite.collect(mut s, mut rows, 1 << 30)
     let _ = sqlite.finalize(take s)
@@ -178,7 +178,7 @@ pub fn run_peer(
 }
 
 // C refuses a compound whose sides differ in their number of columns.
-fn is_as_wide(mut c: sqlite.Db, sql: String, width: u32) -> bool waits {
+fn is_as_wide(mut c: sqlite.Db, sql: String, width: u32) -> bool {
     let mut both = "SELECT * FROM (\(sql)\n) UNION ALL SELECT 0"
     for _ in 1u32 .. width {
         string.push(mut both, ", 0")
@@ -192,7 +192,7 @@ fn is_as_wide(mut c: sqlite.Db, sql: String, width: u32) -> bool waits {
     }
 }
 
-pub fn compare(mut p: Pair, sql: String, mut rows: Rows) -> Verdict waits {
+pub fn compare(mut p: Pair, sql: String, mut rows: Rows) -> Verdict {
     if let Error(f) = renew(mut p) {
         return Different(why: "refresh: \(name(f))")
     }
@@ -226,7 +226,7 @@ pub fn signed(x: u64) -> i64 noalloc {
     int.truncate(x)
 }
 
-pub fn explain(mut p: Pair, sql: String) -> String waits {
+pub fn explain(mut p: Pair, sql: String) -> String {
     let mut rows = sqlite.rows()
     let mut out = string.new()
     if let Error(_) = run_peer(mut p.c, "EXPLAIN QUERY PLAN \(sql)", mut rows) {

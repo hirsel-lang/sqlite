@@ -7,7 +7,7 @@ fn expect_code(take r: Result[(), sqlite.SqliteError], expected: i32) {
     }
 }
 
-fn read_row(mut db: sqlite.Db) waits {
+fn read_row(mut db: sqlite.Db) {
     let mut statement = result.unwrap(sqlite.prepare(mut db, "select x from t"))
     match result.unwrap(sqlite.step(mut statement)) {
         Row => if sqlite.column_i64(mut statement, 0) != 19 {
@@ -24,7 +24,7 @@ pub fn main(
     args_: Args,
     input: Stdin,
     output: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mode = option.unwrap(args.get(args_, 0))
     if mode == "hard-link" {
         match sqlite.open(f, d, "a.db") {
